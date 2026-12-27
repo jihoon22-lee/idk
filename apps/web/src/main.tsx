@@ -1,0 +1,388 @@
+import { lazy, Suspense, useEffect, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  Menu as Bars,
+  PanelLeft,
+  Plus,
+  Compass,
+  Folder,
+  Settings,
+  Search,
+  ChevronRight,
+  Ellipsis,
+  X,
+  Layers,
+  FolderGit2,
+  Pencil,
+  Trash2,
+  Check,
+  CloudOff,
+} from 'lucide-react'
+import { AppContext, useApp, useWorkbench } from './state.tsx'
+import { Brand, IconButton, LinkRow, Busy, Empty, Modal, Menu, nav, relative, saveFile } from './common.tsx'
+import { Home } from './Home.tsx'
+import SettingsModal, { Login } from './Settings.tsx'
+import '@fontsource-variable/manrope'
+import '@fontsource-variable/pretendard'
+import './style.css'
+const WorkspacePage = lazy(() => import('./Workspace.tsx'))
+function Sidebar() {
+  const app = useApp()
+  return (
+    <>
+      {app.compact && (
+        <button className="side-backdrop" aria-label="목록 닫기" onClick={() => app.toggle(false)} />
+      )}
+      <aside className="sidebar">
+        <div className="brand-line">
+          <button className="brand" onClick={() => app.home()} aria-label="idk 홈">
+            <Brand />
+            idk
+          </button>
+          <IconButton label="사이드바 닫기" onClick={() => app.toggle(false)}>
+            <PanelLeft />
+          </IconButton>
+        </div>
+        <button className="new" onClick={() => app.home()}>
+          <Plus size={18} strokeWidth={2.2} />새 탐색
+          <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
+        </button>
+        <nav>
+          <button className="nav-item" onClick={() => app.show('search')}>
+            <Search />
+            검색
+          </button>
+          <button
+            className={'nav-item' + (app.page === 'projects' ? ' highlighted' : '')}
+            onClick={() => nav('projects')}
+          >
+            <Folder />내 프로젝트
+          </button>
+          <button
+            className={'nav-item' + (app.page === 'examples' ? ' highlighted' : '')}
+            onClick={() => nav('examples')}
+          >
+            <Compass />
+            예시 둘러보기
+          </button>
+        </nav>
+        <div className="sec-head">최근 프로젝트</div>
+        <div className="recent">
+          {app.projects.length ? (
+            app.projects.slice(0, 18).map((item) => (
+              <button
+                key={item.id}
+                className={'nav-item recent-link ' + (item.id === app.project?.id ? 'highlighted' : '')}
+                onClick={() => nav('p/' + item.id)}
+              >
+                <span className="truncate">{item.title}</span>
+              </button>
+            ))
+          ) : (
+            <p className="recent-note">
+              {app.signed
+                ? '첫 프로젝트를 시작해 보세요.'
+                : '로그인하면 탐색한 프로젝트가 여기에 표시됩니다.'}
+            </p>
+          )}
+        </div>
+        <div className="side-foot">
+          <button className="nav-item" onClick={() => app.show(app.signed ? 'settings' : 'login')}>
+            <Settings />
+            설정
+          </button>
+          <button className="profile" onClick={() => app.show(app.signed ? 'settings' : 'login')}>
+            <span className={'avatar' + (app.signed ? ' member' : '')}>
+              {app.session.user?.email[0].toUpperCase() || <UserRound size={16} />}
+            </span>
+            <span className="truncate">
+              {app.session.user?.email ?? '게스트'}
+              <small>{app.signed ? '개인 작업 공간' : '로그인 또는 가입'}</small>
+            </span>
+            <ChevronRight size={15} />
+          </button>
+        </div>
+      </aside>
+    </>
+  )
+}
+import { UserRound } from 'lucide-react'
+function Toolbar() {
+  const app = useApp()
+  const p = app.project
+  return (
+    <header className="top">
+      <div className="crumbs">
+        {!app.sidebar && (
+          <IconButton label="사이드바 열기" onClick={() => app.toggle(true)}>
+            {app.compact ? <Bars /> : <PanelLeft />}
+          </IconButton>
+        )}
+        {app.compact && !p ? (
+          <button className="brand" onClick={() => app.home()}>
+            <Brand />
+            idk
+          </button>
+        ) : (
+          <button className="root-link" onClick={() => app.home()}>
+            작업 공간
+          </button>
+        )}
+        {p && (
+          <>
+            <ChevronRight size={14} />
+            <Menu
+              trigger={
+                <button className="crumb-title">
+                  <strong className="truncate">{p.title}</strong>
+                  <Ellipsis size={15} />
+                </button>
+              }
+              options={[
+                { label: '이름 바꾸기', icon: <Pencil />, run: () => app.show('rename') },
+                {
+                  label: '프로젝트 내보내기',
+                  icon: <Layers />,
+                  run: () =>
+                    saveFile(
+                      p.title + '.json',
+                      JSON.stringify({ project: p, runs: app.jobs }, null, 2),
+                      'application/json',
+                    ),
+                },
+                ...(!p.id.startsWith('guest/')
+                  ? [{ label: '삭제', icon: <Trash2 />, run: () => app.show('delete'), danger: true }]
+                  : []),
+              ]}
+            />
+            {!p.id.startsWith('guest/') && (
+              <span className="save-info">
+                {app.saving ? (
+                  '저장 중'
+                ) : app.unsaved ? (
+                  '저장 실패'
+                ) : (
+                  <>
+                    <Check size={13} />
+                    저장됨
+                  </>
+                )}
+              </span>
+            )}
+          </>
+        )}
+      </div>
+      <div className="top-actions">
+        {!app.online && (
+          <span className="offline" title="서버 연결을 확인해 주세요.">
+            <CloudOff size={15} />
+            오프라인
+          </span>
+        )}
+        {p?.id.startsWith('guest/') && (
+          <button className="secondary small" onClick={() => app.safe(app.saveSample)}>
+            {app.signed ? '내 공간에 저장' : '로그인하고 저장'}
+          </button>
+        )}
+        {!p && app.page === 'home' && (
+          <button
+            className="ghost small open-project"
+            onClick={() => app.show(app.signed ? 'project' : 'login')}
+          >
+            <FolderGit2 size={16} />
+            프로젝트 가져오기
+          </button>
+        )}
+        {!app.signed && !p && (
+          <button className="dark-button small" onClick={() => app.show('login')}>
+            로그인
+          </button>
+        )}
+        {app.signed && (
+          <IconButton label="실행 설정" onClick={() => app.show('settings')}>
+            <Settings />
+          </IconButton>
+        )}
+      </div>
+    </header>
+  )
+}
+function ProjectDialog() {
+  const app = useApp()
+  const [title, set] = useState(app.overlay === 'rename' ? (app.project?.title ?? '') : '')
+  const [busy, wait] = useState(false)
+  const [filter, search] = useState('')
+  const close = () => app.show(undefined)
+  if (app.overlay === 'delete' && app.project)
+    return (
+      <Modal title="이 프로젝트를 삭제할까요?" close={close}>
+        <p className="sub">
+          ‘{app.project.title}’의 탐색과 실행 기록이 사라집니다. 원본 소스와 별도 첨부 파일은 유지됩니다.
+        </p>
+        <div className="row end">
+          <button className="ghost" onClick={close}>
+            취소
+          </button>
+          <button
+            className="primary danger-fill"
+            onClick={() => app.safe(() => app.removeProject(app.project!.id))}
+          >
+            프로젝트 삭제
+          </button>
+        </div>
+      </Modal>
+    )
+  if (app.overlay === 'search') {
+    const found = app.projects.filter((p) => p.title.toLowerCase().includes(filter.toLowerCase()))
+    return (
+      <Modal title="프로젝트 검색" close={close}>
+        <input
+          autoFocus
+          className="input"
+          type="search"
+          placeholder="제목으로 찾기"
+          value={filter}
+          onChange={(e) => search(e.target.value)}
+        />
+        {found.map((p) => (
+          <LinkRow
+            key={p.id}
+            label={p.title}
+            icon={<Folder size={18} />}
+            sub={relative(p.updatedAt)}
+            onClick={() => {
+              close()
+              nav('p/' + p.id)
+            }}
+          />
+        ))}
+        {!found.length && (
+          <Empty
+            title={app.signed ? '검색된 프로젝트가 없습니다.' : '로그인 후 프로젝트를 찾을 수 있습니다.'}
+          >
+            <button className="secondary" onClick={() => (app.signed ? app.home() : app.show('login'))}>
+              {app.signed ? '새 탐색' : '로그인'}
+            </button>
+          </Empty>
+        )}
+      </Modal>
+    )
+  }
+  const rename = app.overlay === 'rename'
+  return (
+    <Modal
+      title={rename ? '프로젝트 이름 바꾸기' : '프로젝트 시작'}
+      close={close}
+      description={
+        rename
+          ? undefined
+          : '먼저 내 공간을 만들고 로컬 프로젝트나 공개 GitHub 저장소를 연결합니다. 빈 프로젝트로 시작할 수도 있습니다.'
+      }
+    >
+      <form
+        className="form-stack"
+        onSubmit={(e) => {
+          e.preventDefault()
+          wait(true)
+          app.safe(async () => {
+            try {
+              if (rename) await app.update({}, title.trim())
+              else await app.newBlank(title.trim())
+              close()
+            } finally {
+              wait(false)
+            }
+          })
+        }}
+      >
+        <label className="field">
+          프로젝트 이름
+          <input
+            autoFocus
+            required
+            maxLength={160}
+            placeholder="새 프로젝트"
+            value={title}
+            onChange={(e) => set(e.target.value)}
+          />
+        </label>
+        <button className="primary" disabled={!title.trim() || busy}>
+          {rename ? '저장' : '프로젝트 만들기'}
+        </button>
+      </form>
+    </Modal>
+  )
+}
+function Shell() {
+  const app = useApp()
+  useEffect(() => {
+    function keydown(e: KeyboardEvent) {
+      if (app.overlay) return
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        app.home()
+      }
+      if (e.key === 'Escape' && app.sidebar && app.compact) app.toggle(false)
+    }
+    document.addEventListener('keydown', keydown)
+    return () => document.removeEventListener('keydown', keydown)
+  })
+  return (
+    <div className={'shell ' + (app.sidebar ? 'expanded' : 'collapsed') + ' ' + app.page}>
+      {app.sidebar && <Sidebar />}
+      <div className="main-shell">
+        <Toolbar />
+        {app.unsaved && (
+          <div role="alert" className="conflict">
+            저장하지 못했습니다. {app.unsaved}
+            <button
+              className="textlink"
+              onClick={() =>
+                app.project && saveFile('작업 사본.json', JSON.stringify(app.project), 'application/json')
+              }
+            >
+              사본 내보내기
+            </button>
+            <button className="textlink" onClick={() => location.reload()}>
+              새로고침
+            </button>
+          </div>
+        )}
+        {!app.loaded || app.loading ? (
+          <Busy />
+        ) : app.page === 'workspace' && app.project ? (
+          <Suspense fallback={<Busy />}>
+            <WorkspacePage key={app.project.id} />
+          </Suspense>
+        ) : (
+          <Home />
+        )}
+      </div>
+      {app.overlay &&
+        (['settings', 'preferences', 'uploads'].includes(app.overlay) ? (
+          <SettingsModal />
+        ) : app.overlay === 'login' ? (
+          <Login />
+        ) : (
+          <ProjectDialog key={app.overlay} />
+        ))}
+      {app.toast && (
+        <div className="toast" role="status">
+          {app.toast}
+          <IconButton label="알림 닫기" onClick={() => app.notify('')}>
+            <X size={14} />
+          </IconButton>
+        </div>
+      )}
+    </div>
+  )
+}
+function App() {
+  const value = useWorkbench()
+  return (
+    <AppContext value={value}>
+      <Shell key={value.identity} />
+    </AppContext>
+  )
+}
+createRoot(document.querySelector('#root')!).render(<App />)

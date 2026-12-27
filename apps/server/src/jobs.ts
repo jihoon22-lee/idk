@@ -1,0 +1,301 @@
+import { randomUUID } from 'node:crypto'
+import type { Pool, PoolClient } from 'pg'
+import { z } from 'zod'
+import { jobSchema, type Payload, type Usage } from '@idk/contracts'
+import type { ServerConfig } from './config.ts'
+import { transaction } from './database.ts'
+import { checkHistory, RUN_RESERVATION } from './history.ts'
+import { ApiError, isUuid, notFound, overQuota } from './errors.ts'
+import type { Run, RunStatus } from './ports.ts'
+
+export type Lease = {
+  id: string
+  userId: string
+  projectId: string
+  claim: string
+  payload: Payload
+}
+export type Completion = {
+  status: Exclude<RunStatus, 'queued' | 'running'>
+  logs: string[]
+  result?: unknown
+  usage?: Usage
+  error?: string
+}
+const submit = z
+  .object({
+    payload: jobSchema,
+    idempotencyKey: z.string().trim().min(1).max(160),
+  })
+  .strict()
+const listQuery = z.object({
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+})
+
+function asRun(row: Record<string, any>): Run {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    status: row.status,
+    payload: row.payload,
+    ...(row.result !== null ? { result: row.result } : {}),
+    ...(row.error ? { error: row.error } : {}),
+    logs: row.logs,
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+    cancelRequested: row.cancel_requested,
+  }
+}
+
+export const LEASE_MS = 30_000
+const leaseInterval = `interval '${LEASE_MS} milliseconds'`
+
+function validUsage(n: unknown): n is number {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0
+}
+function measuredTokens(usage?: Usage) {
+  const { input, output } = usage ?? {}
+  if (validUsage(input) && validUsage(output) && Number.isSafeInteger(input + output)) return input + output
+  return null
+}
+const mismatch = () => new ApiError(409, 'IDEMPOTENCY_CONFLICT', '이미 다른 요청에 사용된 실행 키입니다.')
+const invalidBudget = (msg: string) => new ApiError(422, 'INVALID_BUDGET', msg)
+
+/** A project row lock held by the caller serializes all reservations inside that project. */
+async function reserve(db: PoolClient, project: string, payload: Payload) {
+  const { limits, budget, kind, explorationId } = payload
+  const tokens = kind === 'generate' ? (limits.maxTokens ?? null) : 0
+  const cost = kind === 'generate' ? (limits.maxCostUsd ?? null) : 0
+  const seconds = limits.timeoutSec
+  if (budget) {
+    if (budget.scope === 'exploration' && budget.explorationId !== explorationId) {
+      throw invalidBudget('탐색 한도의 대상이 일치하지 않습니다.')
+    }
+    if (budget.maxTokens !== undefined && !Number.isSafeInteger(budget.maxTokens)) {
+      throw invalidBudget('토큰 한도는 정수여야 합니다.')
+    }
+    if (budget.maxTokens !== undefined && tokens === null) {
+      throw invalidBudget('토큰 예산을 설정하려면 개별 실행의 토큰 한도가 필요합니다.')
+    }
+    if (budget.maxCostUsd !== undefined && cost === null) {
+      throw invalidBudget('비용 예산을 설정하려면 개별 실행의 비용 한도가 필요합니다.')
+    }
+    // Reservations consume the full per-run cap until the provider confirms actual usage.
+    // Do not turn a failed call with uncertain charges into free budget.
+    const r = await db.query(
+      `
+      SELECT
+        count(tokens_reserved)=count(*) AND coalesce(sum(tokens_reserved),0)+$3::numeric <= $4 AS tokens,
+        count(cost_reserved)=count(*) AND coalesce(sum(cost_reserved),0)+$5::numeric <= $6 AS cost,
+        coalesce(sum(seconds_reserved),0)+$7::numeric <= $8 AS seconds
+      FROM idk_runs WHERE project_id=$1 AND ($2::text IS NULL OR exploration_id=$2)`,
+      [
+        project,
+        budget.scope === 'exploration' ? explorationId : null,
+        tokens,
+        budget.maxTokens ?? null,
+        cost,
+        budget.maxCostUsd ?? null,
+        seconds,
+        budget.maxSeconds ?? null,
+      ],
+    )
+    if (budget.maxTokens !== undefined && !r.rows[0].tokens) {
+      throw overQuota('이전 토큰 사용량을 확인할 수 없거나 설정한 토큰 예산을 초과합니다.')
+    }
+    if (budget.maxCostUsd !== undefined && !r.rows[0].cost) {
+      throw overQuota('이전 비용을 확인할 수 없거나 설정한 비용 예산을 초과합니다.')
+    }
+    if (budget.maxSeconds !== undefined && !r.rows[0].seconds) {
+      throw overQuota('사용한 시간과 예약 시간을 합하면 실행 시간 한도를 초과합니다.')
+    }
+  }
+  return { tokens, cost, seconds }
+}
+
+export class Jobs {
+  private db: Pool
+  private quotas: ServerConfig['quotas']
+  constructor(db: Pool, quotas: ServerConfig['quotas']) {
+    this.db = db
+    this.quotas = quotas
+  }
+
+  async get(user: string, id: string): Promise<Run> {
+    if (!isUuid(id)) throw notFound()
+    const q = await this.db.query('SELECT * FROM idk_runs WHERE user_id=$1 AND id=$2', [user, id])
+    if (!q.rowCount) throw notFound()
+    return asRun(q.rows[0])
+  }
+
+  async list(user: string, project: string, params: unknown) {
+    const { cursor, limit } = listQuery.parse(params)
+    if (cursor !== undefined && !isUuid(cursor)) throw notFound()
+    const p = await this.db.query('SELECT 1 FROM idk_projects WHERE user_id=$1 AND id=$2', [user, project])
+    if (!p.rowCount) throw notFound()
+    const q = await this.db.query(
+      `WITH candidates AS MATERIALIZED (
+      SELECT id,created_at,
+        octet_length(payload::text)+coalesce(octet_length(result::text),0)+
+        octet_length(logs::text) AS bytes
+      FROM idk_runs WHERE user_id=$1 AND project_id=$2
+      AND ($3::uuid IS NULL OR (created_at,id) < (
+        SELECT created_at,id FROM idk_runs WHERE user_id=$1 AND project_id=$2 AND id=$3))
+      ORDER BY created_at DESC,id DESC LIMIT $4
+    ), page AS (
+      SELECT id,coalesce(sum(bytes) OVER (ORDER BY created_at DESC,id DESC
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS previous_bytes,
+        count(*) OVER () AS page_count
+      FROM candidates
+    ) SELECT r.*,page.page_count FROM page JOIN idk_runs r ON r.id=page.id
+      WHERE page.previous_bytes<$5 ORDER BY r.created_at DESC,r.id DESC LIMIT $6`,
+      [user, project, cursor ?? null, limit + 1, 12 * 1024 * 1024, limit],
+    )
+    const runs = q.rows.map(asRun)
+    const nextCursor = q.rows.length < Number(q.rows[0]?.page_count ?? 0) ? runs.at(-1)?.id : undefined
+    return { runs, nextCursor }
+  }
+
+  async enqueue(user: string, project: string, body: unknown): Promise<Run> {
+    const { payload, idempotencyKey } = submit.parse(body)
+    const serialized = JSON.stringify(payload)
+    return transaction(this.db, async (db) => {
+      // Lock in user, then project order. Independent HTTP retries never spend twice.
+      await db.query('SELECT id FROM idk_users WHERE id=$1 FOR UPDATE', [user])
+      const p = await db.query('SELECT 1 FROM idk_projects WHERE user_id=$1 AND id=$2 FOR UPDATE', [
+        user,
+        project,
+      ])
+      if (!p.rowCount) throw notFound()
+      const existing = await db.query(
+        `SELECT *, payload=$4::jsonb AS same FROM idk_runs
+       WHERE user_id=$1 AND project_id=$2 AND (idempotency_key=$3 OR payload->>'ticket'=$5)
+       LIMIT 2`,
+        [user, project, idempotencyKey, serialized, payload.ticket],
+      )
+      if (existing.rowCount) {
+        if (existing.rowCount !== 1 || !existing.rows[0].same) throw mismatch()
+        return asRun(existing.rows[0])
+      }
+      if (payload.limits.timeoutSec > this.quotas.maxRunSeconds) {
+        throw overQuota(`실행 시간은 최대 ${this.quotas.maxRunSeconds}초입니다.`)
+      }
+      await checkHistory(db, user, this.quotas.historyBytes, Buffer.byteLength(serialized) + RUN_RESERVATION)
+      const active = await db.query(
+        "SELECT count(*)::int AS n FROM idk_runs WHERE user_id=$1 AND status IN ('queued','running')",
+        [user],
+      )
+      if (active.rows[0].n >= this.quotas.pending)
+        throw overQuota('대기 중인 실행이 많습니다. 기존 실행이 끝난 뒤 다시 시도하세요.')
+      const { tokens, cost, seconds } = await reserve(db, project, payload)
+      const charged = await db.query(
+        `INSERT INTO idk_daily_jobs AS d(user_id,day,count)
+        VALUES($1,(now() AT TIME ZONE 'UTC')::date,1)
+        ON CONFLICT(user_id,day) DO UPDATE SET count=d.count+1 WHERE d.count<$2`,
+        [user, this.quotas.runsPerDay],
+      )
+      if (!charged.rowCount) throw overQuota('일일 실행 한도를 초과했습니다.')
+      if (payload.kind === 'build' && payload.location === 'cloud' && payload.via === 'server') {
+        if (!payload.cloudConsent)
+          throw new ApiError(422, 'CLOUD_CONSENT', '클라우드 전송과 실행을 먼저 확인하세요.')
+        const cloud = await db.query(
+          `INSERT INTO idk_cloud_usage AS used(day,seconds_reserved)
+          SELECT (now() AT TIME ZONE 'UTC')::date,$1::bigint WHERE $1::bigint<=$2::bigint
+          ON CONFLICT(day) DO UPDATE SET seconds_reserved=used.seconds_reserved+excluded.seconds_reserved
+          WHERE used.seconds_reserved+excluded.seconds_reserved<=$2::bigint`,
+          [this.quotas.sandboxSeconds, this.quotas.cloudSecondsPerDay],
+        )
+        if (!cloud.rowCount)
+          throw overQuota('서버의 일일 클라우드 실행 예산이 소진됐습니다. 개인 실행기를 선택할 수 있습니다.')
+      }
+      const q = await db.query(
+        `INSERT INTO idk_runs(id,user_id,project_id,idempotency_key,payload,exploration_id,
+        tokens_reserved,cost_reserved,seconds_reserved) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        [
+          randomUUID(),
+          user,
+          project,
+          idempotencyKey,
+          serialized,
+          payload.explorationId,
+          tokens,
+          cost,
+          seconds,
+        ],
+      )
+      return asRun(q.rows[0])
+    })
+  }
+
+  async cancel(user: string, id: string) {
+    const q = await this.db.query(
+      `UPDATE idk_runs SET
+      status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,
+      cancel_requested=true,updated_at=clock_timestamp(),
+      tokens_reserved=CASE WHEN status='queued' THEN 0 ELSE tokens_reserved END,
+      cost_reserved=CASE WHEN status='queued' THEN 0 ELSE cost_reserved END,
+      seconds_reserved=CASE WHEN status='queued' THEN 0 ELSE seconds_reserved END
+      WHERE user_id=$1 AND id=$2 AND status IN ('queued','running') RETURNING *`,
+      [user, id],
+    )
+    return q.rowCount ? asRun(q.rows[0]) : this.get(user, id)
+  }
+
+  async claim(): Promise<Lease | undefined> {
+    return transaction(this.db, async (db) => {
+      // Serialize the short capacity check, including across multiple server processes.
+      const lock = await db.query("SELECT pg_try_advisory_xact_lock(hashtext('idk.claim')) AS held")
+      if (!lock.rows[0].held) return undefined
+      await db.query(`UPDATE idk_runs SET status='unknown', updated_at=clock_timestamp(),
+        error='실행기 연결이 중단되어 결과를 확인할 수 없습니다. 작업은 자동 재실행되지 않습니다.',
+        claimed_by=NULL,lease_until=NULL WHERE status='running' AND lease_until<=clock_timestamp()`)
+      const claim = randomUUID()
+      const q = await db.query(
+        `WITH candidate AS (
+        SELECT id FROM idk_runs r WHERE r.status='queued'
+        AND (SELECT count(*) FROM idk_runs WHERE status='running') < $2
+        AND (SELECT count(*) FROM idk_runs WHERE status='running' AND user_id=r.user_id) < $3
+        ORDER BY created_at ASC,id ASC LIMIT 1 FOR UPDATE SKIP LOCKED
+      ) UPDATE idk_runs j SET status='running',claimed_by=$1,lease_until=clock_timestamp()+${leaseInterval},
+        started_at=clock_timestamp(),updated_at=clock_timestamp() FROM candidate c WHERE j.id=c.id
+        RETURNING j.id, j.project_id AS "projectId",j.user_id AS "userId",j.payload`,
+        [claim, this.quotas.parallel, this.quotas.perUserParallel],
+      )
+      return q.rowCount ? { ...q.rows[0], claim } : undefined
+    })
+  }
+
+  async heartbeat(lease: Lease, logs?: string[]) {
+    const q = await this.db.query(
+      `UPDATE idk_runs SET lease_until=clock_timestamp()+${leaseInterval},
+      logs=coalesce($3::text[],logs),updated_at=CASE WHEN $3::text[] IS NULL THEN updated_at ELSE clock_timestamp() END
+      WHERE id=$1 AND status='running' AND claimed_by=$2 AND lease_until>clock_timestamp()
+      RETURNING cancel_requested`,
+      [lease.id, lease.claim, logs ?? null],
+    )
+    return q.rowCount ? (q.rows[0].cancel_requested ? 'cancel' : 'continue') : 'lost'
+  }
+
+  async finish(lease: Lease, completion: Completion) {
+    const { status, logs, error, usage, result } = completion
+    const q = await this.db.query(
+      `UPDATE idk_runs SET status=$3,logs=$4,
+      error=$5,result=$6,claimed_by=NULL,lease_until=NULL,updated_at=clock_timestamp(),
+      tokens_reserved=coalesce($7,tokens_reserved),cost_reserved=coalesce($8,cost_reserved),
+      seconds_reserved=ceil(greatest(0,extract(epoch FROM clock_timestamp()-started_at)))::integer
+      WHERE id=$1 AND status='running' AND claimed_by=$2 AND lease_until>clock_timestamp()`,
+      [
+        lease.id,
+        lease.claim,
+        status,
+        logs,
+        error ?? null,
+        result === undefined ? null : JSON.stringify(result),
+        measuredTokens(usage),
+        validUsage(usage?.costUsd) ? usage.costUsd : null,
+      ],
+    )
+    return !!q.rowCount
+  }
+}

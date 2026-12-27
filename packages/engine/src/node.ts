@@ -1,0 +1,252 @@
+import { jobSchema } from '@idk/contracts'
+import type { Citation, Generation, Outcome, RunInput } from '@idk/contracts'
+import { configFromEnv as providerConfig, generate, listProviders } from '@idk/providers'
+import { configFromEnv as executionConfig, createExecutor } from '@idk/execution'
+import { readAttachment, search, site } from './material.ts'
+import { createPrompt, readOutput, repeatedDirection } from './prompt.ts'
+import { ensurePins, prepareMaterial } from './preservation.ts'
+import { createHash } from 'node:crypto'
+
+type RunOptions = {
+  signal: AbortSignal
+  log: (line: string) => void
+  openRouterKey?: string
+  userPrices?: Record<string, { input: number; output: number }>
+}
+export function ownerId(owner: string, project: string) {
+  return createHash('sha256')
+    .update(JSON.stringify([owner, project]))
+    .digest('hex')
+    .slice(0, 32)
+}
+
+export function validateIsolation(g: Generation) {
+  if (g.via !== g.route.via) throw new Error('실행 위치가 일치하지 않습니다.')
+  if (
+    ['reset', 'keep', 'rethink'].includes(g.action) &&
+    (g.context.length ||
+      g.parents.length ||
+      g.decisions.length ||
+      g.excluded.length ||
+      g.projectFiles ||
+      g.uploads.length ||
+      g.urls.length ||
+      g.conversation?.length)
+  )
+    throw new Error('새 탐색에 이전 맥락이 포함됐습니다.')
+  if (g.action !== 'discuss' && g.conversation?.length) throw new Error('대화는 질문에만 포함됩니다.')
+  if (g.action === 'other' && g.parents.length) throw new Error('새 방향에 기존 결과가 포함됐습니다.')
+  if (g.projectFiles && (!g.sourceConsent || g.projectFiles.paths.length === 0))
+    throw new Error('소스 전송 범위를 먼저 검토하세요.')
+}
+function quoteEstimate(inputBytes: number, outputTokens: number, price?: { input: number; output: number }) {
+  return price ? (price.input * inputBytes + price.output * outputTokens) / 1e6 : undefined
+}
+
+export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal') {
+  const pub = mode === 'public'
+  const local = !pub && env.IDK_DISABLE_LOCAL_BUILD !== '1'
+  const ec = executionConfig(env)
+  if (!local) ec.localRoots = []
+  const executor = createExecutor(ec)
+  const providers = (key?: string) =>
+    providerConfig({
+      ...(pub
+        ? {
+            IDK_OPENROUTER_MODELS: env.IDK_OPENROUTER_MODELS,
+            IDK_OPENROUTER_PRICING: env.IDK_OPENROUTER_PRICING,
+          }
+        : env),
+      ...(key ? { OPENROUTER_API_KEY: key } : {}),
+    })
+  const enabled = (key?: string) =>
+    listProviders(providers(key))
+      .filter((p) => !pub || p.id === 'openrouter')
+      .map((p) => ({
+        ...p,
+        auth: p.id === 'openrouter' ? (key ? ('oauth' as const) : ('host' as const)) : undefined,
+      }))
+  const searchKey = pub ? undefined : env.IDK_BRAVE_SEARCH_KEY
+  const info = (key?: string) => ({ providers: enabled(key), local, cloud: !!ec.cloud, search: !!searchKey })
+  async function run(input: RunInput, options: RunOptions): Promise<Outcome> {
+    const { user, project, uploads } = input
+    const p = jobSchema.parse(input.payload)
+    const owner = ownerId(user, project)
+    const { log, signal } = options
+    signal.throwIfAborted()
+    const ex = { signal, onLog: log }
+    if (p.kind === 'apply') {
+      if (!local) throw new Error('공개 서버에서 로컬 변경을 적용할 수 없습니다.')
+      const applied = await executor.apply({ owner, buildId: p.buildId, paths: p.paths }, ex)
+      return { applied }
+    }
+    if (p.kind === 'build') {
+      if (!local && (p.source?.kind === 'local' || p.location === 'local'))
+        throw new Error('개인 실행기를 연결하거나 클라우드를 선택하세요.')
+      if (p.location === 'cloud' && !p.cloudConsent) throw new Error('클라우드 전송 및 실행을 확인해 주세요.')
+      const build = await executor.build(
+        {
+          owner,
+          files: p.files,
+          location: p.location,
+          source: p.source,
+          sourceDigest: p.sourceDigest,
+          commands: p.commands,
+          checks: p.checks,
+          deletePaths: p.deletePaths,
+          cloudConsent: p.cloudConsent,
+        },
+        ex,
+      )
+      return { build }
+    }
+    if (p.kind === 'inspect') {
+      if (!local && p.source.kind !== 'github') throw new Error('로컬 폴더에는 개인 실행기가 필요합니다.')
+      const { paths, digest, truncated } = await executor.inspectSource({ owner, source: p.source }, ex)
+      return { inspect: { paths, digest, truncated } }
+    }
+    validateIsolation(p)
+    const provider = enabled(options.openRouterKey).find((v) => v.id === p.route.provider && v.available)
+    if (!provider || !provider.models.includes(p.route.model))
+      throw new Error('선택한 모델에 연결할 수 없습니다. 연결 설정을 확인하세요.')
+    if (p.route.provider === 'openrouter' && p.via === 'server' && p.route.auth !== provider.auth)
+      throw new Error('OpenRouter 결제 계정 연결이 바뀌었습니다. 실행 설정에서 계정을 다시 선택하세요.')
+    if (p.route.reasoning && !provider.capabilities.reasoning)
+      throw new Error('선택한 실행기에서 추론 강도를 설정할 수 없습니다.')
+    if ((p.limits.maxTokens || p.limits.maxCostUsd) && !provider.capabilities.tokenLimit)
+      throw new Error(
+        '이 실행기는 요청한 비용·토큰 상한을 보장하지 않습니다. 한도를 지원하는 모델을 선택하세요.',
+      )
+    if (uploads.length !== p.uploads.length) throw new Error('첨부 파일이 누락됐습니다.')
+    const images: { data: string; mimeType: string }[] = []
+    const documents: Record<string, string>[] = []
+    const warnings: string[] = []
+    for (const f of uploads) {
+      if (/^image\//.test(f.mimeType)) {
+        if (!provider.capabilities.images) throw new Error('선택한 모델은 이미지 입력을 지원하지 않습니다.')
+        images.push({ mimeType: f.mimeType, data: f.data })
+      } else documents.push(await readAttachment(f))
+    }
+    const projectFiles: Record<string, string> = Object.create(null)
+    if (p.projectFiles) {
+      const ctx = p.projectFiles
+      if (!local && ctx.source.kind === 'local')
+        throw new Error('개인 실행기로만 로컬 폴더를 읽을 수 있습니다.')
+      const snap = await executor.inspectSource({ owner, source: ctx.source, paths: ctx.paths }, ex)
+      if (ctx.digest !== snap.digest) throw new Error('원본이 변경됐습니다. 다시 확인해 주세요.')
+      for (const path of ctx.paths) {
+        if (!Object.hasOwn(snap.files, path))
+          throw new Error('선택한 파일을 안전하게 읽을 수 없습니다. 입력 범위를 다시 선택하세요.')
+        projectFiles[path] = snap.files[path]
+      }
+    }
+    const pricing = provider.pricing?.[p.route.model]
+    if (images.length && (p.limits.maxCostUsd || p.limits.maxTokens))
+      throw new Error('이미지 토큰 상한을 확인할 수 없습니다. 별도의 한도 설정을 사용하세요.')
+    if (p.limits.maxCostUsd && !pricing) throw new Error('연결의 단가를 확인할 수 없습니다.')
+    const material = prepareMaterial(p, projectFiles)
+    function prepare(sources: Citation[]) {
+      const { system, prompt } = createPrompt(material.generation, {
+        sources,
+        documents,
+        projectFiles: material.files,
+      })
+      const inputBytes = Buffer.byteLength(system) + Buffer.byteLength(prompt) + 512
+      if (inputBytes > 900000) throw new Error('요청이 너무 큽니다. 참조할 내용이나 파일을 줄여 주세요.')
+      // Conservative, per UTF-8 byte. Reserve a margin for request framing.
+      let output = Math.min(16384, p.limits.maxTokens ? p.limits.maxTokens - inputBytes : 8192)
+      if (output < 256) throw new Error('입력을 포함한 토큰 예산이 부족합니다.')
+      if (p.limits.maxCostUsd && pricing) {
+        if (pricing.output > 0)
+          output = Math.min(
+            output,
+            Math.floor((p.limits.maxCostUsd * 1e6 - pricing.input * inputBytes) / pricing.output),
+          )
+        if (output < 256 || quoteEstimate(inputBytes, output, pricing)! > p.limits.maxCostUsd)
+          throw new Error('입력과 최소 출력을 합친 비용이 상한을 초과합니다.')
+      }
+      return { system, prompt, output }
+    }
+    // Reject invalid inputs and impossible budgets before contacting research services.
+    if (p.search && !searchKey) throw new Error('이 실행기에 검색 키가 설정되지 않았습니다.')
+    if (p.urls.length || p.search) prepare([])
+    const sources: Citation[] = []
+    for (const url of p.urls) {
+      log('참고 페이지 확인 · ' + new URL(url).hostname)
+      try {
+        sources.push(await site(url, AbortSignal.any([signal, AbortSignal.timeout(12000)])))
+      } catch {
+        signal.throwIfAborted()
+        warnings.push(new URL(url).hostname + ' 페이지 확인 불가')
+      }
+    }
+    if (p.search) {
+      if (!searchKey) throw new Error('이 실행기에 검색 키가 설정되지 않았습니다.')
+      log('사용자가 선택한 웹 검색 실행')
+      const results = await search(p.goal, searchKey, AbortSignal.any([signal, AbortSignal.timeout(20000)]))
+      sources.push(...results)
+      warnings.push('검색 결과 요약을 참고했습니다. 원문에서 다시 확인하세요.')
+    }
+    if ((p.search || p.urls.length) && !sources.length)
+      throw new Error('요청한 출처를 확인하지 못해 모델 호출을 보류했습니다.')
+    // A selected research artifact can carry forward its verified reference list.
+    const verified = [...sources]
+    for (const parent of p.parents)
+      for (const source of parent.sources ?? []) {
+        if (!verified.some((s) => s.url === source.url)) verified.push(source)
+      }
+    const { system, prompt, output } = prepare(sources)
+    signal.throwIfAborted()
+    log('선택한 실행기로 요청 전송')
+    let last = 0,
+      total = 0
+    const response = await generate(
+      providers(options.openRouterKey),
+      {
+        provider: p.route.provider,
+        model: p.route.model,
+        reasoning: p.route.reasoning,
+        prompt,
+        system,
+        images: images.length ? images : undefined,
+        maxTokens: provider.capabilities.tokenLimit ? output : undefined,
+      },
+      {
+        signal,
+        onDelta: (t) => {
+          total += t.length
+          if (Date.now() - last > 2500) {
+            last = Date.now()
+            log('결과 수신 중 · ' + total.toLocaleString() + '자')
+          }
+        },
+      },
+    )
+    signal.throwIfAborted()
+    const parsed = readOutput(response.text, p.format, verified, p.action)
+    parsed.artifact = material.restore(parsed.artifact)
+    if (p.format === 'code' && Object.keys(p.parents[0]?.files ?? {}).length)
+      parsed.artifact.files = { ...p.parents[0].files, ...parsed.artifact.files }
+    const checked =
+      p.action === 'discuss' || p.action === 'propose'
+        ? { artifact: { ...parsed.artifact, files: {} }, warnings: [] }
+        : ensurePins(p, parsed.artifact)
+    const duplicate = p.action !== 'discuss' && repeatedDirection(p, checked.artifact)
+    if (duplicate)
+      throw new Error(
+        '이전에 제외한 방향과 같은 결과입니다. 이번 결과는 제외하고 관점을 바꾸어 다시 탐색하세요.',
+      )
+    log('결과 형식 확인 완료')
+    return {
+      artifact: checked.artifact,
+      model: response.model ?? p.route.model,
+      usage: response.usage,
+      warnings: [...warnings, ...parsed.warnings, ...checked.warnings],
+      sourceDigest: p.projectFiles?.digest,
+    }
+  }
+  async function archive(user: string, project: string, buildId: string, signal: AbortSignal) {
+    return executor.archive({ owner: ownerId(user, project), buildId }, { signal })
+  }
+  return { run, archive, info }
+}

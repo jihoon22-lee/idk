@@ -1,0 +1,11 @@
+# Provide TLS termination at the configured public origin and use a separate Compose project.
+services:
+  idk:
+    env_file: !override
+      - path: .env.public
+        required: false
+    environment:
+      IDK_MODE: public
+      IDK_ORIGIN: '${IDK_ORIGIN:?Set the public HTTPS origin}'
+      IDK_SECRET: '${IDK_SECRET:?Set a private, persistent master secret}'
+      IDK_DISABLE_LOCAL_BUILD: '1'

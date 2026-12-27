@@ -1,0 +1,496 @@
+import { createHash } from 'node:crypto'
+import { selectAll } from 'css-select'
+import { DomUtils, parseDocument } from 'htmlparser2'
+import { fromMarkdown } from 'mdast-util-from-markdown'
+import type { Artifact, ElementPin, Generation } from '@idk/contracts'
+
+type Files = Record<string, string>
+const maxFile = 1_500_000
+const maxMarkdown = 300_000
+const maxOutput = 12 * 1024 ** 2
+const asset =
+  /data:image\/[\w.+-]{1,64}(?:;[\w.-]{1,32}=[\w.+-]{1,64}){0,8};base64,([a-z0-9+/_-]+(?:\r?\n[ \t]*[a-z0-9+/_-]+)*={0,2})/gi
+const reference = /idk-asset:[\w-]+/g
+
+function checkSize(ok: boolean) {
+  if (!ok)
+    throw new Error(
+      '보존할 파일, 이미지 또는 고정 항목의 수나 크기가 너무 큽니다. 범위를 줄여 다시 시도하세요.',
+    )
+}
+
+function mapFiles(files: Files, transform: (value: string) => string): Files {
+  const entries = Object.entries(files)
+  checkSize(entries.length <= 180)
+  return Object.fromEntries(
+    entries.map(([name, value]) => {
+      checkSize(value.length <= maxFile)
+      const result = transform(value)
+      checkSize(result.length <= maxFile)
+      return [name, result]
+    }),
+  )
+}
+
+// Only transform fields sent as content. Routing, file names and IDs must stay unchanged.
+function mapMaterial(g: Generation, files: Files, transform: (value: string) => string) {
+  return {
+    generation: {
+      ...g,
+      goal: transform(g.goal),
+      change: transform(g.change),
+      angle: transform(g.angle),
+      decisions: g.decisions.map(transform),
+      excluded: g.excluded.map(transform),
+      context: g.context.map(transform),
+      pins: g.pins.map((p) => ({
+        ...p,
+        value: transform(p.value),
+        ...(p.element ? { element: { ...p.element, html: transform(p.element.html) } } : {}),
+      })),
+      parents: g.parents.map((p) => ({
+        ...p,
+        title: transform(p.title),
+        summary: transform(p.summary),
+        markdown: transform(p.markdown),
+        files: mapFiles(p.files, transform),
+        ...(p.table
+          ? {
+              table: {
+                ...p.table,
+                columns: p.table.columns.map(transform),
+                rows: p.table.rows.map((row) => row.map(transform)),
+              },
+            }
+          : {}),
+        ...(p.sources
+          ? {
+              sources: p.sources.map((s) => ({
+                ...s,
+                title: transform(s.title),
+                ...(s.quote ? { quote: transform(s.quote) } : {}),
+              })),
+            }
+          : {}),
+      })),
+    },
+    files: mapFiles(files, transform),
+  }
+}
+
+/** Each generation keeps its own reversible map. Tokens in the original text are reserved. */
+export function prepareMaterial(
+  g: Generation,
+  files: Files,
+): {
+  generation: Generation
+  files: Files
+  restore: (a: Artifact) => Artifact
+} {
+  checkSize(g.parents.length <= 6 && g.pins.length <= 50)
+  let bytes = 0
+  const reserved = new Set<string>()
+  mapMaterial(g, files, (value) => {
+    bytes += Buffer.byteLength(value)
+    checkSize(bytes <= 2 * maxOutput)
+    for (const match of value.matchAll(reference)) {
+      reserved.add(match[0])
+      checkSize(reserved.size <= 4096)
+    }
+    return value
+  })
+  const aliases = new Map<string, string>()
+  const originals = new Map<string, string>()
+  const prepared = mapMaterial(g, files, (text) =>
+    text.replace(asset, (uri, data: string) => {
+      if (data.length < 256) return uri
+      const cached = aliases.get(uri)
+      if (cached) return cached
+      checkSize(aliases.size < 1024)
+      const base = 'idk-asset:' + createHash('sha256').update(uri).digest('hex').slice(0, 24)
+      let marker = base
+      let suffix = 0
+      while (reserved.has(marker) || originals.has(marker)) marker = base + '-' + ++suffix
+      aliases.set(uri, marker)
+      originals.set(marker, uri)
+      return marker
+    }),
+  )
+  function restore(a: Artifact): Artifact {
+    let total = 0
+    // Count expansions before allocating them. A model may repeat one marker thousands of times.
+    const recover = (text: string, limit: number) => {
+      let size = text.length
+      total += Buffer.byteLength(text)
+      checkSize(size <= limit && total <= maxOutput)
+      return text.replace(reference, (token) => {
+        if (reserved.has(token)) return token
+        const original = originals.get(token)
+        if (!original)
+          throw new Error(
+            '원본을 찾을 수 없는 이미지 식별자가 있어 결과를 보류했습니다. 이미지를 확인하고 다시 시도하세요.',
+          )
+        const extra = original.length - token.length
+        total += extra
+        size += extra
+        checkSize(size <= limit && total <= maxOutput)
+        return original
+      })
+    }
+    return {
+      ...a,
+      markdown: recover(a.markdown, maxMarkdown),
+      files: mapFiles(a.files, (v) => recover(v, maxFile)),
+    }
+  }
+  return { ...prepared, restore }
+}
+
+type Root = ReturnType<typeof parseDocument>
+type Node = Root['children'][number]
+type Tag = Parameters<typeof DomUtils.getAttributeValue>[0]
+type Document = { source: string; root: Root }
+type Patch = { start: number; end: number; text: string }
+type Target = { selector: string; snapshot: Document; tag: Tag }
+const omitted = new Set(['script', 'style', 'textarea', 'object', 'iframe'])
+const standalone = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+])
+const runtimeAttribute = (key: string, value: string) => /^on|^value$|^src/i.test(key) || value.length > 1024
+
+function hold(reason: string): never {
+  throw new Error('고정한 항목을 확인하지 못해 결과를 보류했습니다. ' + reason)
+}
+
+function parse(source: string): Document {
+  checkSize(source.length <= maxFile)
+  // Refuse very large or deeply nested markup before recursive selector traversal.
+  let starts = 0
+  for (let i = source.indexOf('<'); i !== -1; i = source.indexOf('<', i + 1)) checkSize(++starts <= 50_000)
+  const root = parseDocument(source, {
+    withStartIndices: true,
+    withEndIndices: true,
+    recognizeSelfClosing: true,
+    lowerCaseAttributeNames: false,
+  })
+  const visit = (children: Node[], level: number) => {
+    checkSize(level <= 100)
+    for (const node of children) if (DomUtils.isTag(node)) visit(node.children, level + 1)
+  }
+  visit(root.children, 0)
+  return { source, root }
+}
+
+function target(pin: ElementPin): Target {
+  const selector = pin.selector.trim()
+  checkSize(selector.length <= 1200 && pin.html.length <= 30_000)
+  // The preview emits escaped IDs, data attributes and direct nth-child paths.
+  // Exclude alternate selectors and relational pseudo-classes for an unambiguous target.
+  const base = selector.replace(/\\[^\r\n]/g, 'x').replace(/:nth-child\([1-9]\d{0,5}\)/g, '')
+  if (!base || /[\0\r\n:(),+*~]/.test(base) || base.split('>').length > 64)
+    hold('요소의 선택자를 다시 지정해 주세요.')
+  const snapshot = parse(pin.html.trim())
+  const [tag] = snapshot.root.children
+  if (
+    !tag ||
+    !DomUtils.isTag(tag) ||
+    snapshot.root.children.length !== 1 ||
+    omitted.has(tag.name) ||
+    tag.startIndex !== 0 ||
+    tag.endIndex !== snapshot.source.length - 1
+  )
+    hold('선택한 요소가 잘렸거나 하나의 HTML 요소가 아닙니다. 더 작은 요소를 고정하세요.')
+  return { selector, snapshot, tag }
+}
+
+function selected(doc: Document, selector: string) {
+  let matches: Tag[]
+  try {
+    matches = selectAll<Node, Tag>(selector, doc.root.children)
+  } catch {
+    hold('요소의 선택자를 다시 지정해 주세요.')
+  }
+  if (matches.length > 1) hold('같은 선택자에 여러 요소가 있습니다. 고유한 요소를 지정해 주세요.')
+  if (matches.length || !selector.startsWith('body:nth-child(2) > ')) return matches[0]
+
+  // A browser can insert html/head/body around a fragment. Walk the exact path
+  // captured by the picker while retaining the real offsets of the source nodes.
+  const first = selectAll<Node, Tag>('body', doc.root.children)
+  if (first.length > 1) hold('HTML 본문이 여러 개입니다.')
+  let scope = first[0] ?? selectAll<Node, Tag>('html', doc.root.children)[0] ?? doc.root
+  let implicit = !first.length
+  for (const step of selector.split(' > ').slice(1)) {
+    const part = /^([\w-]+):nth-child\(([1-9]\d*)\)$/.exec(step)
+    if (!part) return
+    const entries = scope.children.filter(DomUtils.isTag)
+    let i = 0
+    if (implicit) {
+      while (entries[i] && /^(?:head|base|link|meta|title|script|style|template)$/.test(entries[i].name)) i++
+      implicit = false
+    }
+    const next = entries[i + Number(part[2]) - 1]
+    if (!next || next.name !== part[1]) return
+    scope = next
+  }
+  return scope
+}
+
+// Preview snapshots omit executable controls and large attributes. Never overwrite
+// these with a sanitized copy, nor import executable code from a pin.
+function children(tag: Tag) {
+  return tag.children.filter((n) =>
+    DomUtils.isTag(n) ? !omitted.has(n.name) : DomUtils.isText(n) && !/^\s*\n\s*$/.test(n.data),
+  )
+}
+const bound = /^(?:id|data-.+|name|for|href|action|formaction|xlink:href)$/i
+function carriesBehavior(node: Node): boolean {
+  if (!DomUtils.isTag(node)) return false
+  return (
+    omitted.has(node.name) ||
+    Object.entries(node.attribs).some(([k, v]) => runtimeAttribute(k, v) || bound.test(k)) ||
+    node.children.some(carriesBehavior)
+  )
+}
+function bounds(source: string, tag: Tag) {
+  const start = tag.startIndex!,
+    end = tag.endIndex! + 1
+  if (
+    tag.startIndex === null ||
+    tag.endIndex === null ||
+    end > source.length ||
+    source[start] !== '<' ||
+    source[end - 1] !== '>'
+  )
+    hold('HTML의 경계가 불분명합니다. 요소의 닫는 태그를 확인하세요.')
+  if (standalone.has(tag.name) || source[end - 2] === '/') return { start, open: end, close: end }
+  const close = source.lastIndexOf('</', end - 1)
+  const open = tag.children[0]?.startIndex ?? close
+  if (
+    open <= start ||
+    close < open ||
+    source[open - 1] !== '>' ||
+    source
+      .slice(close + 2, end - 1)
+      .trim()
+      .toLowerCase() !== tag.name
+  )
+    hold('HTML 태그가 닫히지 않았거나 여러 요소가 겹쳐 있습니다.')
+  return { start, open, close }
+}
+
+function fix(doc: Document, live: Tag, pin: Document, want: Tag, patches: Patch[]) {
+  if (live.name !== want.name) hold('요소 종류가 바뀌었습니다. 원본과 새 화면을 비교해 주세요.')
+  const here = bounds(doc.source, live),
+    there = bounds(pin.source, want)
+  const attrs = Object.entries(want.attribs).filter(([k, v]) => !runtimeAttribute(k, v))
+  const current = Object.entries(live.attribs)
+  const keep = (k: string, v: string) =>
+    runtimeAttribute(k, v) || (bound.test(k) && !Object.hasOwn(want.attribs, k))
+  const changed =
+    attrs.some(([k, v]) => live.attribs[k] !== v) ||
+    current.some(([k, v]) => !keep(k, v) && !Object.hasOwn(want.attribs, k))
+  if (changed) {
+    if (
+      attrs.some(
+        ([k, v]) =>
+          bound.test(k) &&
+          live.attribs[k] !== v &&
+          (Object.hasOwn(live.attribs, k) || /^(?:href|action|formaction|xlink:href)$/i.test(k)),
+      )
+    )
+      hold('요소에 연결된 동작이나 식별자가 바뀌어 안전하게 복원할 수 없습니다.')
+    const visible = new Set(attrs.map(([key]) => key))
+    const runtime = current.filter(([k, v]) => keep(k, v) && !visible.has(k))
+    const escaped = [...attrs, ...runtime]
+      .map(([k, v]) => {
+        if (!/^[\w.:-]+$/.test(k)) hold('이 속성의 원문을 확인할 수 없습니다.')
+        return (
+          ' ' + k + '="' + v.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;') + '"'
+        )
+      })
+      .join('')
+    patches.push({
+      start: here.start,
+      end: here.open,
+      text: '<' + want.name + escaped + (doc.source[here.open - 2] === '/' ? '/>' : '>'),
+    })
+  }
+  const before = children(live),
+    after = children(want)
+  const sameShape =
+    before.length === after.length &&
+    before.every((n, i) => {
+      const next = after[i]
+      return DomUtils.isTag(n) ? DomUtils.isTag(next) && n.name === next.name : DomUtils.isText(next)
+    })
+  if (!sameShape) {
+    if (live.children.some(carriesBehavior) || want.children.some(carriesBehavior))
+      hold('내부 구조가 바뀌어 기존 동작을 유지한 채 복원할 수 없습니다. 더 작은 요소를 선택하세요.')
+    patches.push({ start: here.open, end: here.close, text: pin.source.slice(there.open, there.close) })
+    return
+  }
+  for (let i = 0; i < before.length; i++) {
+    const current = before[i],
+      expected = after[i]
+    if (DomUtils.isTag(current) && DomUtils.isTag(expected)) fix(doc, current, pin, expected, patches)
+    else if (DomUtils.isText(current) && DomUtils.isText(expected) && current.data !== expected.data) {
+      patches.push({
+        start: current.startIndex!,
+        end: current.endIndex! + 1,
+        text: pin.source.slice(expected.startIndex!, expected.endIndex! + 1),
+      })
+    }
+  }
+}
+
+function apply(source: string, patches: Patch[]) {
+  const chunks: string[] = []
+  let offset = 0
+  for (const patch of patches.sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (patch.start < offset) {
+      if (patch.end <= offset) continue // The containing pin will be checked again below.
+      hold('고정한 요소의 복원 범위가 겹칩니다.')
+    }
+    chunks.push(source.slice(offset, patch.start), patch.text)
+    offset = patch.end
+  }
+  chunks.push(source.slice(offset))
+  checkSize(chunks.reduce((n, v) => n + v.length, 0) <= maxFile)
+  return chunks.join('')
+}
+
+function dynamicOnly(nodes: Tag[]) {
+  return !nodes.some(
+    (n) =>
+      !omitted.has(n.name) &&
+      n.name !== 'title' &&
+      n.name !== 'noscript' &&
+      (['img', 'input', 'button', 'a', 'video', 'canvas', 'select'].includes(n.name) ||
+        n.children.some((c) => DomUtils.isText(c) && c.data.trim())),
+  )
+}
+
+// A sentence is selected from rendered Markdown. Link URLs, definitions and
+// comments are not visible text. Parse only once per document in this operation.
+type Fragment = { type: string; children?: Fragment[]; value?: string; alt?: string | null }
+function rendered(node: Fragment): string {
+  if (node.type === 'html' || node.type === 'definition') return ''
+  if (node.type === 'break') return '\n'
+  if (node.children) {
+    const block = ['root', 'list', 'listItem', 'blockquote'].includes(node.type)
+    return node.children.map(rendered).join(block ? '\n' : '')
+  }
+  return node.value ?? node.alt ?? ''
+}
+
+function sentenceCheck(g: Generation, a: Artifact) {
+  const cache = new Map<string, string>()
+  function plain(text: string) {
+    checkSize(text.length <= maxMarkdown)
+    if (!cache.has(text)) cache.set(text, rendered(fromMarkdown(text)))
+    return cache.get(text)!
+  }
+  return (value: string, owner?: string) => {
+    const phrase = value.trim()
+    if (!phrase) hold('고정할 문장을 다시 선택하세요.')
+    if (plain(a.markdown).includes(phrase)) return true
+    const parent =
+      g.parents.find((p) => p.id === owner) ?? (!owner && g.parents.length === 1 ? g.parents[0] : undefined)
+    if (parent && plain(parent.markdown).includes(phrase)) return false
+    return [a.title, a.summary, ...(a.table?.columns ?? []), ...(a.table?.rows.flat() ?? [])].some((s) =>
+      s.includes(phrase),
+    )
+  }
+}
+
+/** Verify fixed content, without mutating the recorded candidate or the incoming artifact. */
+export function ensurePins(g: Generation, a: Artifact): { artifact: Artifact; warnings: string[] } {
+  checkSize(g.pins.length <= 50)
+  const files = mapFiles(a.files, (v) => v)
+  const sentence = sentenceCheck(g, a)
+  const warnings = new Set<string>()
+  const byFile = new Map<string, ElementPin[]>()
+  for (const p of g.pins) {
+    if (p.label === '문장' && !sentence(p.value, p.candidateId)) {
+      if (g.format === 'code' || g.format === 'prototype')
+        warnings.add('출력 형식이 달라 고정한 문장을 확인할 수 없습니다. 결과를 직접 확인하세요.')
+      else hold('고정한 문장이 본문에서 변경되거나 누락되었습니다. 문장을 유지하거나 고정을 해제하세요.')
+    }
+    if (!p.element) continue
+    const { file } = p.element
+    if (
+      !['code', 'prototype'].includes(g.format) ||
+      !/\.html?$/i.test(file) ||
+      (g.format === 'code' &&
+        !Object.hasOwn(files, file) &&
+        !Object.keys(files).some((n) => /\.html?$/i.test(n)))
+    ) {
+      warnings.add('출력 형식이 달라 고정한 화면 요소의 HTML을 확인할 수 없습니다. 결과를 직접 확인하세요.')
+      continue
+    }
+    if (!Object.hasOwn(files, file)) hold('고정한 요소가 있는 HTML 파일을 찾을 수 없습니다.')
+    const group = byFile.get(file) ?? []
+    group.push(p.element)
+    byFile.set(file, group)
+  }
+  for (const [file, group] of byFile) {
+    const doc = parse(files[file])
+    const nodes = selectAll<Node, Tag>('*', doc.root.children)
+    const scripted = nodes.some((n) => n.name === 'script')
+    const shell = scripted && dynamicOnly(nodes)
+    const checked: Target[] = []
+    const patches: Patch[] = []
+    for (const pin of group) {
+      const goal = target(pin)
+      const live = selected(doc, goal.selector)
+      if (shell) {
+        warnings.add(
+          '스크립트가 만드는 화면에서 고정한 요소를 확인할 수 없습니다. 실행 화면을 직접 확인하세요.',
+        )
+        continue
+      }
+      if (!live) hold('고정한 화면 요소를 찾을 수 없습니다. 선택자를 확인하거나 고정을 해제하세요.')
+      for (let node = live.parent; node; node = node.parent) {
+        if (DomUtils.isTag(node) && ['template', 'noscript', 'iframe', 'object'].includes(node.name))
+          hold('고정한 요소를 실제 화면의 HTML에서 확인할 수 없습니다.')
+      }
+      if (selectAll<Node, Tag>('img,video,audio,canvas', goal.snapshot.root.children).length)
+        warnings.add(
+          '화면 요소에 포함된 미디어는 원본과 같은지 확인할 수 없습니다. 실행 화면을 직접 확인하세요.',
+        )
+      fix(doc, live, goal.snapshot, goal.tag, patches)
+      checked.push(goal)
+    }
+    if (!patches.length) {
+      if (scripted && checked.length)
+        warnings.add('고정한 요소의 정적 HTML만 확인했습니다. 스크립트 실행 후의 화면과 동작도 확인하세요.')
+      continue
+    }
+    const updated = parse(apply(doc.source, patches))
+    for (const goal of checked) {
+      const result = selected(updated, goal.selector)
+      if (!result) hold('복원 후 요소를 찾을 수 없습니다.')
+      const remaining: Patch[] = []
+      fix(updated, result, goal.snapshot, goal.tag, remaining)
+      if (remaining.length) hold('고정한 요소의 내용이 서로 충돌합니다. 유지할 항목을 확인하세요.')
+    }
+    files[file] = updated.source
+    warnings.add(
+      file + '에서 변경된 고정 요소의 원래 문구 또는 마크업을 복원했습니다. 실행 화면에서 동작도 확인하세요.',
+    )
+  }
+  return { artifact: { ...a, files }, warnings: [...warnings] }
+}

@@ -1,0 +1,238 @@
+import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
+import { promisify } from 'node:util'
+import { setTimeout as wait } from 'node:timers/promises'
+import { execFile } from 'node:child_process'
+import { beginTask, type Box, type Output, type RunOptions } from './boxes.ts'
+import { readBounded, type Tree } from './files.ts'
+import { installCommands } from './dependencies.ts'
+import type { ExecutionConfig, ExecutionOptions } from './types.ts'
+
+const command = promisify(execFile)
+const MiB = 1024 * 1024
+const unpack = [
+  "const fs=require('fs'),path=require('path')",
+  "const list=JSON.parse(fs.readFileSync(0,'utf8'))",
+  "for (const [name,base64] of list) { fs.mkdirSync(path.dirname(name),{recursive:true}); fs.writeFileSync(name,Buffer.from(base64,'base64'),{flag:'wx',mode:0o644}) }",
+].join(';\n')
+
+/** The origin and request method are fixed by the runner, never by a model. */
+export async function registryFetch(path: string, signal: AbortSignal) {
+  let decoded = ''
+  try {
+    decoded = decodeURIComponent(path)
+  } catch {
+    throw new Error('Invalid package path')
+  }
+  if (
+    typeof path !== 'string' ||
+    !/^\/(?:@[\w.-]+\/)?[\w._~-]+(?:\/-\/[\w._+~-]+\.tgz)?$/.test(decoded) ||
+    decoded.length > 560 ||
+    decoded.includes('..')
+  )
+    throw new Error('Only npm registry package metadata and tarballs are permitted')
+  const url = new URL(path, 'https://registry.npmjs.org')
+  if (url.origin !== 'https://registry.npmjs.org' || url.username || url.password)
+    throw new Error('Invalid registry')
+  const res = await fetch(url, {
+    signal,
+    redirect: 'error',
+    credentials: 'omit',
+    headers: { accept: 'application/vnd.npm.install-v1+json, application/json;q=0.8, */*' },
+  })
+  const binary = decoded.endsWith('.tgz')
+  return {
+    status: res.status,
+    type: binary ? 'application/octet-stream' : 'application/json',
+    body: await readBounded(res, binary ? 32 * MiB : 8 * MiB),
+  }
+}
+
+export class DockerBox implements Box {
+  private readonly job = randomUUID()
+  private readonly name = 'idk-build-' + this.job
+  private id = ''
+  private starting = false
+  constructor(
+    private readonly cfg: ExecutionConfig,
+    private readonly options: ExecutionOptions,
+  ) {}
+  async start() {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.@:/-]*$/.test(this.cfg.image))
+      throw new Error('Invalid Docker image setting')
+    this.options.signal.throwIfAborted()
+    this.starting = true
+    const memory = this.cfg.memoryMiB ?? 768
+    if (!Number.isSafeInteger(memory) || memory < 384 || memory > 4096)
+      throw new Error('Invalid memory limit')
+    const { stdout } = await command(
+      this.cfg.dockerBin,
+      [
+        'run',
+        '--pull=never',
+        '--detach',
+        '--init',
+        '--read-only',
+        '--network=none',
+        '--cap-drop=ALL',
+        '--security-opt=no-new-privileges',
+        '--user=1000:1000',
+        '--pids-limit=96',
+        '--cpus=1',
+        '--memory=' + memory + 'm',
+        '--memory-swap=' + memory + 'm',
+        '--ulimit',
+        'nofile=1024:1024',
+        '--tmpfs',
+        '/workspace:rw,nosuid,nodev,exec,size=' + (memory - 256) * MiB + ',uid=1000,gid=1000,mode=0700',
+        '--tmpfs',
+        '/tmp:rw,nosuid,nodev,noexec,size=268435456,uid=1000,gid=1000,mode=0700',
+        '--workdir=/workspace',
+        '--env=HOME=/tmp',
+        '--env=CI=1',
+        '--env=npm_config_cache=/tmp/npm',
+        '--env=PATH=/workspace/.idk-tools/node_modules/.bin:/usr/local/bin:/usr/bin:/bin',
+        '--label',
+        'idk.execution=' + this.job,
+        '--name',
+        this.name,
+        '--log-driver=none',
+        '--rm',
+        this.cfg.image,
+        'node',
+        '-e',
+        'setTimeout(()=>process.exit(0),' + (this.cfg.timeoutMs + 15_000) + ')',
+      ],
+      { signal: this.options.signal, timeout: 30_000, maxBuffer: 65_536 },
+    )
+    if (!/^[a-f0-9]{64}$/.test(stdout.trim())) throw new Error('No Docker container ID returned')
+    this.id = stdout.trim()
+  }
+  async install(manifests: Tree) {
+    await this.write(manifests)
+    const script = await readFile(new URL('./registry.mjs', import.meta.url), 'utf8')
+    const commands = installCommands(manifests, '<registry>')
+    return this.exec(
+      ['node', '--input-type=module', '-e', script, JSON.stringify(commands)],
+      {},
+      undefined,
+      true,
+    )
+  }
+  async write(files: Tree) {
+    const input = JSON.stringify([...files].map(([key, b]) => [key, b.toString('base64')]))
+    const result = await this.exec(['node', '-e', unpack], { capture: true }, input)
+    if (result.code !== 0) throw new Error('Could not stage the build files in Docker')
+  }
+  async run(argv: string[], opts: RunOptions = {}) {
+    return this.exec(argv, opts)
+  }
+  private async exec(argv: string[], opts: RunOptions, input?: string, registry = false): Promise<Output> {
+    if (!this.id) throw new Error('Container is not started')
+    const { signal } = this.options
+    signal.throwIfAborted()
+    const abort = new AbortController()
+    const relaySignal = AbortSignal.any([signal, abort.signal])
+    const child = spawn(
+      this.cfg.dockerBin,
+      ['exec', ...(input || registry ? ['-i'] : []), this.id, ...argv],
+      { stdio: 'pipe', signal },
+    )
+    const exit = once(child, 'close')
+    const obs = beginTask(this.options, argv, opts.capture || registry)
+    let received = 0,
+      requests = 0,
+      relayBytes = 0
+    let failed: Error | undefined
+    const fail = (error: Error) => {
+      if (failed) return
+      failed = error
+      abort.abort()
+      child.kill('SIGKILL')
+    }
+    const collect = (chunk: Buffer, err: boolean) => {
+      try {
+        if ((received += chunk.length) > 16 * MiB) throw new Error('Process output limit exceeded')
+        obs.add(chunk, err)
+      } catch (e) {
+        fail(e as Error)
+      }
+    }
+    child.stdout.on('data', (c: Buffer) => {
+      if (!registry) collect(c, false)
+    })
+    child.stderr.on('data', (c: Buffer) => collect(c, true))
+    child.stdin.on('error', (e: Error) => {
+      if (!child.killed && child.exitCode === null) fail(e)
+    })
+    if (registry) {
+      const requestsReader = createInterface({ input: child.stdout, crlfDelay: Infinity })
+      requestsReader.on('line', (line) => {
+        void (async () => {
+          const { id, path } = JSON.parse(line)
+          if (!Number.isInteger(id) || ++requests > 500 || typeof path !== 'string')
+            throw new Error('Package request limit exceeded')
+          const { status, type, body } = await registryFetch(path, relaySignal)
+          if ((relayBytes += body.length) > 160 * MiB) throw new Error('Dependency download limit exceeded')
+          child.stdin.write(JSON.stringify({ id, status, type, data: body.toString('base64') }) + '\n')
+        })().catch((error) => {
+          if (!abort.signal.aborted) fail(error)
+        })
+      })
+    } else child.stdin.end(input)
+    try {
+      const [code] = await exit
+      signal.throwIfAborted()
+      if (failed) throw failed
+      if (typeof code !== 'number') throw new Error('No process exit code returned')
+      return obs.finish(code)
+    } finally {
+      abort.abort()
+    }
+  }
+  async close() {
+    if (!this.starting) return
+    const inspect = async () => {
+      try {
+        return (
+          await command(
+            this.cfg.dockerBin,
+            [
+              'container',
+              'inspect',
+              '--format',
+              '{{.Id}} {{index .Config.Labels "idk.execution"}}',
+              this.id || this.name,
+            ],
+            { timeout: 15_000 },
+          )
+        ).stdout.trim()
+      } catch (e) {
+        if (/No such (?:container|object)/i.test((e as Error).message)) return ''
+        throw e
+      }
+    }
+    // Docker can report "removal in progress" while the --rm cleanup finishes.
+    // Reconfirm identity before retrying and never treat a daemon timeout as absence.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await wait(300 * attempt)
+      const actual = await inspect().catch((error) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT' || attempt === 2) throw error
+        return undefined
+      })
+      if (actual === undefined) continue
+      if (actual === '') return
+      const [id, tag] = actual.split(' ')
+      if (tag !== this.job || !/^[0-9a-f]{64}$/.test(id) || (this.id && this.id !== id))
+        throw new Error('Unknown Docker container identity')
+      const removed = await command(this.cfg.dockerBin, ['container', 'rm', '--force', id], {
+        timeout: 20_000,
+      }).catch(() => undefined)
+      if (removed?.stdout.trim() === id) return
+    }
+    if (await inspect()) throw new Error('Docker cleanup not confirmed')
+  }
+}

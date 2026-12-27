@@ -1,0 +1,166 @@
+import { acp, ompArgs } from './acp.ts'
+import { claude, claudeArgs, codex, codexArgs, pi, piArgs } from './chat-harnesses.ts'
+import { withChild } from './child.ts'
+import { capabilitiesFor } from './config.ts'
+import { generateHttp } from './http.ts'
+import { openCode } from './opencode.ts'
+import { ProviderError, type Connection, type Input } from './protocol.ts'
+import {
+  ids,
+  type Generation,
+  type GenerationOptions,
+  type GenerationRequest,
+  type ProbeResult,
+  type ProviderConfig,
+  type ProviderId,
+} from './types.ts'
+
+export { configFromEnv, listProviders } from './config.ts'
+export { ProviderError } from './protocol.ts'
+export type * from './types.ts'
+
+function resolve(config: ProviderConfig, provider: string) {
+  const id = ids.find((v) => v === provider)
+  const connection = id && config.connections[id]
+  if (!id || !connection) throw new ProviderError('unavailable')
+  return { id, connection }
+}
+
+function validate(id: ProviderId, connection: Connection, input: GenerationRequest): Input {
+  const model = input.model ?? connection.models[0]
+  if (!model || !connection.models.includes(model) || model.startsWith('-') || /[\x00-\x1f]/.test(model))
+    throw new ProviderError('unsupported')
+  if (
+    typeof input.prompt !== 'string' ||
+    !input.prompt.trim() ||
+    (input.system !== undefined && typeof input.system !== 'string')
+  )
+    throw new ProviderError('invalid')
+  if (input.maxTokens !== undefined && !capabilitiesFor(id).tokenLimit) throw new ProviderError('unsupported')
+  if (
+    input.maxTokens !== undefined &&
+    (!Number.isSafeInteger(input.maxTokens) || input.maxTokens < 1 || input.maxTokens > 1_048_576)
+  )
+    throw new ProviderError('invalid')
+  const caps = capabilitiesFor(id)
+  const reasoning =
+    input.reasoning && input.reasoning !== 'auto' && input.reasoning !== 'default'
+      ? input.reasoning
+      : undefined
+  if (reasoning && (!caps.reasoning || !['low', 'medium', 'high'].includes(reasoning)))
+    throw new ProviderError('unsupported')
+  if (input.images && (!Array.isArray(input.images) || input.images.length > 12))
+    throw new ProviderError('invalid')
+  if (input.images?.length && !caps.images) throw new ProviderError('unsupported')
+  let size = Buffer.byteLength(input.prompt) + Buffer.byteLength(input.system ?? '')
+  const images = input.images?.map((img) => {
+    if (
+      !img ||
+      typeof img.data !== 'string' ||
+      !img.data ||
+      !/^[0-9a-zA-Z+/]+={0,2}$/.test(img.data) ||
+      !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(img.mimeType)
+    )
+      throw new ProviderError('invalid')
+    size += img.data.length
+    return { data: img.data, mimeType: img.mimeType }
+  })
+  if (size > 24 * 1024 * 1024) throw new ProviderError('limit')
+  return {
+    provider: id,
+    model,
+    reasoning,
+    images,
+    prompt: input.prompt,
+    system: input.system,
+    maxTokens: input.maxTokens,
+  }
+}
+
+async function native(
+  id: ProviderId,
+  conn: Connection,
+  opts: GenerationOptions,
+  req?: Input,
+): Promise<Generation | { version?: unknown }> {
+  switch (id) {
+    case 'codex':
+      return withChild(conn, codexArgs, {}, !req, opts.signal, (p) => codex(p, opts, req))
+    case 'claude':
+      return withChild(conn, claudeArgs(req), {}, !req, opts.signal, (p) => claude(p, opts, req))
+    case 'pi':
+      return withChild(conn, piArgs(req), {}, !req, opts.signal, (p) => pi(p, opts, req))
+    case 'omp':
+    case 'acp':
+      return withChild(conn, id === 'omp' ? ompArgs : (conn.args ?? []), {}, !req, opts.signal, (p) =>
+        acp(p, opts, req),
+      )
+    case 'opencode':
+      return openCode(conn, opts, req)
+    default:
+      throw new ProviderError('unsupported')
+  }
+}
+
+/** Exactly one invocation, no implicit provider substitution or retries. */
+export async function generate(
+  config: ProviderConfig,
+  input: GenerationRequest,
+  options: GenerationOptions,
+): Promise<Generation> {
+  const { id, connection } = resolve(config, input.provider)
+  const req = validate(id, connection, input)
+  const timeout = AbortSignal.timeout(config.timeoutMs)
+  const opts = { ...options, signal: AbortSignal.any([timeout, options.signal]) }
+  try {
+    opts.signal.throwIfAborted()
+    const result = connection.binary
+      ? await native(id, connection, opts, req)
+      : await generateHttp(connection, req, opts)
+    opts.signal.throwIfAborted()
+    if ('text' in result) return result
+    throw new ProviderError('incomplete')
+  } catch (e) {
+    if (e instanceof ProviderError && e.code === 'cleanup') throw e
+    if (options.signal.aborted) throw new ProviderError('cancelled')
+    if (timeout.aborted) throw new ProviderError('timeout')
+    if (e instanceof ProviderError) throw e
+    throw new ProviderError('transport')
+  }
+}
+
+/** Never send a prompt. API keys are not tested or transmitted during discovery. */
+export async function probe(
+  config: ProviderConfig,
+  provider: string,
+  signal?: AbortSignal,
+): Promise<ProbeResult> {
+  const id = ids.find((v) => v === provider)
+  if (!id) throw new ProviderError('unavailable')
+  const connection = config.connections[id]
+  if (!connection) return { id, status: 'unconfigured', available: false }
+  if (!connection.binary) return { id, status: 'configured', available: true }
+  const timeout = AbortSignal.timeout(Math.min(config.timeoutMs, 15_000))
+  const opts = { signal: signal ? AbortSignal.any([signal, timeout]) : timeout }
+  try {
+    const result = await native(id, connection, opts)
+    opts.signal.throwIfAborted()
+    const version =
+      'version' in result && typeof result.version === 'string' && /^\d+\.\d+\.\d+$/.test(result.version)
+        ? result.version
+        : undefined
+    return { id, status: 'handshake', available: true, ...(version ? { version } : {}) }
+  } catch (e) {
+    const detail =
+      e instanceof ProviderError && e.code === 'cleanup'
+        ? e.code
+        : signal?.aborted
+          ? 'cancelled'
+          : timeout.aborted
+            ? 'timeout'
+            : e instanceof ProviderError
+              ? e.code
+              : 'transport'
+    return { id, status: 'error', available: false, detail }
+  }
+}

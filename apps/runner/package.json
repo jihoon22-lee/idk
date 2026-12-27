@@ -1,0 +1,24 @@
+{
+  "name": "@idk/runner",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --import tsx src/main.ts"
+  },
+  "dependencies": {
+    "@idk/contracts": "workspace:*",
+    "@idk/engine": "workspace:*",
+    "@idk/execution": "workspace:*",
+    "@idk/providers": "workspace:*",
+    "tsx": "^4.23.0",
+    "ws": "^8.18.0",
+    "zod": "4"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.0"
+  },
+  "files": [
+    "src"
+  ],
+  "version": "0.1.0-dev"
+}

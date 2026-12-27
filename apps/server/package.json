@@ -1,0 +1,34 @@
+{
+  "name": "@idk/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node --watch --import tsx src/main.ts",
+    "start": "node --import tsx src/main.ts",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.973.0",
+    "@fastify/cookie": "^11.0.0",
+    "@fastify/multipart": "^9.0.0",
+    "@fastify/static": "^9.0.0",
+    "@fastify/websocket": "^11.0.0",
+    "@idk/contracts": "workspace:*",
+    "@idk/engine": "workspace:*",
+    "@idk/execution": "workspace:*",
+    "@idk/providers": "workspace:*",
+    "fastify": "^5.0.0",
+    "pg": "^8.16.0",
+    "tsx": "^4.20.0",
+    "ws": "^8.18.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.0",
+    "@types/ws": "^8.18.0"
+  }
+}

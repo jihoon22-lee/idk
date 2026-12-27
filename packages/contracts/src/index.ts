@@ -1,0 +1,386 @@
+import { z } from 'zod'
+
+export const VERSION = 1 as const
+export const formats = {
+  idea: '아이디어',
+  plan: '제품 기획',
+  prototype: 'UI·UX',
+  document: '글쓰기',
+  research: '정보 조사',
+  decision: '비교·결정',
+  data: '데이터',
+  code: '개발',
+} as const
+export type Format = keyof typeof formats
+export const strategies = {
+  varied: '여러 방향',
+  single: '단일 탐색',
+  models: '모델 비교',
+  team: '역할 분담',
+  opposing: '반대 관점',
+  converge: '세부 조정',
+} as const
+export type Strategy = keyof typeof strategies
+export const proposalSchema = z
+  .object({
+    format: z.enum(Object.keys(formats) as [Format, ...Format[]]),
+    strategy: z.enum(['varied', 'single', 'team', 'opposing', 'converge']),
+    angles: z.array(z.string().trim().min(1).max(600)).min(1).max(6),
+  })
+  .refine(
+    (v) =>
+      (v.strategy === 'single') === (v.angles.length === 1) && new Set(v.angles).size === v.angles.length,
+  )
+export type Proposal = z.infer<typeof proposalSchema>
+export const actions = {
+  propose: '탐색 방향 추천',
+  discuss: 'AI에게 질문',
+  new: '새 탐색',
+  refine: '이어서 개선',
+  other: '다른 거',
+  keep: '이것만 유지',
+  rethink: '전제부터 다시',
+  reset: '처음부터 다시',
+  branch: '분기',
+  mix: '조합',
+  implement: '구현',
+  repair: '오류 수정',
+  edit: '직접 편집',
+} as const
+export type Action = keyof typeof actions
+export type Location = 'local' | 'cloud'
+export type Source = { kind: 'local' | 'github'; ref: string }
+export type Via = 'server' | 'runner'
+export type Role = 'planner' | 'designer' | 'developer' | 'reviewer'
+export type Route = { via: Via; provider: string; model: string; reasoning?: string; auth?: 'oauth' | 'host' }
+export type Capability =
+  | 'images'
+  | 'files'
+  | 'tools'
+  | 'streaming'
+  | 'cancel'
+  | 'resume'
+  | 'usage'
+  | 'cost'
+  | 'reasoning'
+  | 'tokenLimit'
+export type Connection = {
+  id: string
+  via: Via
+  auth?: Route['auth']
+  name: string
+  kind: 'api' | 'harness'
+  available: boolean
+  models: string[]
+  capabilities: Record<Capability, boolean>
+  pricing?: Record<string, { input: number; output: number }>
+}
+export interface Options {
+  version: 1
+  providers: Connection[]
+  runner: { connected: boolean; label?: string; paired: boolean }
+  server: { local: boolean; cloud: boolean; search: boolean }
+  remote?: { local: boolean; cloud: boolean; search: boolean }
+}
+export type Attachment = { id: string; name: string; mimeType: string; size: number }
+export type Citation = { url: string; title: string; quote?: string }
+export type ElementPin = { selector: string; html: string; file: string }
+export type Constraint = {
+  id: string
+  label: string
+  value: string
+  candidateId?: string
+  element?: ElementPin
+}
+export type Part = { label: string; value: string }
+export type Chart = { columns: string[]; rows: string[][]; weights?: number[] }
+export type Artifact = {
+  proposal?: Proposal
+  title: string
+  summary: string
+  markdown: string
+  parts: Part[]
+  files: Record<string, string>
+  sources: Citation[]
+  table?: Chart
+  assumption?: string
+  checks?: { selector: string; text?: string }[]
+}
+export type Usage = { input?: number; output?: number; costUsd?: number }
+export type Check = { name: string; status: 'passed' | 'failed' | 'unknown' | 'skipped'; detail?: string }
+export type Inspect = { paths: string[]; truncated: boolean; digest: string }
+export type Build = {
+  buildId: string
+  checks: Check[]
+  diff: string
+  preview?: string
+  changedPaths: string[]
+  canApply: boolean
+  location: Location
+  sourceDigest?: string
+  previewTruncated?: boolean
+  error?: string
+}
+export type Outcome = {
+  usage?: Usage
+  artifact?: Artifact
+  build?: Build
+  inspect?: Inspect
+  applied?: { applied: string[]; digest: string }
+  sourceDigest?: string
+  warnings?: string[]
+  model?: string
+}
+export type Job = {
+  id: string
+  projectId: string
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown'
+  error?: string
+  payload: Record<string, unknown>
+  result?: Outcome
+  logs: string[]
+  createdAt: string
+  updatedAt: string
+  cancelRequested: boolean
+}
+export type Candidate = {
+  id: string
+  angle: string
+  route?: Route
+  ticket?: string
+  buildTicket?: string
+  appliedTicket?: string
+  // Manual edits and samples live here. Model outputs stay immutable in the job store.
+  content?: Artifact
+  rejected?: boolean
+  reason?: string
+  selected?: boolean
+  notes?: string
+  decision?: string
+  submitError?: string
+}
+export type Exchange = { question: string; at: string; ticket: string; parents: string[] }
+export type Round = {
+  id: string
+  createdAt: string
+  action: Action
+  goal: string
+  change: string
+  format: Format
+  strategy: Strategy
+  parents: string[]
+  candidates: Candidate[]
+  pins: Constraint[]
+  excluded: string[]
+  decisions: string[]
+  context: string[]
+  blind: boolean
+  review?: string
+  chat?: Exchange[]
+  uploads: Attachment[]
+  urls: string[]
+  search: boolean
+  projectFiles?: { source: Source; paths: string[]; digest: string }
+}
+export type Budget = {
+  scope: 'project' | 'exploration'
+  maxTokens?: number
+  maxCostUsd?: number
+  maxSeconds?: number
+}
+export type Settings = {
+  location: Location
+  via: Via
+  strategy: Strategy
+  count: number
+  blind: boolean
+  route?: Route
+  roles: Partial<Record<Role, Route>>
+  alternatives: Route[]
+  maxTokens?: number
+  timeoutSec: number
+  budget?: Budget
+  source?: Source
+  autoPersonalize: boolean
+}
+export type Workspace = {
+  version: 1
+  rounds: Round[]
+  active: string
+  settings: Settings
+  pins: Constraint[]
+  excluded: string[]
+  decisions: string[]
+  context: string[]
+  selection: string[]
+  draft: string
+  hypothesis?: string
+  sourceContext?: { source: Source; paths: string[]; digest: string }
+  sample?: string
+  unconfirmed?: Dispatch[]
+  completed?: { candidateId: string; at: string }
+  evaluations?: { candidateId: string; useful: boolean; unexpected: boolean; note: string; at: string }[]
+}
+export type ProjectInfo = { id: string; title: string; revision: number; updatedAt: string }
+export type Project = ProjectInfo & { state: Workspace }
+export type Session = {
+  user: { id: string; email: string } | null
+  mode: 'self' | 'public'
+  canRegister: boolean
+  openrouter: boolean
+}
+export const ticketOf = (run: Job) => String(run.payload.ticket ?? '')
+export const isActive = (run: Job) => run.status === 'queued' || run.status === 'running'
+const id = z.string().min(1).max(100)
+const safePath = z
+  .string()
+  .min(1)
+  .max(500)
+  .refine(
+    (p) =>
+      !p.startsWith('/') &&
+      !p.includes('\\') &&
+      !/[\0\r\n]/.test(p) &&
+      !p
+        .split('/')
+        .some((f) => !f || ['.', '..', '.git', '__proto__', 'prototype', 'constructor'].includes(f)),
+  )
+const files = z.record(safePath, z.string().max(1_500_000)).refine((v) => Object.keys(v).length <= 180)
+const source = z.object({ kind: z.enum(['local', 'github']), ref: z.string().trim().min(1).max(2048) })
+const route = z.object({
+  provider: id,
+  model: z.string().max(250),
+  via: z.enum(['server', 'runner']),
+  reasoning: z.string().max(26).optional(),
+  auth: z.enum(['oauth', 'host']).optional(),
+})
+const part = z.object({ label: z.string().max(160), value: z.string().max(16000) })
+const element = z.object({ selector: z.string().max(1200), html: z.string().max(30000), file: safePath })
+const pin = part.extend({ id, candidateId: id.optional(), element: element.optional() })
+const paths = z.array(safePath).max(180)
+const check = z.object({ selector: z.string().max(500), text: z.string().max(200).optional() })
+const args = z.array(z.string().max(1024)).min(1).max(48)
+const common = z.object({
+  version: z.literal(VERSION),
+  ticket: id,
+  explorationId: id,
+  via: z.enum(['runner', 'server']),
+  limits: z.object({
+    timeoutSec: z.number().int().min(5).max(1800),
+    maxTokens: z.number().int().min(256).max(500000).optional(),
+    maxCostUsd: z.number().positive().optional(),
+  }),
+  budget: z
+    .object({
+      scope: z.enum(['project', 'exploration']),
+      explorationId: id,
+      maxTokens: z.number().positive().optional(),
+      maxCostUsd: z.number().positive().optional(),
+      maxSeconds: z.number().positive().optional(),
+    })
+    .optional(),
+  estimate: z
+    .object({
+      tokens: z.number().nonnegative(),
+      costUsd: z.number().nonnegative().optional(),
+      seconds: z.number().nonnegative(),
+    })
+    .optional(),
+})
+export const jobSchema = z.discriminatedUnion('kind', [
+  common.extend({ kind: z.literal('inspect'), source }),
+  common.extend({ kind: z.literal('apply'), buildId: id, paths: paths.optional() }),
+  common.extend({
+    kind: z.literal('build'),
+    source: source.optional(),
+    sourceDigest: id.optional(),
+    location: z.enum(['local', 'cloud']),
+    files,
+    cloudConsent: z.boolean(),
+    checks: z.array(check).max(24).optional(),
+    deletePaths: paths.optional(),
+    commands: z
+      .object({
+        build: args.optional(),
+        test: args.optional(),
+        dev: args.optional(),
+        port: z.number().int().min(1).max(65535).optional(),
+      })
+      .optional(),
+  }),
+  common.extend({
+    kind: z.literal('generate'),
+    route,
+    conversation: z
+      .array(z.object({ question: z.string().max(6000), answer: z.string().max(8000) }))
+      .max(4)
+      .optional(),
+    goal: z.string().max(32000),
+    change: z.string().max(32000),
+    action: z.enum(Object.keys(actions) as [Action, ...Action[]]),
+    format: z.enum(Object.keys(formats) as [Format, ...Format[]]),
+    strategy: z.enum(Object.keys(strategies) as [Strategy, ...Strategy[]]),
+    angle: z.string().min(1).max(1000),
+    role: z.enum(['planner', 'designer', 'developer', 'reviewer']),
+    count: z.number().int().positive().max(6),
+    pins: z.array(pin).max(50),
+    excluded: z.array(z.string().max(4000)).max(80),
+    decisions: z.array(z.string().max(8000)).max(80),
+    context: z.array(z.string().max(3000)).max(100),
+    uploads: z.array(id).max(10),
+    parents: z
+      .array(
+        z.object({
+          id,
+          title: z.string().max(300),
+          summary: z.string().max(12000),
+          markdown: z.string().max(300000),
+          files,
+          table: z
+            .object({
+              columns: z.array(z.string().max(1000)).min(2).max(24),
+              rows: z.array(z.array(z.string().max(1000)).max(24)).max(1000),
+              weights: z.array(z.number().nonnegative()).max(23).optional(),
+            })
+            .optional(),
+          sources: z
+            .array(
+              z.object({
+                url: z.url({ protocol: /^https$/ }).max(2048),
+                title: z.string().max(500),
+                quote: z.string().max(1200).optional(),
+              }),
+            )
+            .max(30)
+            .optional(),
+        }),
+      )
+      .max(6),
+    urls: z.array(z.url({ protocol: /^https$/ }).max(2048)).max(6),
+    search: z.boolean(),
+    projectFiles: z.object({ source, paths, digest: id }).optional(),
+    sourceConsent: z.boolean().optional(),
+  }),
+])
+export type Payload = z.infer<typeof jobSchema>
+export type Generation = Extract<Payload, { kind: 'generate' }>
+type Identity = 'ticket' | 'route' | 'via' | 'role' | 'angle'
+export type Dispatch = {
+  request: Omit<Generation, Identity | 'parents'>
+  targets: Pick<Generation, Identity>[]
+  parentIds: string[]
+}
+export type BuildPayload = Extract<Payload, { kind: 'build' }>
+export type RunInput = {
+  user: string
+  project: string
+  payload: Payload
+  uploads: { name: string; mimeType: string; data: string }[]
+}
+export type RunnerInfo = {
+  label: string
+  providers: Omit<Connection, 'via'>[]
+  local: boolean
+  cloud: boolean
+  search: boolean
+}

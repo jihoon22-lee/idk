@@ -1,0 +1,185 @@
+import { strict as assert } from 'node:assert'
+import { test } from 'node:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { zipSync, strToU8 } from 'fflate'
+import { createRound, defaultSettings, empty } from '../src/index.ts'
+import { createRuntime, ownerId, validateIsolation } from '../src/node.ts'
+import { readAttachment, publicAddress, site } from '../src/material.ts'
+import type { Generation, RunInput } from '@idk/contracts'
+
+const generation = () =>
+  createRound(
+    empty({ ...defaultSettings(), route: { provider: 'compatible', model: 'fixture', via: 'server' } }),
+    { action: 'new', jobs: [], text: '결과물을 생성해 줘', format: 'document' },
+  ).payloads[0]
+function input(p: Generation, uploads: RunInput['uploads'] = []): RunInput {
+  return { user: 'first', project: 'example', payload: p, uploads }
+}
+const runOptions = { signal: new AbortController().signal, log: () => {} }
+
+test('local and cloud ownership is distinct for each account and project', () => {
+  assert.notEqual(ownerId('A', 'B:C'), ownerId('A:B', 'C'))
+  assert.notEqual(ownerId('A', 'B'), ownerId('A', 'C'))
+  assert.notEqual(ownerId('A', 'B'), ownerId('C', 'B'))
+  assert.equal(ownerId('A', 'B'), ownerId('A', 'B'))
+})
+test('source consent, runner selection and fresh context are checked before execution', () => {
+  const g = generation()
+  assert.throws(() => validateIsolation({ ...g, via: 'runner' }), /위치/)
+  const projectFiles = {
+    source: { ref: 'workspace', kind: 'local' as const },
+    digest: 'sample',
+    paths: ['file.ts'],
+  }
+  assert.throws(() => validateIsolation({ ...g, projectFiles }), /전송/)
+  assert.throws(
+    () => validateIsolation({ ...g, projectFiles: { ...projectFiles, paths: [] }, sourceConsent: true }),
+    /전송/,
+  )
+  assert.doesNotThrow(() => validateIsolation({ ...g, sourceConsent: true, projectFiles }))
+  for (const mismatch of [
+    { decisions: ['old'] },
+    { context: ['old'] },
+    { excluded: ['old'] },
+    { uploads: ['old'] },
+    { urls: ['https://example.org'] },
+    { projectFiles },
+  ]) {
+    assert.throws(() => validateIsolation({ ...g, ...mismatch, action: 'reset' }), /이전 맥락/)
+  }
+})
+test('the public server cannot use operator AI connections or local files, including when BYOK expires', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'idk-mode-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const env = {
+    HOME: root,
+    IDK_EXECUTION_DIR: join(root, 'jobs'),
+    IDK_COMPATIBLE_MODELS: 'fixture',
+    IDK_COMPATIBLE_BASE_URL: 'http://127.0.0.1:1/v1',
+    OPENROUTER_API_KEY: 'fake-operator',
+    IDK_OPENROUTER_MODELS: 'fixture',
+    IDK_BRAVE_SEARCH_KEY: 'fake',
+    IDK_LOCAL_ROOTS: join(root, 'projects'),
+  }
+  const pub = createRuntime(env, 'public'),
+    privateServer = createRuntime(env, 'personal')
+  const external = t.mock.method(globalThis, 'fetch', () => {
+    throw Error('no request expected')
+  })
+  assert.deepEqual(
+    pub.info().providers.filter((p) => p.available),
+    [],
+  )
+  assert.equal(pub.info().local, false)
+  assert.equal(pub.info().search, false)
+  assert.deepEqual(
+    pub
+      .info('fake-user')
+      .providers.filter((p) => p.available)
+      .map((p) => [p.id, p.auth]),
+    [['openrouter', 'oauth']],
+  )
+  assert.equal(privateServer.info().providers.find((p) => p.id === 'openrouter')?.auth, 'host')
+  const p = generation()
+  const previousOwner = { ...p, route: { ...p.route, provider: 'openrouter', auth: 'oauth' as const } }
+  await assert.rejects(pub.run(input(previousOwner), runOptions), /연결/)
+  await assert.rejects(privateServer.run(input(previousOwner), runOptions), /결제 계정/)
+  await assert.rejects(
+    privateServer.run(input({ ...previousOwner, route: { ...previousOwner.route, auth: 'host' } }), {
+      ...runOptions,
+      openRouterKey: 'fake-user',
+    }),
+    /결제 계정/,
+  )
+  const job = { ...p, kind: 'inspect' as const, source: { kind: 'local' as const, ref: root } }
+  await assert.rejects(pub.run({ ...input(p), payload: job }, runOptions), /개인 실행기/)
+  const build = {
+    ...p,
+    kind: 'build' as const,
+    files: { 'index.html': 'test' },
+    cloudConsent: false,
+    location: 'cloud' as const,
+  }
+  await assert.rejects(pub.run({ ...input(p), payload: build }, runOptions), /클라우드 전송/)
+  assert.equal(external.mock.callCount(), 0)
+})
+test('invalid budgets, missing files and unsupported input stop before model calls and metered search', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'idk-budget-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const runtime = createRuntime(
+    {
+      HOME: root,
+      IDK_EXECUTION_DIR: join(root, 'jobs'),
+      IDK_COMPATIBLE_MODELS: 'fixture',
+      IDK_COMPATIBLE_BASE_URL: 'http://127.0.0.1:1/v1',
+      IDK_BRAVE_SEARCH_KEY: 'fixture',
+    },
+    'personal',
+  )
+  const counted = t.mock.method(globalThis, 'fetch', () => {
+    throw Error('should be rejected before fetch')
+  })
+  const p = { ...generation(), search: true }
+  await assert.rejects(
+    runtime.run(input({ ...p, limits: { timeoutSec: 60, maxTokens: 256 } }), runOptions),
+    /예산/,
+  )
+  await assert.rejects(
+    runtime.run(input({ ...p, limits: { timeoutSec: 60, maxCostUsd: 1 } }), runOptions),
+    /단가/,
+  )
+  await assert.rejects(runtime.run(input({ ...p, uploads: ['not-found'] }), runOptions), /첨부 파일/)
+  await assert.rejects(
+    runtime.run(
+      input({ ...p, uploads: ['image'], limits: { timeoutSec: 60, maxTokens: 25000 } }, [
+        { data: 'AAAA', name: 'test.png', mimeType: 'image/png' },
+      ]),
+      runOptions,
+    ),
+    /이미지/,
+  )
+  await assert.rejects(
+    runtime.run(input({ ...p, route: { ...p.route, model: 'missing' } }), runOptions),
+    /연결/,
+  )
+  assert.equal(counted.mock.callCount(), 0)
+})
+test('research inputs are limited to public HTTPS addresses', async () => {
+  for (const host of [
+    '127.0.0.1',
+    '10.1.3.4',
+    '169.254.1.1',
+    '::1',
+    '::ffff:192.168.0.1',
+    'fe80::1',
+    'fd00::1',
+    'localhost',
+  ])
+    assert.equal(publicAddress(host), false, host)
+  assert.equal(publicAddress('93.184.216.34'), true)
+  for (const u of [
+    'http://example.org/',
+    'https://[::1]/',
+    'https://user@example.org/',
+    'https://example.org:456/',
+  ])
+    await assert.rejects(site(u, runOptions.signal), /HTTPS/)
+})
+test('text and Word attachments are extracted without executing their contents', async () => {
+  const text = async (name: string, bytes: Uint8Array) =>
+    readAttachment({
+      name,
+      mimeType: 'application/octet-stream',
+      data: Buffer.from(bytes).toString('base64'),
+    })
+  assert.equal((await text('example.txt', strToU8('점심 메뉴'))).text, '점심 메뉴')
+  assert.equal((await text('book.txt', strToU8('한'.repeat(61000)))).text.length, 50000)
+  await assert.rejects(text('file.bin', Uint8Array.of(0, 255)), /텍스트/)
+  const bytes = zipSync({
+    'word/document.xml': strToU8('<w:p><w:t>파일 검증</w:t></w:p>'),
+    'private.xml': strToU8('omitted'),
+  })
+  assert.equal((await text('제목.docx', bytes)).text.trim(), '파일 검증')
+})

@@ -1,0 +1,543 @@
+import { createContext, useContext, useState, useRef, useEffect, type ReactNode } from 'react'
+import type { Job, Project, ProjectInfo, Session, Workspace, Options, Payload } from '@idk/contracts'
+import { isActive, ticketOf } from '@idk/contracts'
+import { empty, now, patchWorkspace, defaultSettings, dispatchFor, acknowledge } from '@idk/engine'
+import * as api from './api.ts'
+import { noOptions, nav, failText, selectDefault, useNarrow } from './common.tsx'
+import { example, samples, type Sample } from './samples.ts'
+
+type Overlay =
+  'account' | 'settings' | 'search' | 'login' | 'rename' | 'delete' | 'preferences' | 'uploads' | 'project'
+type Front = 'home' | 'examples' | 'projects' | 'workspace'
+const anonymous: Session = { mode: 'self', user: null, canRegister: true, openrouter: false }
+export function useWorkbench() {
+  const [session, sessionSet] = useState(anonymous)
+  const [options, setOptions] = useState<Options>(noOptions)
+  const [preferences, setPreferences] = useState<string[]>([])
+  const [projects, setProjects] = useState<ProjectInfo[]>([])
+  const [project, setProject] = useState<Project>()
+  const [jobs, setJobs] = useState<Job[]>([])
+  const [overlay, show] = useState<Overlay>()
+  const [toast, setToast] = useState('')
+  const [page, setPage] = useState<Front>('home')
+  const [online, setOnline] = useState(true)
+  const [loaded, load] = useState(false)
+  const [loading, busy] = useState(false)
+  const [settings, setSettings] = useState(defaultSettings)
+  const [unsaved, setUnsaved] = useState('')
+  const [saving, setSaving] = useState(0)
+  const [draft, setDraft] = useState('')
+  const [requested, setRequested] = useState<string>()
+  const [homePulse, pulse] = useState(0)
+  const compact = useNarrow()
+  const [sidebar, toggle] = useState(() => !window.matchMedia('(max-width:850px)').matches)
+  const timeout = useRef<number>(0)
+  const saveOnLogin = useRef(false)
+  const knownConnections = useRef<Options>(noOptions)
+  const current = useRef<Project | undefined>(undefined)
+  const token = useRef(0)
+  const [identity, setIdentity] = useState(0)
+  const [sending, record] = useState<string[]>([])
+  const activeJobs = useRef<Job[]>([])
+  const revision = useRef(1)
+  const broken = useRef('')
+  const save = useRef(Promise.resolve())
+  const watchers = useRef(new Map<string, () => void>())
+  const signed = !!session.user
+  function notify(s: string) {
+    setToast(s)
+    clearTimeout(timeout.current)
+    timeout.current = window.setTimeout(() => setToast(''), 5200)
+  }
+  function problem(e: unknown) {
+    if (e instanceof api.ClientError && e.status === 401) show('login')
+    notify(failText(e))
+  }
+  function safe(f: () => Promise<unknown>) {
+    void f().catch(problem)
+  }
+  async function refreshProjects() {
+    const res = await api.list()
+    setProjects(res.projects)
+  }
+  async function connections() {
+    const result = await api.options()
+    knownConnections.current = result
+    setOptions(result)
+    setSettings((s) => selectDefault(s, result))
+    return result
+  }
+  async function userData(s: Session) {
+    if (s.user) {
+      const [, prefs] = await Promise.all([refreshProjects(), api.preferences(), connections()])
+      setPreferences(prefs.items)
+    } else {
+      knownConnections.current = noOptions
+      setProjects([])
+      setOptions(noOptions)
+      setSettings(defaultSettings())
+      setPreferences([])
+    }
+  }
+  function loadProject(p: Project | undefined, runs: Job[] = []) {
+    watchers.current.forEach((cancel) => cancel())
+    watchers.current.clear()
+    record([])
+    setJobs(runs)
+    activeJobs.current = runs
+    current.current = p
+    revision.current = p?.revision ?? 1
+    broken.current = ''
+    setUnsaved('')
+    setProject(p)
+    setSaving(0)
+    save.current = Promise.resolve()
+  }
+  async function refresh(s: Session) {
+    const pos = ++token.current
+    const route = location.hash.slice(1)
+    if (!route.startsWith('p/')) {
+      const sample = samples.find((item) => route === 'guest/' + item.id)
+      if (sample) {
+        if (current.current?.id !== route) {
+          busy(true)
+          try {
+            const state = await example(sample)
+            if (pos !== token.current) return
+            state.settings = selectDefault(state.settings, knownConnections.current)
+            loadProject({ id: route, title: sample.title, state, revision: 0, updatedAt: now() })
+          } catch (e) {
+            problem(e)
+            nav('home')
+            return
+          }
+        }
+        setPage('workspace')
+      } else {
+        loadProject(undefined)
+        if (route === 'examples' || route === 'projects') setPage(route)
+        else setPage('home')
+      }
+      busy(false)
+      return
+    }
+    if (!s.user) {
+      setPage('home')
+      show('login')
+      return
+    }
+    const id = route.slice(2)
+    if (current.current?.id === id) {
+      setPage('workspace')
+      busy(false)
+      return
+    }
+    busy(true)
+    try {
+      const [next, runs] = await Promise.all([api.get(id), api.jobs(id)])
+      if (pos !== token.current) return
+      if (next.state.version !== 1 || !Array.isArray(next.state.rounds))
+        throw new Error('이 프로젝트 형식은 현재 버전에서 열 수 없습니다.')
+      loadProject(next, runs)
+      setPage('workspace')
+    } catch (e) {
+      if (pos === token.current) {
+        problem(e)
+        nav('home')
+      }
+    } finally {
+      if (pos === token.current) busy(false)
+    }
+  }
+  async function bootstrap() {
+    let s = anonymous
+    try {
+      s = await api.session()
+      api.bindAccount(s.user?.id)
+      sessionSet(s)
+      setOnline(true)
+      await userData(s)
+      const connected = new URLSearchParams(location.search).get('openrouter')
+      if (connected) {
+        notify(connected === 'connected' ? 'OpenRouter에 연결했습니다.' : '연결을 완료하지 못했습니다.')
+        history.replaceState(null, '', location.pathname + location.hash)
+        if ('BroadcastChannel' in window) {
+          const updates = new BroadcastChannel('idk-account')
+          updates.postMessage('connections')
+          updates.close()
+        }
+      }
+    } catch (e) {
+      setOnline(false)
+    } finally {
+      load(true)
+      await refresh(s)
+    }
+  }
+  useEffect(() => {
+    void bootstrap()
+    return () => {
+      watchers.current.forEach((f) => f())
+      clearTimeout(timeout.current)
+    }
+  }, [])
+  useEffect(() => {
+    function handler() {
+      if (broken.current && current.current) {
+        history.replaceState(null, '', '#p/' + current.current.id)
+        notify(broken.current)
+        return
+      }
+      show(undefined)
+      if (compact) toggle(false)
+      void save.current
+        .catch(() => {})
+        .then(() => {
+          if (!broken.current) void refresh(session)
+        })
+    }
+    if (!loaded) return
+    addEventListener('hashchange', handler)
+    return () => removeEventListener('hashchange', handler)
+  }, [loaded, session, compact])
+  useEffect(() => toggle(!compact), [compact])
+  useEffect(() => {
+    if (!saving && !unsaved) return
+    const beforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => window.removeEventListener('beforeunload', beforeUnload)
+  }, [saving, unsaved])
+  function receive(job: Job) {
+    if (job.projectId !== current.current?.id) return
+    setJobs((list) => {
+      const prev = list.find((j) => j.id === job.id)
+      if (prev && ((!isActive(prev) && isActive(job)) || job.updatedAt < prev.updatedAt)) return list
+      return [job, ...list.filter((j) => j.id !== job.id)].sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt),
+      )
+    })
+  }
+  useEffect(() => {
+    const map = watchers.current
+    const running = jobs.filter(isActive)
+    activeJobs.current = running
+    // Leave two HTTP/1.1 connections free for navigation and cancellation.
+    const streams = running.slice(0, 4)
+    for (const [id, unsubscribe] of map)
+      if (!streams.some((r) => r.id === id)) {
+        unsubscribe()
+        map.delete(id)
+      }
+    for (const r of streams) if (!map.has(r.id)) map.set(r.id, api.watch(r.id, receive))
+  }, [jobs])
+  useEffect(() => {
+    let pending = false
+    const timer = setInterval(async () => {
+      if (pending) return
+      pending = true
+      try {
+        const active = activeJobs.current.filter(isActive)
+        for (let i = 0; i < active.length; i += 2) {
+          if (current.current?.id !== active[i].projectId) break
+          await Promise.all(
+            active.slice(i, i + 2).map((r) =>
+              api
+                .api<Job>('runs/' + r.id)
+                .then(receive)
+                .catch(() => {}),
+            ),
+          )
+        }
+      } finally {
+        pending = false
+      }
+    }, 8500)
+    return () => clearInterval(timer)
+  }, [])
+
+  async function update(change: Partial<Workspace> | ((s: Workspace) => Workspace), title?: string) {
+    const p = current.current
+    if (!p) throw new Error('프로젝트를 열어주세요.')
+    if (broken.current) throw new Error(broken.current)
+    const state = typeof change === 'function' ? change(p.state) : patchWorkspace(p.state, change)
+    const next = { ...p, title: title ?? p.title, state, updatedAt: now() }
+    if (new Blob([JSON.stringify(next)]).size > 6 * 1024 * 1024)
+      throw new Error('작업 공간 용량을 초과합니다. 결과를 내보내거나 새 탐색을 시작하세요.')
+    setProject(next)
+    current.current = next
+    if (p.id.startsWith('guest/')) return
+    setSaving((i) => i + 1)
+    const pending = save.current
+      .then(async () => {
+        if (current.current?.id !== p.id || broken.current) throw new Error('저장을 중단했습니다.')
+        const copy = await api.update({ ...next, revision: revision.current })
+        if (current.current?.id !== p.id) return
+        revision.current = copy.revision
+        current.current = { ...current.current, revision: copy.revision }
+        setProjects((list) => [
+          { id: copy.id, title: copy.title, updatedAt: copy.updatedAt, revision: copy.revision },
+          ...list.filter((m) => m.id !== copy.id),
+        ])
+      })
+      .catch((e) => {
+        if (current.current?.id === p.id) {
+          broken.current = failText(e)
+          setUnsaved(failText(e))
+        }
+        throw e
+      })
+      .finally(() => {
+        if (current.current?.id === p.id) setSaving((i) => Math.max(0, i - 1))
+      })
+    save.current = pending.catch(() => {})
+    return pending
+  }
+  async function persist(title: string, state: Workspace) {
+    const p = await api.create(title, state)
+    loadProject(p)
+    setProjects((prev) => [
+      { title: p.title, id: p.id, updatedAt: p.updatedAt, revision: p.revision },
+      ...prev,
+    ])
+    nav('p/' + p.id)
+    setPage('workspace')
+    return p
+  }
+  function clearAccount() {
+    token.current++
+    loadProject(undefined)
+    setDraft('')
+    setRequested(undefined)
+    setProjects([])
+    setPreferences([])
+    knownConnections.current = noOptions
+    saveOnLogin.current = false
+    setOptions(noOptions)
+    setSettings(defaultSettings())
+    setIdentity((i) => i + 1)
+    setPage('home')
+    setToast('')
+    show(undefined)
+    busy(false)
+    history.replaceState(null, '', '#home')
+  }
+  async function connectAccount(s: Session) {
+    if (session.user && session.user.id !== s.user?.id) clearAccount()
+    api.bindAccount(s.user?.id)
+    sessionSet(s)
+    show(undefined)
+    setOnline(true)
+    await userData(s)
+    if (!current.current?.id.startsWith('guest/')) await refresh(s)
+    else if (s.user && saveOnLogin.current) {
+      saveOnLogin.current = false
+      await persist(current.current.title, {
+        ...current.current.state,
+        settings: selectDefault(current.current.state.settings, knownConnections.current),
+      })
+      notify('내 프로젝트에 사본을 저장했습니다.')
+    }
+  }
+  async function signOut() {
+    await api.api('auth/logout', 'POST')
+    api.bindAccount()
+    clearAccount()
+    const next = await api.session()
+    sessionSet(next)
+    await userData(next)
+  }
+  useEffect(() => {
+    if (!session.user) return
+    const check = () => {
+      api
+        .session()
+        .then((next) => {
+          if (next.user?.id !== session.user?.id) {
+            clearAccount()
+            api.bindAccount(next.user?.id)
+            sessionSet(next)
+            safe(() => userData(next))
+            notify('로그인 계정이 변경되어 이전 작업 공간을 닫았습니다.')
+          } else if (next.openrouter !== session.openrouter) {
+            sessionSet(next)
+            safe(connections)
+            notify(next.openrouter ? 'OpenRouter에 연결했습니다.' : 'OpenRouter 연결이 해제됐습니다.')
+          }
+        })
+        .catch(() => {})
+    }
+    const updates = 'BroadcastChannel' in window ? new BroadcastChannel('idk-account') : null
+    if (updates) updates.onmessage = check
+    const returning = () => {
+      if (!document.hidden) check()
+    }
+    document.addEventListener('visibilitychange', returning)
+    return () => {
+      updates?.close()
+      document.removeEventListener('visibilitychange', returning)
+    }
+  }, [session])
+  async function saveSample() {
+    const currentSample = current.current
+    if (!currentSample?.id.startsWith('guest/')) return
+    if (!signed) {
+      saveOnLogin.current = true
+      show('login')
+      return
+    }
+    await persist(currentSample.title, {
+      ...currentSample.state,
+      settings: selectDefault(currentSample.state.settings, options),
+    })
+    notify('내 프로젝트에 사본을 저장했습니다.')
+  }
+  async function openExample(sample: Sample) {
+    nav('guest/' + sample.id)
+  }
+  function cancelLogin() {
+    saveOnLogin.current = false
+    show(undefined)
+  }
+  async function removeProject(id: string) {
+    await api.remove(id)
+    setProjects((p) => p.filter((v) => v.id !== id))
+    if (current.current?.id === id) {
+      loadProject(undefined)
+      nav('home')
+    }
+    notify('프로젝트를 삭제했습니다.')
+    show(undefined)
+  }
+  async function submit(p: Payload, id?: string) {
+    const target = id ?? current.current?.id
+    if (!target || target.startsWith('guest/')) throw new Error('내 프로젝트에 저장해 주세요.')
+    const job = await api.submit(target, p)
+    receive(job)
+    return job
+  }
+  async function cancel(job: Job) {
+    receive(await api.cancel(job.id))
+  }
+  async function launch(payloads: Payload[], id: string) {
+    const tickets = payloads.map((p) => p.ticket)
+    record((list) => [...new Set([...list, ...tickets])])
+    try {
+      const submitted = await Promise.allSettled(payloads.map((p) => submit(p, id)))
+      if (current.current?.id !== id) return submitted
+      const accepted = new Set(
+        submitted.flatMap((r) => (r.status === 'fulfilled' ? [ticketOf(r.value)] : [])),
+      )
+      const failures: Record<string, string> = {}
+      if (submitted.some((v) => v.status === 'rejected')) {
+        // The server may already have accepted a request whose HTTP response was lost.
+        try {
+          const recent = await api.jobs(id)
+          recent.forEach((j) => {
+            receive(j)
+            accepted.add(ticketOf(j))
+          })
+        } catch {}
+        submitted.forEach((r, i) => {
+          const k = payloads[i].ticket
+          if (r.status === 'rejected' && !accepted.has(k)) failures[k] = failText(r.reason)
+        })
+      }
+      if (current.current?.id === id) {
+        await update((s) => acknowledge(s, [...accepted], failures))
+        if (Object.keys(failures).length) notify([...new Set(Object.values(failures))].join(' · '))
+      }
+      return submitted
+    } finally {
+      record((list) => list.filter((k) => !tickets.includes(k)))
+    }
+  }
+  async function recover(ticket: string) {
+    const p = current.current
+    if (!p || sending.includes(ticket)) return
+    const list = await api.jobs(p.id)
+    if (current.current?.id !== p.id) return
+    list.forEach(receive)
+    if (list.some((j) => ticketOf(j) === ticket)) {
+      await update((s) => acknowledge(s, [ticket]))
+      return
+    }
+    const original = dispatchFor(p.state, list, ticket)
+    await launch([original], p.id)
+  }
+  function home(prompt = '') {
+    setDraft(prompt)
+    pulse((n) => n + 1)
+    nav('home')
+    show(undefined)
+    if (compact) toggle(false)
+  }
+  function ask(query: string) {
+    setRequested(query)
+    home(query)
+  }
+  async function newBlank(title = '새 프로젝트') {
+    if (!signed) return show('login')
+    await persist(title, empty(selectDefault(settings, options)))
+  }
+  return {
+    signed,
+    online,
+    loaded,
+    cancelLogin,
+    identity,
+    sending,
+    recover,
+    session,
+    options,
+    projects,
+    project,
+    jobs,
+    page,
+    loading,
+    toast,
+    notify,
+    problem,
+    safe,
+    home,
+    openExample,
+    update,
+    persist,
+    submit,
+    cancel,
+    launch,
+    saving,
+    unsaved,
+    setProjects,
+    show,
+    overlay,
+    sidebar,
+    toggle,
+    compact,
+    connectAccount,
+    signOut,
+    connections,
+    refreshProjects,
+    removeProject,
+    newBlank,
+    saveSample,
+    preferences,
+    setPreferences,
+    settings,
+    setSettings,
+    draft,
+    setDraft,
+    requested,
+    ask,
+    homePulse,
+    current,
+  }
+}
+export type Controller = ReturnType<typeof useWorkbench>
+const Context = createContext<Controller | null>(null)
+export const useApp = () => useContext(Context)!
+export function AppContext({ value, children }: { value: Controller; children: ReactNode }) {
+  return <Context.Provider value={value}>{children}</Context.Provider>
+}

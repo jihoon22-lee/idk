@@ -1,0 +1,74 @@
+services:
+  database:
+    image: postgres:18-alpine@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2
+    restart: unless-stopped
+    network_mode: none
+    environment:
+      POSTGRES_DB: idk
+      # Only the DB container needs this password at init. PostgreSQL has no TCP listener.
+      POSTGRES_PASSWORD_FILE: /proc/sys/kernel/random/uuid
+      POSTGRES_INITDB_ARGS: --auth-host=reject --auth-local=peer
+    command: ['postgres', '-c', 'listen_addresses=', '-c', 'hba_file=/etc/idk-pg-hba.conf']
+    configs:
+      - source: idk-role
+        target: /docker-entrypoint-initdb.d/10-role.sql
+      - source: idk-auth
+        target: /etc/idk-pg-hba.conf
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - socket:/var/run/postgresql
+    healthcheck:
+      test:
+        ['CMD-SHELL', "grep -qx postgres /proc/1/comm && psql -U idk -d idk -qtAX -c 'SELECT 1' | grep -qx 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  idk:
+    build:
+      context: .
+      target: runtime
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=268435456,mode=1777
+    depends_on:
+      database:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${IDK_HTTP_PORT:-4310}:4310'
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      IDK_MODE: self
+      IDK_PORT: '4310'
+      IDK_HOST: 0.0.0.0
+      IDK_ORIGIN: '${IDK_ORIGIN:-http://localhost:${IDK_HTTP_PORT:-4310}}'
+      IDK_DATA_DIR: /var/lib/idk
+      IDK_DISABLE_LOCAL_BUILD: '1'
+      DATABASE_URL: postgresql://idk@localhost:5432/idk?host=%2Fvar%2Frun%2Fpostgresql
+    volumes:
+      - state:/var/lib/idk
+      - socket:/var/run/postgresql:ro
+    stop_grace_period: 45s
+
+configs:
+  idk-role:
+    content: |
+      CREATE ROLE idk LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+      ALTER DATABASE idk OWNER TO idk;
+  idk-auth:
+    content: |
+      local   all   postgres   peer
+      local   idk   idk        trust
+
+volumes:
+  pgdata:
+  socket:
+  state:

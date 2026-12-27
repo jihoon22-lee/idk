@@ -1,0 +1,204 @@
+import { accessSync, constants, statSync } from 'node:fs'
+import { delimiter, isAbsolute, join } from 'node:path'
+import {
+  ids,
+  type Capabilities,
+  type ProviderConfig,
+  type ProviderId,
+  type ProviderInfo,
+  type Pricing,
+} from './types.ts'
+
+const names: Record<ProviderId, string> = {
+  codex: 'Codex',
+  claude: 'Claude Code',
+  opencode: 'OpenCode',
+  pi: 'Pi',
+  omp: 'OMP',
+  acp: 'ACP',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  gemini: 'Gemini',
+  openrouter: 'OpenRouter',
+  compatible: 'OpenAI-compatible',
+}
+
+const apis = {
+  openai: ['OPENAI_API_KEY', 'https://api.openai.com/v1', 'gpt-4.1-mini'],
+  anthropic: ['ANTHROPIC_API_KEY', 'https://api.anthropic.com/v1', 'claude-sonnet-4-6'],
+  gemini: ['GEMINI_API_KEY', 'https://generativelanguage.googleapis.com/v1beta', 'gemini-3.5-flash'],
+  openrouter: ['OPENROUTER_API_KEY', 'https://openrouter.ai/api/v1', 'openai/gpt-4.1-mini'],
+  compatible: ['IDK_COMPATIBLE_API_KEY', '', ''],
+} as const
+
+const binEnvs: Record<string, string[]> = {
+  codex: ['CODEX_HOME'],
+  claude: ['CLAUDE_CONFIG_DIR'],
+  opencode: ['OPENCODE_CONFIG_DIR'],
+  pi: ['PI_CODING_AGENT_DIR'],
+  omp: ['PI_CODING_AGENT_DIR', 'OMP_DIR'],
+}
+
+function resolveBinary(value: string, env: NodeJS.ProcessEnv) {
+  const candidates = isAbsolute(value)
+    ? [value]
+    : (env.PATH ?? '')
+        .split(delimiter)
+        .filter(isAbsolute)
+        .map((dir) => join(dir, value))
+  for (const candidate of candidates) {
+    try {
+      if (!statSync(candidate).isFile()) continue
+      accessSync(candidate, constants.X_OK)
+      return candidate
+    } catch {
+      /* An unavailable binary may be shadowed by a missing path. */
+    }
+  }
+  return undefined
+}
+
+function csv(value?: string) {
+  return [
+    ...new Set(
+      (value ?? '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean),
+    ),
+  ]
+}
+
+function prices(source: string | undefined, models: string[]): Pricing | undefined {
+  if (!source || source.length > 500_000) return undefined
+  const prices: Pricing = Object.create(null)
+  try {
+    const data = JSON.parse(source) as Pricing
+    for (const id of models) {
+      if (!Object.hasOwn(data, id)) continue
+      const pair = data[id]
+      if (!pair || ![pair.input, pair.output].every((v) => Number.isFinite(v) && v >= 0)) continue
+      prices[id] = { input: pair.input, output: pair.output }
+    }
+    return Object.keys(prices).length ? prices : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ProviderConfig {
+  const connections: ProviderConfig['connections'] = {}
+  const enabled = csv(env.IDK_HARNESSES)
+  for (const id of ids) {
+    const prefix = 'IDK_' + id.toUpperCase()
+    const models = csv(env[prefix + '_MODELS'])
+    if (id in apis) {
+      const [keyName, defaultBase, defaultModel] = apis[id as keyof typeof apis]
+      const apiKey = env[keyName]?.trim()
+      if (id !== 'compatible' && !apiKey) continue
+      // A user-authorized OpenRouter key must only go to OpenRouter.
+      const endpoint = id === 'openrouter' ? defaultBase : env[prefix + '_BASE_URL'] || defaultBase
+      if (!endpoint || (!defaultModel && !models.length)) continue
+      let url: URL
+      try {
+        url = new URL(endpoint)
+      } catch {
+        continue
+      }
+      const trustedHTTP =
+        ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) || env.IDK_TRUST_HTTP_BACKEND === '1'
+      if (
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash ||
+        !(url.protocol === 'https:' || (url.protocol === 'http:' && trustedHTTP))
+      )
+        continue
+      connections[id] = {
+        baseURL: url.href.replace(/\/+$/, ''),
+        models: models.length ? models : [defaultModel],
+        ...(apiKey ? { apiKey } : {}),
+      }
+      continue
+    }
+    if (!enabled.includes(id)) continue
+    const file = env[prefix + '_BIN'] || (id !== 'acp' ? id : '')
+    const binary = file && resolveBinary(file, env)
+    if (!binary) continue
+    let args: string[] = []
+    if (id === 'acp') {
+      try {
+        const raw: unknown = JSON.parse(env.IDK_ACP_ARGS ?? '[]')
+        if (!Array.isArray(raw) || !raw.every((x) => typeof x === 'string')) continue
+        args = raw
+      } catch {
+        continue
+      }
+    }
+    // Keep service secrets (database, encryption keys, runner pairing etc.) out of children.
+    const childEnv: NodeJS.ProcessEnv = {}
+    for (const key of [
+      'HOME',
+      'PATH',
+      'LANG',
+      'TZ',
+      'XDG_CONFIG_HOME',
+      'XDG_DATA_HOME',
+      'XDG_CACHE_HOME',
+      'XDG_STATE_HOME',
+      'SSL_CERT_FILE',
+      'NODE_EXTRA_CA_CERTS',
+      ...(binEnvs[id] ?? []),
+    ]) {
+      if (env[key]) childEnv[key] = env[key]
+    }
+    // Selecting a locally authenticated CLI must not implicitly spend a direct API key.
+    const explicitKey = env[prefix + '_API_KEY']
+    if (explicitKey && id === 'codex') childEnv.OPENAI_API_KEY = explicitKey
+    if (explicitKey && id === 'claude') childEnv.ANTHROPIC_API_KEY = explicitKey
+    connections[id] = { binary, args, env: childEnv, models: models.length ? models : ['default'] }
+  }
+  for (const id of ids) {
+    const connection = connections[id]
+    if (!connection) continue
+    const pricing = prices(env['IDK_' + id.toUpperCase() + '_PRICING'], connection.models)
+    if (pricing) connection.pricing = pricing
+  }
+  const timeout = Number(env.IDK_PROVIDER_TIMEOUT_MS)
+  return {
+    connections,
+    timeoutMs: Number.isSafeInteger(timeout) && timeout > 0 ? Math.min(timeout, 3_600_000) : 180_000,
+  }
+}
+
+export function capabilitiesFor(id: ProviderId): Capabilities {
+  // Capabilities of the adapter, distinct from a specific model's modalities.
+  return {
+    images: id !== 'acp',
+    files: false,
+    tools: false,
+    streaming: true,
+    cancel: true,
+    resume: false,
+    usage: id !== 'acp',
+    cost: ['claude', 'openrouter', 'pi', 'omp', 'opencode'].includes(id),
+    reasoning: ['codex', 'pi', 'claude', 'openai', 'anthropic', 'gemini', 'openrouter'].includes(id),
+    tokenLimit: id in apis,
+  }
+}
+
+export function listProviders(config: ProviderConfig): ProviderInfo[] {
+  return ids.map((id) => {
+    const connection = config.connections[id]
+    return {
+      id,
+      name: names[id],
+      kind: id in apis ? 'api' : 'harness',
+      available: !!connection,
+      models: [...(connection?.models ?? [])],
+      capabilities: capabilitiesFor(id),
+      ...(connection?.pricing ? { pricing: connection.pricing } : {}),
+    }
+  })
+}

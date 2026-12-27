@@ -1,0 +1,276 @@
+import { WebSocket } from 'ws'
+import { hostname } from 'node:os'
+import { createInterface } from 'node:readline/promises'
+import { stdin, stdout } from 'node:process'
+import { jobSchema, type RunInput } from '@idk/contracts'
+import { createRuntime } from '@idk/engine/node'
+import { z } from 'zod'
+
+function endpoint(address: string) {
+  const base = URL.parse(address)
+  if (
+    !base ||
+    !['https:', 'http:'].includes(base.protocol) ||
+    base.username ||
+    base.password ||
+    base.hash ||
+    base.search ||
+    (base.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname))
+  )
+    throw new Error('원격 서버에는 비밀번호나 쿼리 없이 HTTPS 주소를 지정해 주세요.')
+  const url = new URL('/api/runner/socket', base)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url
+}
+
+const token = process.env.IDK_RUNNER_TOKEN
+if (!token || !/^idkr_[a-f0-9]{64}$/.test(token))
+  throw new Error('설정에서 개인 실행기를 등록하고 IDK_RUNNER_TOKEN을 지정해 주세요.')
+const url = endpoint(process.env.IDK_SERVER || 'http://127.0.0.1:4310')
+// Only the socket needs the pairing credential. Keep it out of child environments.
+delete process.env.IDK_RUNNER_TOKEN
+const runtime = createRuntime(process.env, 'personal')
+const allowed = new Set(
+  (process.env.IDK_RUNNER_ALLOW ?? '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean),
+)
+type Active = { controller: AbortController; ws: WebSocket; ticket?: string }
+const jobs = new Map<string, Active>()
+// A socket reconnect must never replay the preceding run. The server persists idempotency
+// keys and handles restart recovery. The client retains only an in-memory transport window.
+const recentDispatches = new Set<string>()
+const recentTickets = new Set<string>()
+function remember(window: Set<string>, key: string) {
+  window.add(key)
+  if (window.size > 4096) window.delete(window.values().next().value!)
+}
+
+const user = z.uuid()
+const runInput = z.object({
+  user,
+  project: user,
+  payload: jobSchema,
+  uploads: z
+    .array(
+      z.object({ name: z.string().max(260), mimeType: z.string().max(160), data: z.string().max(9_000_000) }),
+    )
+    .max(10),
+})
+const archive = z.object({ user, project: user, buildId: user })
+let stopping = false
+let delay = 750
+let current: WebSocket | undefined
+let retry: NodeJS.Timeout | undefined
+let promptQueue = Promise.resolve()
+
+function safeText(text: string) {
+  return text
+    .replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/idkr_[a-f0-9]{64}/gi, '[redacted]')
+    .replace(/(bearer\s+|sk-|gh[pousr]_|github_pat_|AIza)[^\s"',&;]+/gi, '$1[redacted]')
+    .replace(/(https?:\/\/)[^/ \t]*@/gi, '$1[redacted]@')
+}
+
+const describe = (i: RunInput) => {
+  const p = i.payload
+  switch (p.kind) {
+    case 'inspect':
+      return '파일 목록 확인 · ' + p.source.ref
+    case 'generate':
+      return (
+        '모델 실행 · ' +
+        p.route.provider +
+        ' / ' +
+        p.route.model +
+        (p.search ? ' · 웹 검색' : '') +
+        (p.urls.length ? ' · 참고 페이지 ' + p.urls.map((v) => new URL(v).hostname).join(', ') : '') +
+        (i.uploads.length ? ' · 첨부 ' + i.uploads.length + '개' : '') +
+        (p.projectFiles
+          ? ' · ' + p.projectFiles.source.ref + ' · 소스 전송 ' + p.projectFiles.paths.join(', ')
+          : '')
+      )
+    case 'build':
+      return (
+        '사본 실행 · ' +
+        (p.source?.ref || '새 프로젝트') +
+        ' · ' +
+        p.location +
+        ' · ' +
+        Object.keys(p.files).length +
+        '개 파일'
+      )
+    case 'apply':
+      return '원본 반영 · ' + p.buildId + ' · ' + (p.paths?.join(', ') || '선택한 빌드 전체')
+  }
+}
+
+async function consent(i: RunInput | undefined, signal: AbortSignal, archiveId?: string) {
+  const p = i?.payload
+  const action = p?.kind ?? 'archive'
+  if (
+    action !== 'apply' &&
+    allowed.has(action) &&
+    !(p?.kind === 'generate' && p.projectFiles && !allowed.has('source')) &&
+    !(p?.kind === 'generate' && p.search && !allowed.has('search')) &&
+    !(p?.kind === 'build' && p.location === 'cloud' && !allowed.has('cloud'))
+  )
+    return
+  if (!stdin.isTTY) throw new Error('실행기 터미널에서 직접 승인이 필요합니다.')
+  let accepted = false
+  promptQueue = promptQueue
+    .catch(() => {})
+    .then(async () => {
+      signal.throwIfAborted()
+      const line = createInterface({ input: stdin, output: stdout })
+      try {
+        const description = i ? describe(i) : '빌드 압축 파일 전송 · ' + archiveId
+        const answer = await line.question(safeText(description) + ' · 허용하려면 yes 입력 > ', { signal })
+        accepted = answer.trim() === 'yes'
+      } finally {
+        line.close()
+      }
+    })
+  await promptQueue
+  if (!accepted) throw new Error('개인 실행기에서 거절했습니다.')
+}
+
+function connect() {
+  if (stopping) return
+  const ws = new WebSocket(url, {
+    headers: { authorization: 'Bearer ' + token },
+    maxPayload: 26 * 1024 * 1024,
+    perMessageDeflate: false,
+    handshakeTimeout: 10000,
+    followRedirects: false,
+  })
+  current = ws
+  let watchdog: NodeJS.Timeout | undefined
+  function alive() {
+    clearTimeout(watchdog)
+    // The bridge sends a ping at 20s intervals. Don't continue disconnected work indefinitely.
+    watchdog = setTimeout(() => ws.terminate(), 65_000)
+    watchdog.unref()
+  }
+  const send = (body: object) => {
+    if (ws.readyState !== WebSocket.OPEN) return
+    const raw = JSON.stringify(body)
+    if (Buffer.byteLength(raw) > 48 * 1024 * 1024) throw new Error('실행 결과의 전송 한도를 초과했습니다.')
+    ws.send(raw)
+  }
+  ws.on('ping', alive)
+  ws.on('open', () => {
+    if (stopping) {
+      ws.terminate()
+      return
+    }
+    alive()
+    delay = 750
+    const label =
+      safeText(process.env.IDK_RUNNER_NAME || hostname())
+        .trim()
+        .slice(0, 96) || 'idk'
+    send({ type: 'ready', info: { ...runtime.info(), label } })
+    console.log('idk 개인 실행기가 연결됐습니다. ' + url.origin)
+  })
+  ws.on('unexpected-response', (_, r) => {
+    r.resume()
+    if (r.statusCode === 401 || r.statusCode === 403) {
+      console.error('실행기 연결 권한을 확인해 주세요.')
+      stopping = true
+      process.exitCode = 1
+    }
+    ws.terminate()
+  })
+  ws.on('message', async (raw) => {
+    if (stopping || current !== ws || ws.readyState !== WebSocket.OPEN) return
+    let msg
+    try {
+      msg = JSON.parse(String(raw))
+    } catch {
+      return
+    }
+    if (typeof msg?.id !== 'string' || !user.safeParse(msg.id).success) return
+    const { id } = msg
+    const active = jobs.get(id)
+    if (msg.type === 'cancel') {
+      if (active?.ws === ws) active.controller.abort()
+      return
+    }
+    if (msg.type !== 'archive' && msg.type !== 'run') return
+    if (active?.ws === ws) return
+    if (active || recentDispatches.has(id)) {
+      send({ id, type: 'failed', error: '이미 처리한 요청입니다. 현재 실행 상태를 확인하세요.' })
+      return
+    }
+    if (jobs.size >= 6) {
+      send({ id, type: 'failed', error: '실행기가 사용 중입니다.' })
+      return
+    }
+    const controller = new AbortController()
+    const job: Active = { controller, ws }
+    jobs.set(id, job)
+    try {
+      const input = msg.type === 'run' ? runInput.parse(msg.input) : undefined
+      if (input && input.payload.via !== 'runner') throw new Error('실행 위치가 일치하지 않습니다.')
+      if (input) {
+        // The bridge can assign a new socket request ID to the same durable job.
+        // Explicit retries receive new tickets, and other projects have independent scopes.
+        const key = JSON.stringify([input.user, input.project, input.payload.ticket])
+        if (recentTickets.has(key) || [...jobs.values()].some((j) => j.ticket === key))
+          throw new Error('이미 처리한 작업입니다. 현재 실행 상태를 확인하세요.')
+        job.ticket = key
+      }
+      const download = input ? undefined : archive.parse(msg)
+      const signal = AbortSignal.any([
+        controller.signal,
+        AbortSignal.timeout((input?.payload.limits.timeoutSec ?? 120) * 1000),
+      ])
+      const log = (line: string) => send({ id, type: 'log', line: safeText(line).slice(0, 1500) })
+      log('개인 실행기 · 로컬 권한 확인 중')
+      await consent(input, signal, download?.buildId)
+      signal.throwIfAborted()
+      const result = input
+        ? await runtime.run(input, { signal, log })
+        : Buffer.from(
+            await runtime.archive(download!.user, download!.project, download!.buildId, signal),
+          ).toString('base64')
+      send({ id, type: 'done', result })
+    } catch (e) {
+      if (controller.signal.aborted && e instanceof Error && e.name === 'AbortError')
+        send({ id, type: 'cancelled' })
+      else
+        send({
+          id,
+          type: 'failed',
+          error:
+            e instanceof Error && !(e instanceof z.ZodError)
+              ? safeText(e.message).slice(0, 320)
+              : '실행할 수 없는 요청입니다.',
+        })
+    } finally {
+      jobs.delete(id)
+      remember(recentDispatches, id)
+      if (job.ticket) remember(recentTickets, job.ticket)
+    }
+  })
+  ws.on('error', () => {
+    if (!stopping) console.error('idk 연결 오류')
+  })
+  ws.on('close', (code) => {
+    clearTimeout(watchdog)
+    for (const job of jobs.values()) if (job.ws === ws) job.controller.abort()
+    if (stopping || code === 4001) return
+    retry = setTimeout(connect, delay)
+    delay = Math.min(delay * 2, 30000)
+  })
+}
+for (const signal of ['SIGINT', 'SIGTERM'])
+  process.on(signal, () => {
+    stopping = true
+    clearTimeout(retry)
+    current?.terminate()
+    for (const job of jobs.values()) job.controller.abort()
+  })
+connect()

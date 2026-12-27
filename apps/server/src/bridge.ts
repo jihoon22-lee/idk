@@ -1,0 +1,163 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import type { FastifyInstance } from 'fastify'
+import type { WebSocket } from 'ws'
+import type { RunnerInfo, RunInput, Outcome } from '@idk/contracts'
+import { z } from 'zod'
+import type { Services } from './ports.ts'
+import { ApiError } from './errors.ts'
+const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+type Connection = { ws: WebSocket; info?: RunnerInfo }
+type Pending = { ws: WebSocket; complete: (err?: Error, result?: unknown) => void; log: (s: string) => void }
+const hello = z.object({
+  label: z.string().min(1).max(96),
+  local: z.boolean(),
+  cloud: z.boolean(),
+  search: z.boolean(),
+  providers: z
+    .array(
+      z.object({
+        id: z.string().max(40),
+        name: z.string().max(80),
+        models: z.array(z.string().max(220)).max(512),
+        kind: z.enum(['api', 'harness']),
+        available: z.boolean(),
+        capabilities: z.record(z.string(), z.boolean()),
+        pricing: z.record(z.string(), z.object({ input: z.number(), output: z.number() })).optional(),
+      }),
+    )
+    .max(40),
+})
+function unavailable() {
+  return new ApiError(409, 'RUNNER_DISCONNECTED', '개인 실행기가 연결되어 있지 않습니다.')
+}
+export class Bridge {
+  private sockets = new Map<string, Connection>()
+  private pending = new Map<string, Pending>()
+  connected(id: string) {
+    return this.sockets.get(id)?.info
+  }
+  async attach(app: FastifyInstance, s: Services) {
+    await s.sql.query(
+      'CREATE TABLE IF NOT EXISTS idk_runners (user_id uuid PRIMARY KEY REFERENCES idk_users(id) ON DELETE CASCADE, digest text NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now())',
+    )
+    app.post('/api/runner/pair', async (req, reply) => {
+      const { id } = await s.requireUser(req)
+      const token = 'idkr_' + randomBytes(32).toString('hex')
+      await s.sql.query(
+        'INSERT INTO idk_runners(user_id,digest) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET digest=excluded.digest,created_at=now()',
+        [id, sha(token)],
+      )
+      this.sockets.get(id)?.ws.close(4001, 'new pairing')
+      this.sockets.delete(id)
+      return reply.header('Cache-Control', 'no-store').send({ token, origin: s.origin })
+    })
+    app.delete('/api/runner/pair', async (req, reply) => {
+      const { id } = await s.requireUser(req)
+      await s.sql.query('DELETE FROM idk_runners WHERE user_id=$1', [id])
+      this.sockets.get(id)?.ws.close(4001, 'unpaired')
+      this.sockets.delete(id)
+      return reply.code(204).send()
+    })
+    const owners = new WeakMap<object, string>()
+    app.get(
+      '/api/runner/socket',
+      {
+        websocket: true,
+        preValidation: async (req) => {
+          const token = req.headers.authorization?.match(/^Bearer (idkr_[a-f0-9]{64})$/)?.[1]
+          if (!token || req.headers.origin)
+            throw new ApiError(401, 'RUNNER_AUTH', '연결 정보를 다시 확인하세요.')
+          const r = await s.sql.query('SELECT user_id FROM idk_runners WHERE digest=$1', [sha(token)])
+          if (!r.rowCount) throw new ApiError(401, 'RUNNER_AUTH', '다시 연결하세요.')
+          owners.set(req, r.rows[0].user_id)
+        },
+      },
+      (ws, req) => {
+        const user = owners.get(req)!
+        const connection: Connection = { ws }
+        this.sockets.get(user)?.ws.close(4001, 'replaced')
+        this.sockets.set(user, connection)
+        let alive = true
+        const beat = setInterval(() => {
+          if (!alive || !connection.info) return ws.terminate()
+          alive = false
+          ws.ping()
+        }, 20000)
+        ws.on('pong', () => {
+          alive = true
+        })
+        ws.on('error', () => ws.terminate())
+        ws.on('close', () => {
+          clearInterval(beat)
+          if (this.sockets.get(user) === connection) this.sockets.delete(user)
+          for (const p of this.pending.values())
+            if (p.ws === ws)
+              p.complete(new Error('실행기 연결이 끊겼습니다. 미확인 작업은 자동 재시도하지 않습니다.'))
+        })
+        ws.on('message', (data) => {
+          try {
+            if (this.sockets.get(user) !== connection) return
+            const msg = JSON.parse(String(data))
+            if (msg.type === 'ready') {
+              connection.info = hello.parse(msg.info) as RunnerInfo
+              return
+            }
+            const req = this.pending.get(msg.id)
+            if (!req || req.ws !== ws) return
+            if (msg.type === 'log') req.log(String(msg.line).slice(0, 1500))
+            if (msg.type === 'cancelled') req.complete(new DOMException('실행 취소', 'AbortError'))
+            if (msg.type === 'done') req.complete(undefined, msg.result)
+            if (msg.type === 'failed') req.complete(new Error(String(msg.error).slice(0, 500)))
+          } catch {
+            ws.close(1007, 'invalid message')
+          }
+        })
+      },
+    )
+    app.addHook('preClose', async () => {
+      for (const { ws } of this.sockets.values()) ws.terminate()
+    })
+  }
+  async paired(s: Services, id: string) {
+    return !!(await s.sql.query('SELECT 1 FROM idk_runners WHERE user_id=$1', [id])).rowCount
+  }
+  async request(user: string, body: object, signal: AbortSignal, log: (s: string) => void): Promise<unknown> {
+    const conn = this.sockets.get(user)
+    if (!conn?.info || conn.ws.readyState !== 1) throw unavailable()
+    const { ws } = conn,
+      id = randomUUID()
+    signal.throwIfAborted()
+    return new Promise((resolve, reject) => {
+      let timer: NodeJS.Timeout
+      const cancel = () => {
+        ws.send(JSON.stringify({ type: 'cancel', id }))
+        timer = setTimeout(() => complete(new Error('실행기의 종료를 확인할 수 없습니다.')), 6000)
+      }
+      const complete = (err?: Error, r?: unknown) => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', cancel)
+        this.pending.delete(id)
+        if (err) reject(err)
+        else resolve(r)
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      this.pending.set(id, { ws, log, complete })
+      ws.send(JSON.stringify({ ...body, id }), (err) => {
+        if (err) complete(unavailable())
+      })
+    })
+  }
+  async run(input: RunInput, signal: AbortSignal, log: (s: string) => void): Promise<Outcome> {
+    return (await this.request(input.user, { type: 'run', input }, signal, log)) as Outcome
+  }
+  async archive(user: string, project: string, buildId: string) {
+    const result = await this.request(
+      user,
+      { type: 'archive', user, project, buildId },
+      AbortSignal.timeout(60000),
+      () => {},
+    )
+    if (typeof result !== 'string') throw new Error('압축 파일을 만들 수 없습니다.')
+    return Buffer.from(result, 'base64')
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "@idk/execution",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@vercel/sandbox": "5.4.1",
+    "diff": "10.0.1",
+    "es-module-lexer": "3.0.6",
+    "fflate": "0.8.4",
+    "parse5": "8.1.1",
+    "playwright-core": "1.66.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24"
+  },
+  "files": [
+    "src"
+  ]
+}

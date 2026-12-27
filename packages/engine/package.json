@@ -1,0 +1,26 @@
+{
+  "name": "@idk/engine",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node": "./src/node.ts"
+  },
+  "dependencies": {
+    "@idk/contracts": "workspace:*",
+    "@idk/execution": "workspace:*",
+    "@idk/providers": "workspace:*",
+    "css-select": "^7.0.0",
+    "fflate": "0.8.4",
+    "htmlparser2": "^10.1.0",
+    "ipaddr.js": "2",
+    "linkedom": "^0.18.12",
+    "mdast-util-from-markdown": "^2.1.0",
+    "pdfjs-dist": "^5.4.624",
+    "zod": "^4"
+  },
+  "files": [
+    "src"
+  ],
+  "version": "0.1.0-dev"
+}

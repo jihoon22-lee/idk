@@ -3,17 +3,61 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: idk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   workspace:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      IDK_TEST_DATABASE_URL: postgresql://idk_ci:idk_test_only@127.0.0.1:5432/postgres
+      IDK_CHROMIUM_PATH: /usr/bin/google-chrome
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2
+        env:
+          POSTGRES_USER: idk_ci
+          POSTGRES_PASSWORD: idk_test_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U idk_ci -d postgres"
+          --health-interval 5s --health-timeout 4s --health-retries 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Verify workspace
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install the locked workspace
+        run: |
+          npm install --global pnpm@9.15.9 --no-fund --no-audit
+          pnpm install --frozen-lockfile
+      - name: Check source and deployment definitions
         run: |
           test "$(readlink CLAUDE.md)" = AGENTS.md
           test -s docs/product.md
-          git diff-tree --check --root HEAD
+          docker compose config --quiet
+          IDK_ORIGIN=https://idk.example.test IDK_SECRET=ci-validation-example-value-only-0000 docker compose -f compose.yaml -f compose.public.yaml config --quiet
+          pnpm format:check
+          pnpm build
+      - name: Test the engine, APIs, PostgreSQL queue, clients, and paired runner
+        run: pnpm test
+      - name: Install the test browser
+        run: |
+          test -x "$IDK_CHROMIUM_PATH"
+          pnpm exec playwright install --with-deps chromium
+      - name: Exercise the production web build against an isolated database and loopback model
+        run: pnpm test:browser
+      - name: Check public accounts through local HTTPS
+        run: pnpm test:public

@@ -1,0 +1,401 @@
+import { useState } from 'react'
+import ReactMarkdown from 'react-markdown'
+import gfm from 'remark-gfm'
+import {
+  Copy,
+  Download,
+  Pin,
+  Trash2,
+  Plus,
+  ExternalLink,
+  ChartColumn,
+  FileJson,
+  ChevronDown,
+  ArrowDownToLine,
+} from 'lucide-react'
+import type { Artifact, Chart, Constraint, Workspace } from '@idk/contracts'
+import { handoff, markdownFor } from '@idk/engine'
+import { IconButton, Menu, Modal, clean, saveFile } from './common.tsx'
+import { useApp } from './state.tsx'
+
+function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) => void }) {
+  const [column, select] = useState(1)
+  const [weights, set] = useState(table.weights)
+  const [editing, edit] = useState(false)
+  const [rows, write] = useState(table.rows)
+  const [columns, fields] = useState(table.columns)
+  const nums = rows.map((r) =>
+    weights
+      ? r.slice(1).reduce((s, v, i) => s + Number(v) * (weights[i] ?? 1), 0) /
+        Math.max(
+          1,
+          columns.slice(1).reduce((s, _, i) => s + (weights[i] ?? 1), 0),
+        )
+      : Number(r[column].replace(/,/g, '')),
+  )
+  const max = Math.max(1, ...nums.map(Math.abs).filter(Number.isFinite))
+  const app = useApp()
+  function save() {
+    if (columns.length < 2 || !rows.length || columns.some((c) => !c.trim())) {
+      app.notify('열 제목과 데이터 행을 확인하세요.')
+      return
+    }
+    onChange?.({ columns, rows, weights })
+    edit(false)
+  }
+  return (
+    <div className={'result-table' + (editing ? ' editing' : '')}>
+      {onChange && (
+        <div className="row">
+          <b>{weights ? '판단 기준' : '데이터'}</b>
+          <button className="ghost small" onClick={() => (editing ? save() : edit(true))}>
+            {editing ? '새 버전으로 저장' : '표 편집'}
+          </button>
+        </div>
+      )}
+      {weights &&
+        columns.slice(1).map((c, i) => (
+          <label key={i} className="weight">
+            {c}
+            <input
+              type="range"
+              min="0"
+              max={Math.max(5, table.weights?.[i] ?? 1)}
+              step="1"
+              value={weights[i] ?? 1}
+              onChange={(e) => {
+                const w = [...weights]
+                w[i] = Number(e.target.value)
+                set(w)
+              }}
+            />
+            <b>{weights[i] ?? 1}</b>
+          </label>
+        ))}
+      {weights && onChange && JSON.stringify(table.weights) !== JSON.stringify(weights) && !editing && (
+        <button className="textlink" onClick={save}>
+          현재 가중치로 저장
+        </button>
+      )}
+      <div className="result-scroll">
+        <table>
+          <thead>
+            <tr>
+              {columns.map((name, i) => (
+                <th key={i}>
+                  {editing ? (
+                    <input
+                      aria-label={'열 ' + (i + 1)}
+                      value={name}
+                      onChange={(e) => fields(columns.map((v, j) => (j === i ? e.target.value : v)))}
+                    />
+                  ) : (
+                    name
+                  )}
+                </th>
+              ))}
+              {editing && <th>삭제</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, k) => (
+              <tr key={k}>
+                {row.map((cell, i) => (
+                  <td key={i}>
+                    {editing ? (
+                      <input
+                        value={cell}
+                        aria-label={columns[i] + ' ' + (k + 1)}
+                        onChange={(e) =>
+                          write(
+                            rows.map((r, m) =>
+                              k === m ? r.map((c, n) => (n === i ? e.target.value : c)) : r,
+                            ),
+                          )
+                        }
+                      />
+                    ) : (
+                      cell
+                    )}
+                  </td>
+                ))}
+                {editing && (
+                  <td>
+                    <IconButton label="행 삭제" onClick={() => write(rows.filter((_, j) => j !== k))}>
+                      <Trash2 size={14} />
+                    </IconButton>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {editing && (
+        <div className="row">
+          <button className="ghost small" onClick={() => write([...rows, columns.map(() => '')])}>
+            <Plus size={13} />행 추가
+          </button>
+          <button
+            className="ghost small"
+            onClick={() => {
+              edit(false)
+              write(table.rows)
+              fields(table.columns)
+              set(table.weights)
+            }}
+          >
+            취소
+          </button>
+        </div>
+      )}
+      {!editing && nums.some(Number.isFinite) && (
+        <div className="bar-list">
+          <div className="row">
+            <ChartColumn size={16} />
+            {!weights ? (
+              <select
+                value={column}
+                aria-label="차트 기준"
+                className="flat-select"
+                onChange={(e) => select(Number(e.target.value))}
+              >
+                {columns.slice(1).map((col, k) => (
+                  <option key={k} value={k + 1}>
+                    {col}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <b>가중 평균</b>
+            )}
+          </div>
+          {nums.slice(0, 30).map((v, i) => (
+            <div key={i} className="bar-line">
+              <span>{rows[i][0]}</span>
+              <div>
+                <i
+                  style={{
+                    width: (Number.isFinite(v) ? Math.abs(v / max) * 100 : 0) + '%',
+                    background: v < 0 ? '#cf7367' : undefined,
+                  }}
+                />
+              </div>
+              <b>{Number.isFinite(v) ? Number(v.toFixed(2)).toLocaleString() : '—'}</b>
+            </div>
+          ))}
+          {rows.length > 30 && <small>처음 30개 항목 표시</small>}
+        </div>
+      )}
+    </div>
+  )
+}
+export function ExportMenu({
+  artifact: a,
+  state,
+  child,
+}: {
+  artifact: Artifact
+  state: Workspace
+  child?: React.ReactNode
+}) {
+  const app = useApp()
+  const md = markdownFor(a)
+  async function download() {
+    const { zipSync, strToU8 } = await import('fflate')
+    const entries = Object.fromEntries(Object.entries(a.files).map(([k, v]) => [k, strToU8(v)]))
+    const zip = zipSync({
+      ...entries,
+      'idk-export/brief.md': strToU8(handoff(state, a)),
+      'idk-export/artifact.json': strToU8(JSON.stringify(a, null, 2)),
+    })
+    saveFile(a.title + '.zip', zip, 'application/zip')
+  }
+  return (
+    <Menu
+      align="end"
+      trigger={
+        child ?? (
+          <button className="secondary small">
+            <Download size={14} />
+            내보내기
+            <ChevronDown size={12} />
+          </button>
+        )
+      }
+      label="선택한 결과"
+      options={[
+        {
+          label: '구현 요청 복사',
+          icon: <Copy />,
+          run: () =>
+            app.safe(async () => {
+              await navigator.clipboard.writeText(handoff(state, a))
+              app.notify('요청과 결정 사항을 복사했습니다.')
+            }),
+        },
+        {
+          label: 'Markdown 문서',
+          icon: <Download />,
+          run: () => saveFile(a.title + '.md', md, 'text/markdown;charset=utf-8'),
+        },
+        {
+          label: 'JSON 데이터',
+          icon: <FileJson />,
+          run: () => saveFile(a.title + '.json', JSON.stringify(a, null, 2), 'application/json'),
+        },
+        { label: '소스·명세 ZIP', icon: <ArrowDownToLine />, run: () => app.safe(download) },
+      ]}
+    />
+  )
+}
+export function EditDocument({
+  artifact: a,
+  close,
+  commit,
+}: {
+  artifact: Artifact
+  close: () => void
+  commit: (a: Artifact) => Promise<void>
+}) {
+  const [title, t] = useState(a.title),
+    [summary, s] = useState(a.summary),
+    [body, b] = useState(a.markdown)
+  const [saving, pending] = useState(false)
+  const app = useApp()
+  return (
+    <Modal title="문서 편집" close={close} wide>
+      <form
+        className="form-stack"
+        onSubmit={(e) => {
+          e.preventDefault()
+          pending(true)
+          app.safe(async () => {
+            try {
+              await commit({ ...a, title: title.trim(), summary, markdown: body })
+              close()
+            } finally {
+              pending(false)
+            }
+          })
+        }}
+      >
+        <label className="field">
+          제목
+          <input required maxLength={240} value={title} onChange={(e) => t(e.target.value)} />
+        </label>
+        <label className="field">
+          요약
+          <textarea value={summary} maxLength={7000} onChange={(e) => s(e.target.value)} />
+        </label>
+        <label className="field">
+          본문 · Markdown
+          <textarea rows={12} maxLength={180000} value={body} onChange={(e) => b(e.target.value)} />
+        </label>
+        <div className="row">
+          <span className="sub">원래 버전도 남습니다.</span>
+          <button className="primary" disabled={saving || !title.trim()}>
+            새 버전으로 저장
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+export default function DocumentView({
+  artifact: a,
+  state,
+  pin,
+  onChange,
+}: {
+  artifact: Artifact
+  state: Workspace
+  pin: (value: Omit<Constraint, 'id'>) => void
+  onChange?: (a: Artifact) => void
+}) {
+  const [excerpt, set] = useState('')
+  return (
+    <div
+      className="document"
+      onMouseUp={(e) => {
+        const selection = getSelection()
+        const text =
+          selection && e.currentTarget.contains(selection.anchorNode) ? selection.toString().trim() : ''
+        if (text && text.length < 16001) set(text)
+      }}
+    >
+      <div className="paper">
+        {excerpt && (
+          <button
+            className="pin-quote"
+            onClick={() => {
+              pin({ label: '문장', value: excerpt })
+              set('')
+              getSelection()?.removeAllRanges()
+            }}
+          >
+            <Pin size={14} />“{clean(excerpt, 24)}” 고정
+          </button>
+        )}
+        <h1>{a.title}</h1>
+        <p className="lede">{a.summary}</p>
+        {a.table && (
+          <ChartView table={a.table} onChange={onChange ? (t) => onChange({ ...a, table: t }) : undefined} />
+        )}
+        <Prose text={a.markdown} />
+        {a.sources.length > 0 && (
+          <div className="refs">
+            <h3>참고한 자료</h3>
+            {a.sources.map((s, i) => (
+              <div key={i}>
+                <a href={s.url} target="_blank" rel="noopener noreferrer">
+                  {s.title} <ExternalLink size={12} />
+                </a>
+                {s.quote && <p>{s.quote}</p>}
+              </div>
+            ))}
+          </div>
+        )}
+        {!!a.parts.length && (
+          <div className="parts">
+            <h3>이어갈 수 있는 요소</h3>
+            {a.parts.map((p, i) => (
+              <button
+                className={state.pins.some((v) => v.value === p.value) ? 'kept' : ''}
+                onClick={() => pin(p)}
+                key={i}
+              >
+                <Pin size={14} />
+                <span>
+                  <b>{p.label}</b> {p.value}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function Prose({ text }: { text: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[gfm]}
+      skipHtml
+      components={{
+        a: ({ href, children }) =>
+          href?.startsWith('https://') ? (
+            <a href={href} rel="noopener noreferrer" target="_blank">
+              {children}
+            </a>
+          ) : (
+            <span>{children}</span>
+          ),
+        img: ({ alt }) => <span>{alt}</span>,
+      }}
+    >
+      {text}
+    </ReactMarkdown>
+  )
+}

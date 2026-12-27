@@ -1,0 +1,39 @@
+{
+  "name": "idk",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0-dev",
+  "license": "MIT",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @idk/web --filter @idk/server dev",
+    "start": "node --import tsx apps/server/src/main.ts",
+    "runner": "node --import tsx apps/runner/src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "pnpm run typecheck && pnpm --filter @idk/web build",
+    "test": "node scripts/test.mjs",
+    "test:browser": "playwright test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test:study": "IDK_BROWSER_STUDY=1 playwright test",
+    "pack:runner": "node scripts/pack-runner.mjs",
+    "test:execution": "node --import tsx --test packages/execution/test/probes.ts",
+    "test:public": "IDK_BROWSER_PUBLIC=1 playwright test",
+    "test:compose": "node --test tests/deployment/compose.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.11.0",
+    "@playwright/test": "1.66.1",
+    "@types/node": "^24",
+    "@types/pg": "^8.15.0",
+    "@types/ws": "8",
+    "pg": "^8.16.0",
+    "prettier": "^3.8.0",
+    "tsx": "^4.23.0",
+    "typescript": "~6.0.3",
+    "ws": "8"
+  }
+}

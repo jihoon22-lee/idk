@@ -1,0 +1,368 @@
+import { useState, useRef, useEffect } from 'react'
+import {
+  ArrowUp,
+  ChevronDown,
+  Plus,
+  Link2,
+  X,
+  Paperclip,
+  FolderGit2,
+  Layers,
+  SlidersHorizontal,
+  Compass,
+  Lightbulb,
+  FileText,
+  LayoutTemplate,
+  PenLine,
+  Search,
+  Scale,
+  ChartNoAxesCombined,
+  CodeXml,
+  LoaderCircle,
+} from 'lucide-react'
+import {
+  formats,
+  type Action,
+  type Proposal,
+  type Attachment,
+  type Format,
+  type Settings,
+} from '@idk/contracts'
+import { activeRound, forgets, suggestFormat } from '@idk/engine'
+import { useApp } from './state.tsx'
+import { clean, Modal, Menu, routeName, selectDefault } from './common.tsx'
+import * as api from './api.ts'
+import Plan from './Plan.tsx'
+
+export type Request = {
+  action: Action
+  text?: string
+  format?: Format
+  parentIds?: string[]
+  proposal?: Proposal
+}
+export const formatIcon = {
+  idea: Lightbulb,
+  plan: FileText,
+  prototype: LayoutTemplate,
+  document: PenLine,
+  research: Search,
+  decision: Scale,
+  data: ChartNoAxesCombined,
+  code: CodeXml,
+}
+const supported =
+  'image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.pdf,.docx,.log,.xml,.ts,.tsx,.js,.jsx,.go,.py,.java,.c,.cpp,.rs,.css,.html,.sql,.yaml'
+export default function Composer({
+  nested = false,
+  request,
+  onStarted,
+  openSource,
+  dialogue = false,
+  focus,
+}: {
+  nested?: boolean
+  dialogue?: boolean
+  focus?: string
+  request?: Request
+  onStarted?: () => void
+  openSource?: () => void
+}) {
+  const app = useApp()
+  const state = nested ? app.project?.state : undefined
+  const current = state && activeRound(state)
+  const [text, change] = useState('')
+  const value = nested ? text : app.draft
+  function set(v: string) {
+    if (nested) change(v)
+    else app.setDraft(v)
+  }
+  const [kind, setKind] = useState<Format>()
+  const KindIcon = kind ? formatIcon[kind] : Compass
+  const [files, setFiles] = useState<Attachment[]>([])
+  const [urls, setUrls] = useState<string[]>([])
+  const [urlForm, editUrl] = useState(false)
+  const [url, setUrl] = useState('')
+  const [uploading, spin] = useState(false)
+  const [settings, custom] = useState<Settings>()
+  const prefs = selectDefault(settings ?? state?.settings ?? app.settings, app.options)
+  const [plan, showPlan] = useState<Request>()
+  const input = useRef<HTMLInputElement>(null)
+  const area = useRef<HTMLTextAreaElement>(null)
+  const [drop, dropping] = useState(false)
+  useEffect(() => {
+    if (request) {
+      showPlan(request)
+    }
+  }, [request])
+  useEffect(() => {
+    if (!nested && app.homePulse) {
+      area.current?.focus()
+      setKind(undefined)
+      setFiles([])
+      setUrls([])
+      custom(undefined)
+      showPlan(undefined)
+    }
+  }, [app.homePulse])
+  const suggested = kind ?? (nested && current ? current.format : suggestFormat(value))
+  function addFiles(items: File[]) {
+    if (!items.length) return
+    if (!app.signed) {
+      app.show('login')
+      return
+    }
+    if (
+      files.length + items.length > 10 ||
+      files.reduce((sum, f) => sum + f.size, 0) + items.reduce((sum, f) => sum + f.size, 0) >
+        12 * 1024 * 1024 ||
+      items.some((f) => f.size > 6 * 1024 * 1024)
+    ) {
+      app.notify('첨부는 최대 10개, 각 6MB, 합계 12MB입니다.')
+      return
+    }
+    app.safe(async () => {
+      spin(true)
+      try {
+        for (const f of items) {
+          const u = await api.upload(f)
+          setFiles((old) => [...old, u])
+        }
+      } finally {
+        spin(false)
+      }
+    })
+  }
+  function submit() {
+    if (uploading) return
+    if (!value.trim() && !files.length && !urls.length) {
+      area.current?.focus()
+      return
+    }
+    const action = nested && current ? (dialogue ? 'discuss' : 'refine') : 'new'
+    showPlan({
+      action,
+      parentIds: !state?.selection.length && focus ? [focus] : undefined,
+      format: dialogue ? 'document' : suggested,
+      text: value.trim() || '첨부한 자료를 분석하고 새로운 방향을 제안해 줘.',
+    })
+  }
+  const formatsMenu = Object.entries(formats).map(([k, label]) => {
+    const Icon = formatIcon[k as Format]
+    return { label, icon: <Icon size={15} />, selected: k === kind, run: () => setKind(k as Format) }
+  })
+  return (
+    <>
+      <div
+        className={'composer ' + (nested ? 'mini ' : '') + (drop ? 'dropping' : '')}
+        onDragOver={(e) => {
+          e.preventDefault()
+          dropping(true)
+        }}
+        onDragLeave={() => dropping(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          dropping(false)
+          addFiles(Array.from(e.dataTransfer.files))
+        }}
+      >
+        {(files.length > 0 || urls.length > 0 || uploading) && (
+          <div className="attachment-strip">
+            {files.map((f) => (
+              <button key={f.id} onClick={() => setFiles((old) => old.filter((v) => v.id !== f.id))}>
+                <Paperclip size={13} />
+                {clean(f.name, 23)}
+                <X size={13} />
+              </button>
+            ))}
+            {urls.map((u) => (
+              <button key={u} onClick={() => setUrls((old) => old.filter((v) => v !== u))}>
+                <Link2 size={13} />
+                {new URL(u).hostname}
+                <X size={13} />
+              </button>
+            ))}
+            {uploading && <LoaderCircle size={17} className="spin" />}
+          </div>
+        )}
+        <textarea
+          ref={area}
+          rows={nested ? 3 : 2}
+          aria-label={nested ? '의견과 다음 요청' : '새 탐색 요청'}
+          placeholder={
+            drop
+              ? '여기에 놓으세요'
+              : dialogue
+                ? '결과에 관해 AI에게 질문하세요'
+                : nested
+                  ? '마음에 드는 부분이나 바꿀 점을 적어주세요'
+                  : '막연한 아이디어나 고민을 자유롭게 적어보세요…'
+          }
+          maxLength={32000}
+          value={value}
+          onChange={(e) => set(e.target.value)}
+          onPaste={(e) => {
+            if (e.clipboardData.files.length) {
+              e.preventDefault()
+              addFiles(Array.from(e.clipboardData.files))
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              submit()
+            }
+          }}
+        />
+        <div className="compose-foot">
+          <input
+            type="file"
+            hidden
+            multiple
+            accept={supported}
+            aria-label="파일 선택"
+            ref={input}
+            onChange={(e) => {
+              addFiles(Array.from(e.target.files ?? []))
+              e.target.value = ''
+            }}
+          />
+          <Menu
+            trigger={
+              <button className="add-attach" aria-label="자료 추가" type="button">
+                <Plus size={20} />
+              </button>
+            }
+            options={[
+              {
+                label: '파일 또는 이미지',
+                icon: <Paperclip />,
+                run: () => (app.signed ? input.current?.click() : app.show('login')),
+              },
+              { label: '참고 URL', icon: <Link2 />, run: () => editUrl(true) },
+              {
+                label: '기존 프로젝트 연결',
+                icon: <FolderGit2 />,
+                run: () => (openSource ? openSource() : app.signed ? app.show('project') : app.show('login')),
+              },
+            ]}
+          />
+          {dialogue ? (
+            <small className="dialogue-label">AI에게 질문</small>
+          ) : (
+            <>
+              <Menu
+                trigger={
+                  <button className="tool-btn" type="button">
+                    <KindIcon />
+                    {kind ? formats[kind] : nested && current ? formats[current.format] : '자동 탐색'}
+                    <ChevronDown size={13} />
+                  </button>
+                }
+                label="결과물 형식"
+                options={[
+                  { label: '자동 탐색', icon: <Compass />, selected: !kind, run: () => setKind(undefined) },
+                  ...formatsMenu,
+                ]}
+              />
+              <Menu
+                trigger={
+                  <button
+                    className="tool-btn count-btn"
+                    type="button"
+                    aria-label={'후보 ' + (prefs.strategy === 'single' ? 1 : prefs.count) + '개'}
+                  >
+                    <Layers />
+                    {nested ? '' : '후보 '}
+                    {prefs.strategy === 'single' ? 1 : prefs.count}개<ChevronDown size={13} />
+                  </button>
+                }
+                label="동시에 탐색할 후보"
+                options={[1, 2, 3, 4, 5, 6].map((n) => ({
+                  label: n + '개',
+                  selected: n === (prefs.strategy === 'single' ? 1 : prefs.count),
+                  run: () =>
+                    custom({
+                      ...prefs,
+                      count: n,
+                      strategy: n === 1 ? 'single' : prefs.strategy === 'single' ? 'varied' : prefs.strategy,
+                    }),
+                }))}
+              />
+            </>
+          )}
+          <span className="grow" />
+          {!nested && app.signed && (
+            <button type="button" className="model-tag" onClick={() => app.show('settings')}>
+              <SlidersHorizontal size={14} />
+              {clean(routeName(prefs.route, app.options), 26)}
+            </button>
+          )}
+          <button
+            className="go"
+            type="button"
+            aria-label="탐색 계획 열기"
+            title="탐색 계획 열기"
+            disabled={uploading}
+            onClick={submit}
+          >
+            <ArrowUp size={22} />
+          </button>
+        </div>
+      </div>
+      {urlForm && (
+        <Modal
+          title="참고할 웹페이지"
+          close={() => editUrl(false)}
+          description="접근 가능한 공개 HTTPS 페이지를 최대 6개까지 참조할 수 있습니다."
+        >
+          <form
+            className="form-stack"
+            onSubmit={(e) => {
+              e.preventDefault()
+              try {
+                const u = new URL(url)
+                if (u.protocol !== 'https:' || u.username || u.password || urls.length >= 6) throw new Error()
+                setUrls((prev) => [...new Set([...prev, u.href])])
+                setUrl('')
+                editUrl(false)
+              } catch {
+                app.notify('공개 HTTPS URL과 개수를 확인해 주세요.')
+              }
+            }}
+          >
+            <input
+              className="input"
+              type="url"
+              required
+              maxLength={2048}
+              placeholder="https://"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+            />
+            <button className="primary">URL 추가</button>
+          </form>
+        </Modal>
+      )}
+      {plan && (
+        <Plan
+          request={plan}
+          state={state}
+          settings={prefs}
+          files={forgets(plan.action) ? [] : files}
+          urls={forgets(plan.action) ? [] : urls}
+          close={() => showPlan(undefined)}
+          onStarted={() => {
+            set('')
+            setKind(undefined)
+            setFiles([])
+            setUrls([])
+            custom(undefined)
+            showPlan(undefined)
+            if (plan.action !== 'discuss') onStarted?.()
+          }}
+        />
+      )}
+    </>
+  )
+}
