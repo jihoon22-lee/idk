@@ -7,6 +7,8 @@ import {
   Heart,
   ListChecks,
   Merge,
+  Pin,
+  MousePointer2,
   RefreshCcw,
   Shuffle,
   Undo2,
@@ -103,6 +105,8 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
   const [reset, resetting] = useState(false)
   const [picked, select] = useState<string[]>()
   const [mobileSide, slide] = useState(0)
+  const [picking, pick] = useState('')
+  const [condition, copyAsPin] = useState<string>()
   const compact = useNarrow('(max-width:780px)')
   const [width, resize] = useState(0)
   const [stage, mode] = useState('default')
@@ -124,10 +128,30 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
     type(nextNote)
     select(undefined)
     showScore(false)
+    pick('')
     slide(0)
     app.safe(async () => {
       try {
         await app.update((state) => recordReview(state, round, next))
+      } finally {
+        wait(false)
+      }
+    })
+  }
+  function approve() {
+    const text = condition?.trim()
+    if (!text || busy) return
+    wait(true)
+    app.safe(async () => {
+      try {
+        await app.update((state) => {
+          if (state.active !== round.id) throw new Error('탐색이 바뀌었습니다.')
+          if (state.pins.some((v) => !v.element && v.value === text))
+            throw new Error('이미 고정한 조건입니다.')
+          return pin(state, { label: '요구사항', value: text })
+        })
+        copyAsPin(undefined)
+        app.notify('이 탐색의 조건에 고정했습니다.')
       } finally {
         wait(false)
       }
@@ -257,7 +281,15 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
           {compact && (
             <div className="pair-switch">
               {current.map((id, i) => (
-                <button key={id} type="button" aria-pressed={mobileSide === i} onClick={() => slide(i)}>
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={mobileSide === i}
+                  onClick={() => {
+                    pick('')
+                    slide(i)
+                  }}
+                >
                   {i + 1}번 보기
                 </button>
               ))}
@@ -270,10 +302,46 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                 <article key={id} hidden={compact && i !== mobileSide} className="pair-card">
                   <header>
                     <b>{i + 1}</b>
-                    <span className="truncate">{a.title}</span>
+                    <span className="truncate">{picking === id ? '고정할 요소를 눌러 주세요' : a.title}</span>
+                    {a.files['index.html'] && (
+                      <button
+                        type="button"
+                        className="pair-pin"
+                        disabled={busy}
+                        aria-label={i + 1 + '번 화면 요소 고정'}
+                        aria-pressed={picking === id}
+                        onClick={() => pick(picking === id ? '' : id)}
+                      >
+                        {picking === id ? <MousePointer2 size={15} /> : <Pin size={14} />}
+                        {picking === id ? '취소' : '요소 고정'}
+                      </button>
+                    )}
                   </header>
                   {a.files['index.html'] ? (
-                    <PreviewFrame html={a.files['index.html']} width={width} state={stage} />
+                    <PreviewFrame
+                      html={a.files['index.html']}
+                      width={width}
+                      state={stage}
+                      pick={picking === id}
+                      onPick={(element) => {
+                        if (picking !== id) return
+                        pick('')
+                        app.safe(async () => {
+                          const pinned = s.pins.some(
+                            (v) => v.element?.selector === element.selector && v.value === element.selector,
+                          )
+                          await app.update((state) =>
+                            pin(state, {
+                              candidateId: id,
+                              element,
+                              label: '화면 요소',
+                              value: element.selector,
+                            }),
+                          )
+                          app.notify(pinned ? '고정을 해제했습니다.' : '화면 요소를 고정했습니다.')
+                        })
+                      }}
+                    />
                   ) : (
                     <DocumentView
                       artifact={a}
@@ -396,7 +464,15 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                     <strong>
                       {answer.choice === 'left' ? a : answer.choice === 'right' ? b : labels[answer.choice]}
                     </strong>
-                    <p>{answer.note || '—'}</p>
+                    <div>
+                      <p>{answer.note || '—'}</p>
+                      {answer.note && (
+                        <button className="textlink" onClick={() => copyAsPin(answer.note)}>
+                          <Pin size={12} />
+                          조건으로 검토
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )
               })}
@@ -407,6 +483,42 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
             </button>
           </div>
         </div>
+      )}
+      {condition !== undefined && (
+        <Modal
+          title="이번 탐색에 고정할까요?"
+          description="확정한 문구만 다음 탐색에서 모델에 전달할 조건에 포함합니다. 원래 메모는 그대로 남습니다."
+          close={() => {
+            if (!busy) copyAsPin(undefined)
+          }}
+        >
+          <form
+            className="form-stack"
+            onSubmit={(e) => {
+              e.preventDefault()
+              approve()
+            }}
+          >
+            <label className="field">
+              고정할 조건
+              <textarea
+                autoFocus
+                rows={4}
+                maxLength={3000}
+                value={condition}
+                onChange={(e) => copyAsPin(e.target.value)}
+              />
+            </label>
+            <div className="row end">
+              <button type="button" className="ghost" disabled={busy} onClick={() => copyAsPin(undefined)}>
+                취소
+              </button>
+              <button className="primary" disabled={busy || !condition.trim()}>
+                조건으로 고정
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
       {reset && (
         <Modal

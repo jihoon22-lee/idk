@@ -392,8 +392,7 @@
   }
 }
 @media (max-height: 710px) {
-  .pair-intro p,
-  .pair-card header {
+  .pair-intro p {
     display: none;
   }
   .pair-vote {
@@ -421,4 +420,38 @@
   font-size: 13px;
   padding: 6px;
   background: var(--soft-accent);
+}
+
+.pair-pin {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  border-radius: 8px;
+  font-size: 13px;
+  min-height: 29px;
+  padding: 4px 8px;
+  color: var(--muted);
+  font-weight: 570;
+}
+.pair-pin:hover,
+.pair-pin[aria-pressed='true'] {
+  color: var(--link);
+  background: var(--soft-accent);
+}
+.pair-records .textlink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.pair-records > div > div {
+  min-width: 0;
+}
+@media (max-height: 710px) {
+  .pair-card header {
+    padding-block: 4px;
+  }
 }

@@ -597,6 +597,7 @@ export function editVersion(
 }
 export function pin(s: Workspace, p: Omit<Constraint, 'id'>): Workspace {
   const exists = s.pins.find((v) => v.value === p.value && v.element?.selector === p.element?.selector)
+  if (!exists && s.pins.length >= 50) throw new Error('고정은 최대 50개까지 가능합니다.')
   return patchWorkspace(s, {
     pins: exists ? s.pins.filter((v) => v !== exists) : [...s.pins, { ...p, id: uid() }],
   })
