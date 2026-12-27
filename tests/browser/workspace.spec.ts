@@ -238,6 +238,23 @@ test('one rejected request does not discard siblings, only the failed candidate 
   expect(all).toHaveLength(4)
   expect(all.filter((r) => r.status === 'failed')).toHaveLength(1)
   expect(all.filter((r) => r.status === 'succeeded')).toHaveLength(3)
+  await p
+    .locator('.run-head')
+    .getByRole('button', { name: /실행 기록/ })
+    .click()
+  const panel = p.locator('.run-list')
+  await button(panel, '확인 필요').click()
+  await expect(panel.locator('details')).toHaveCount(1)
+  await panel.getByLabel('실행 기록 검색').fill('없는 결과')
+  await expect(panel.locator('details')).toHaveCount(0)
+  await panel.getByLabel('실행 기록 검색').clear()
+  await button(panel, '이번 탐색').click()
+  await expect(panel.locator('details')).toHaveCount(4)
+  await panel.locator('details').first().locator('summary').click()
+  await shot(p, 'activity')
+  await button(panel, '연결된 후보 열기').click()
+  await expect(panel).toHaveCount(0)
+  await expect(p.locator('.candidate')).toHaveCount(1)
 })
 
 test('a refresh watches the same in-flight request and cancellation does not synthesize a result', async ({

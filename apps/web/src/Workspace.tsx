@@ -979,7 +979,16 @@ export default function WorkspacePage() {
         </aside>
       </div>
       {mobile && view === 'compare' && controls}
-      <RunPanel open={log} toggle={() => bottom(!log)} blind={blind} openSource={openSource} />
+      <RunPanel
+        open={log}
+        toggle={() => bottom(!log)}
+        blind={blind || view === 'pairs'}
+        openSource={openSource}
+        go={(r, id) => {
+          bottom(false)
+          handle(r, id)
+        }}
+      />
       {evaluating && <Evaluation c={evaluating} close={() => evaluate(undefined)} />}
       {effectTrace && <Impact c={effectTrace} close={() => trace(undefined)} go={handle} />}
       {remember !== undefined && <Remember initial={remember} close={() => rememberAs(undefined)} />}

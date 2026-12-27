@@ -167,32 +167,60 @@ export function mergeJobs(existing: Job[], next: Job[]) {
 export const submit = (id: string, payload: Payload) =>
   api<Job>(`projects/${encodeURIComponent(id)}/runs`, 'POST', versionedPayload(payload))
 export const cancel = (id: string) => api<Job>(`runs/${encodeURIComponent(id)}/cancel`, 'POST')
-export function watch(id: string, onRun: (run: Job) => void) {
-  const path = '/api/runs/' + encodeURIComponent(id) + '/events'
+export type RunUpdate =
+  | Job
+  | (Pick<Job, 'id' | 'projectId' | 'status' | 'logs' | 'createdAt' | 'updatedAt' | 'cancelRequested'> & {
+      progress: true
+    })
+export function mergeUpdate(rows: Job[], update: RunUpdate) {
+  if (!('progress' in update)) return mergeJobs(rows, [update])
+  const prior = rows.find((row) => row.id === update.id && row.projectId === update.projectId)
+  if (!prior || !isActive(prior) || !isActive(update)) return rows
+  return mergeJobs(rows, [
+    {
+      ...prior,
+      status: update.status,
+      updatedAt: update.updatedAt,
+      logs: update.logs,
+      cancelRequested: update.cancelRequested,
+    },
+  ])
+}
+
+export const progress = (id: string) => api<RunUpdate>('runs/' + encodeURIComponent(id) + '?view=progress')
+export function watch(id: string, onRun: (run: RunUpdate) => void) {
+  const path = '/api/runs/' + encodeURIComponent(id) + '/events?view=progress'
   let closed = false
+  let alive = 0
   const events = new EventSource(path)
   const close = () => {
     closed = true
     events.close()
   }
+  events.addEventListener('alive', () => {
+    alive = Date.now()
+  })
   events.onmessage = (e) => {
     if (closed) return
     try {
-      const job = JSON.parse(e.data) as Job
-      if (job.id !== id || !job.payload || !Array.isArray(job.logs)) return
+      const job = JSON.parse(e.data) as RunUpdate
+      if (job.id !== id || (!('progress' in job) && !job.payload) || !Array.isArray(job.logs)) return
+      alive = Date.now()
       if (!isActive(job)) close()
       onRun(job)
     } catch {
-      // A truncated event is not a completed request. Ordinary polling can still recover it.
+      // Polling can recover an incomplete event without changing the execution.
+      alive = 0
     }
   }
   events.onerror = () => {
+    alive = 0
     if (!closed && events.readyState === 2)
-      void api<Job>('runs/' + encodeURIComponent(id))
+      void progress(id)
         .then((run) => {
           if (!closed) onRun(run)
         })
         .catch(() => {})
   }
-  return close
+  return { close, healthy: () => !closed && Date.now() - alive < 25_000 }
 }

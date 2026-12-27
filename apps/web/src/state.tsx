@@ -22,6 +22,7 @@ import {
   acknowledge,
 } from '@idk/engine'
 import * as api from './api.ts'
+import { snapshotBytes } from './snapshot-size.ts'
 import { noOptions, nav, failText, selectDefault, useNarrow } from './common.tsx'
 import { example, samples, type Sample } from './samples.ts'
 
@@ -85,7 +86,7 @@ export function useWorkbench() {
   const broken = useRef('')
   const save = useRef(Promise.resolve())
   const binding = useRef<Promise<void> | undefined>(undefined)
-  const watchers = useRef(new Map<string, () => void>())
+  const watchers = useRef(new Map<string, ReturnType<typeof api.watch>>())
   const signed = !!session.user
   function notify(s: string) {
     setToast(s)
@@ -124,7 +125,7 @@ export function useWorkbench() {
   }
   function loadProject(p: Project | undefined, runs: Job[] = []) {
     detailsInFlight.current.clear()
-    watchers.current.forEach((cancel) => cancel())
+    watchers.current.forEach((w) => w.close())
     watchers.current.clear()
     record([])
     setJobs(runs)
@@ -271,7 +272,7 @@ export function useWorkbench() {
     void bootstrap()
     return () => {
       opening.current?.abort()
-      watchers.current.forEach((f) => f())
+      watchers.current.forEach((w) => w.close())
       clearTimeout(timeout.current)
     }
   }, [])
@@ -327,9 +328,9 @@ export function useWorkbench() {
     window.addEventListener('beforeunload', beforeUnload)
     return () => window.removeEventListener('beforeunload', beforeUnload)
   }, [saving, unsaved, locals.length])
-  function receive(job: Job) {
+  function receive(job: api.RunUpdate) {
     if (job.projectId !== current.current?.id) return
-    setJobs((list) => api.mergeJobs(list, [job]))
+    setJobs((list) => api.mergeUpdate(list, job))
   }
 
   async function hydrate(tickets: Iterable<string | undefined>) {
@@ -359,9 +360,9 @@ export function useWorkbench() {
     activeJobs.current = running
     // Leave two HTTP/1.1 connections free for navigation and cancellation.
     const streams = running.slice(0, 4)
-    for (const [id, unsubscribe] of map)
+    for (const [id, stream] of map)
       if (!streams.some((r) => r.id === id)) {
-        unsubscribe()
+        stream.close()
         map.delete(id)
       }
     for (const r of streams) if (!map.has(r.id)) map.set(r.id, api.watch(r.id, receive))
@@ -372,13 +373,13 @@ export function useWorkbench() {
       if (pending) return
       pending = true
       try {
-        const active = activeJobs.current.filter(isActive)
+        const active = activeJobs.current.filter((j) => isActive(j) && !watchers.current.get(j.id)?.healthy())
         for (let i = 0; i < active.length; i += 2) {
           if (current.current?.id !== active[i].projectId) break
           await Promise.all(
             active.slice(i, i + 2).map((r) =>
               api
-                .api<Job>('runs/' + r.id)
+                .progress(r.id)
                 .then(receive)
                 .catch(() => {}),
             ),
@@ -438,7 +439,7 @@ export function useWorkbench() {
     }
   }
   function checkSize(next: Project) {
-    if (new Blob([JSON.stringify(next)]).size > 6 * 1024 * 1024 - 1024)
+    if (snapshotBytes(next) > 6 * 1024 * 1024 - 1024)
       throw new Error('작업 공간 용량을 초과합니다. 결과를 내보내거나 새 탐색을 시작하세요.')
   }
   async function update(change: Partial<Workspace> | ((s: Workspace) => Workspace), title?: string) {

@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useState, useMemo } from 'react'
 import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
   Terminal,
+  Search,
+  ArrowUpRight,
   FolderGit2,
   RefreshCw,
   Square,
@@ -11,7 +13,7 @@ import {
 } from 'lucide-react'
 import { isActive, ticketOf, type Job, type Candidate } from '@idk/contracts'
 import { useApp } from './state.tsx'
-import { Busy, Empty, Pill, StatusBadge, relative } from './common.tsx'
+import { Busy, Empty, Pill, StatusBadge, relative, statusNames } from './common.tsx'
 
 const kinds = {
   generate: '후보 생성',
@@ -25,23 +27,69 @@ export function RunPanel({
   toggle,
   blind,
   openSource,
+  go,
 }: {
   open: boolean
   toggle: () => void
   blind: boolean
   openSource: () => void
+  go: (roundId: string, candidateId?: string) => void
 }) {
   const app = useApp()
   const state = app.project!.state
   const { jobs } = app
-  const running = jobs.filter(isActive)
-  const usage = jobs.flatMap((j) => (j.result?.usage ? [j.result.usage] : []))
-  const tokens = usage.reduce((s, u) => s + (u.input ?? 0) + (u.output ?? 0), 0)
-  const money = usage.flatMap((u) => (u.costUsd === undefined ? [] : [u.costUsd]))
-  const cost = money.reduce((s, n) => s + n, 0)
-  const active = jobs.filter((j) => j.payload.explorationId === state.active)
-  const canShow = (j: Job) =>
-    !state.rounds.some((r) => r.id === j.payload.explorationId && r.blind && (r.id !== state.active || blind))
+  const [filter, choose] = useState<'all' | 'current' | 'running' | 'issues'>('all')
+  const [query, find] = useState('')
+  const [limit, more] = useState(40)
+  const { running, tokens, cost, reported, issues } = useMemo(() => {
+    const usage = jobs.flatMap((j) => (j.result?.usage ? [j.result.usage] : []))
+    const money = usage.flatMap((u) => (u.costUsd === undefined ? [] : [u.costUsd]))
+    return {
+      tokens: usage.reduce((n, u) => n + (u.input ?? 0) + (u.output ?? 0), 0),
+      cost: money.reduce((n, x) => n + x, 0),
+      reported: money.length,
+      running: jobs.filter(isActive),
+      issues: jobs.filter((j) => j.status === 'failed' || j.status === 'unknown'),
+    }
+  }, [jobs])
+  const { visible, rounds, links } = useMemo(() => {
+    const rounds = new Map(state.rounds.map((r) => [r.id, r]))
+    const links = new Map<string, string>()
+    if (open)
+      for (const r of state.rounds)
+        for (const c of r.candidates)
+          for (const ticket of [c.ticket, c.buildTicket, c.appliedTicket]) if (ticket) links.set(ticket, c.id)
+    const needle = query.trim().toLocaleLowerCase('ko-KR')
+    const candidates = filter === 'issues' ? issues : filter === 'running' ? running : jobs
+    const visible = open
+      ? candidates.filter((j) => {
+          if (filter === 'current' && j.payload.explorationId !== state.active) return false
+          if (!needle) return true
+          const r = rounds.get(String(j.payload.explorationId))
+          const hidden = r?.id === state.active ? blind : r?.blind
+          const values = [
+            kinds[j.payload.kind as keyof typeof kinds],
+            statusNames[j.status],
+            r?.goal,
+            r?.change,
+          ]
+          if (!hidden)
+            values.push(
+              j.error,
+              j.caption,
+              j.result?.artifact?.title,
+              j.result?.model,
+              String(j.payload.angle ?? ''),
+            )
+          return values.filter(Boolean).join(' ').toLocaleLowerCase('ko-KR').includes(needle)
+        })
+      : []
+    return { visible, rounds, links }
+  }, [state.rounds, state.active, jobs, open, blind, query, filter, running, issues])
+  const canShow = (j: Job) => {
+    const round = rounds.get(String(j.payload.explorationId))
+    return round?.id === state.active ? !blind : !round?.blind
+  }
   return (
     <div className={'run-panel' + (open ? ' open' : '')}>
       <div className="run-head">
@@ -57,9 +105,10 @@ export function RunPanel({
           </small>
         )}
         <div className="grow" />
-        {tokens > 0 && (
+        {(tokens > 0 || reported > 0) && (
           <small>
-            {tokens.toLocaleString()} 토큰{money.length > 0 ? ' · $' + cost.toFixed(4) : ''} · 보고분
+            {tokens > 0 && tokens.toLocaleString() + ' 토큰'}
+            {reported > 0 ? (tokens > 0 ? ' · ' : '') + '$' + cost.toFixed(4) : ''} · 보고분
           </small>
         )}
         <button onClick={openSource} aria-label={state.settings.source?.ref ?? '소스 연결'}>
@@ -69,10 +118,44 @@ export function RunPanel({
       </div>
       {open && (
         <div className="run-list">
-          <div className="row">
-            <p className="sub">
-              이번 탐색 {active.length}회 · 프로젝트 {jobs.length}회 · 모델이 제공한 사용량만 집계합니다.
-            </p>
+          <div className="run-filter">
+            <div className="seg">
+              {(
+                [
+                  ['all', '전체'],
+                  ['current', '이번 탐색'],
+                  ['running', '진행 중'],
+                  ['issues', '확인 필요'],
+                ] as const
+              ).map(([k, name]) => (
+                <button
+                  key={k}
+                  aria-pressed={filter === k}
+                  aria-label={name}
+                  onClick={() => {
+                    choose(k)
+                    more(40)
+                  }}
+                >
+                  {name}
+                  {k === 'issues' && !!issues.length && <b>{issues.length}</b>}
+                </button>
+              ))}
+            </div>
+            <label>
+              <Search size={15} />
+              <input
+                type="search"
+                placeholder="목표, 결과, 모델 검색"
+                value={query}
+                aria-label="실행 기록 검색"
+                onChange={(e) => {
+                  find(e.target.value)
+                  more(40)
+                }}
+              />
+            </label>
+            <span role="status">{visible.length.toLocaleString()}건</span>
             {!!running.length && (
               <button
                 className="secondary small"
@@ -82,8 +165,18 @@ export function RunPanel({
               </button>
             )}
           </div>
-          {jobs.map((job) => {
+          {!visible.length && (
+            <p className="run-none">
+              {jobs.length
+                ? '표시할 실행이 없습니다. 필터나 검색어를 바꿔 보세요.'
+                : '모델 생성이나 빌드가 시작되면 여기에 표시됩니다.'}
+            </p>
+          )}
+          {visible.slice(0, limit).map((job) => {
             const u = job.result?.usage
+            const round = rounds.get(String(job.payload.explorationId))
+            const target = links.get(ticketOf(job))
+            const title = job.result?.artifact?.title ?? job.caption
             const reveal = canShow(job)
             return (
               <details
@@ -99,7 +192,8 @@ export function RunPanel({
                   <span>
                     {reveal
                       ? String(
-                          job.result?.model ??
+                          (title ? [title, job.result?.model].filter(Boolean).join(' · ') : undefined) ??
+                            job.result?.model ??
                             job.payload.angle ??
                             (job.payload.kind === 'publish'
                               ? job.payload.channel === 'git'
@@ -111,6 +205,12 @@ export function RunPanel({
                   </span>
                   <small>{relative(job.createdAt)}</small>
                 </summary>
+                {round && (
+                  <button className="secondary small" onClick={() => go(round.id, target)}>
+                    {target ? '연결된 후보 열기' : '이 탐색 열기'}
+                    <ArrowUpRight size={14} />
+                  </button>
+                )}
                 {job.deferred && reveal && (
                   <button className="textlink" onClick={() => app.safe(() => app.hydrate([ticketOf(job)]))}>
                     상세 기록 불러오기
@@ -149,6 +249,11 @@ export function RunPanel({
               </details>
             )
           })}
+          {visible.length > limit && (
+            <button className="secondary small" onClick={() => more((n) => n + 40)}>
+              더 보기 · {visible.length - limit}건 남음
+            </button>
+          )}
         </div>
       )}
     </div>

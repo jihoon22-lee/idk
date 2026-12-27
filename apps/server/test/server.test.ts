@@ -607,12 +607,16 @@ test('live SSE disconnect never cancels or duplicates running work', async (t) =
   const a = client()
   const owner = await a.signup()
   const p = await a.project()
-  const id = (await a.call('POST', `/api/projects/${p.id}/runs`, job())).json().id
+  const id = (await a.call('POST', `/api/projects/${p.id}/runs`, job({ goal: 'SECRET_GOAL' }))).json().id
   await untilRun(services, owner.id, id, 'running')
+  const progress = await a.call('GET', `/api/runs/${id}?view=progress`)
+  assert.equal(progress.json().progress, true)
+  assert.equal(progress.json().payload, undefined)
+  assert.equal(progress.json().status, 'running')
   const url = await app.listen({ host: '127.0.0.1', port: 0 })
   await new Promise<void>((resolve, reject) => {
     const stream = request(
-      url + `/api/runs/${id}/events`,
+      url + `/api/runs/${id}/events?view=progress`,
       {
         headers: { host: 'idk.test', cookie: a.cookie(), origin: 'https://idk.test' },
       },
@@ -620,6 +624,8 @@ test('live SSE disconnect never cancels or duplicates running work', async (t) =
         response.once('data', (chunk) => {
           try {
             assert.match(chunk.toString(), /"status":"running"/)
+            assert.doesNotMatch(chunk.toString(), /SECRET_GOAL|payload/)
+            assert.match(chunk.toString(), /"progress":true/)
             response.destroy()
             resolve()
           } catch (e) {
@@ -633,8 +639,11 @@ test('live SSE disconnect never cancels or duplicates running work', async (t) =
   })
   go.resolve()
   assert.deepEqual((await untilRun(services, owner.id, id, 'succeeded')).result, generated)
-  const reconnect = await a.call('GET', `/api/runs/${id}/events`)
+  const reconnect = await a.call('GET', `/api/runs/${id}/events?view=progress`)
   assert.match(reconnect.body, /ready/)
+  const restored = JSON.parse(reconnect.body.slice('data: '.length))
+  assert.equal(restored.payload.goal, 'SECRET_GOAL')
+  assert.deepEqual(restored.result, generated)
   assert.equal(calls, 1)
 })
 

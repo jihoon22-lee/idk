@@ -286,7 +286,7 @@ export type Session = {
   openrouter: boolean
 }
 export const ticketOf = (run: Job) => String(run.payload.ticket ?? '')
-export const isActive = (run: Job) => run.status === 'queued' || run.status === 'running'
+export const isActive = (run: Pick<Job, 'status'>) => run.status === 'queued' || run.status === 'running'
 const id = z.string().min(1).max(100)
 const safePath = z
   .string()

@@ -5,7 +5,26 @@ import type { Jobs } from './jobs.ts'
 import type { Worker } from './worker.ts'
 import { objectId, overQuota, notFound } from './errors.ts'
 
-function active(job: Run) {
+type Progress = Omit<Run, 'payload' | 'result'> & { progress: true }
+type Update = Run | Progress
+// Clients that already have the request only need the mutable fields during execution.
+// Keep terminal events complete, including evidence, even after a reconnect.
+async function snapshot(s: Services, user: string, id: string, compact: boolean): Promise<Update> {
+  if (compact) {
+    const q = await s.sql.query(
+      `SELECT id,project_id AS "projectId",status,logs,created_at AS "createdAt",
+        updated_at AS "updatedAt",cancel_requested AS "cancelRequested",true AS progress
+        FROM idk_runs WHERE user_id=$1 AND id=$2 AND status IN ('queued','running')`,
+      [user, id],
+    )
+    if (q.rowCount) return q.rows[0]
+  }
+  return s.getRun(user, id)
+}
+function compactView(query: unknown) {
+  return (query as { view?: string })?.view === 'progress'
+}
+function active(job: Update) {
   return job.status === 'running' || job.status === 'queued'
 }
 
@@ -16,7 +35,7 @@ class Streams {
     for (const res of this.clients.keys()) res.end()
     this.clients.clear()
   }
-  send(req: FastifyRequest, reply: FastifyReply, first: Run, user: User, s: Services, stamp: string) {
+  send(req: FastifyRequest, reply: FastifyReply, first: Update, user: User, s: Services, stamp: string) {
     if (
       this.clients.size >= 256 ||
       Array.from(this.clients.values()).filter((u) => u === user.id).length >= 18
@@ -37,7 +56,7 @@ class Streams {
     let last = stamp
     let lastSent = Date.now()
     let timer: NodeJS.Timeout | undefined
-    const send = (run: Run) => {
+    const send = (run: Update) => {
       res.write(`data: ${JSON.stringify(run)}\n\n`)
       lastSent = Date.now()
       if (!active(run)) res.end()
@@ -55,9 +74,9 @@ class Streams {
         if (!version) return res.end()
         if (version !== last) {
           last = version
-          send(await s.getRun(user.id, first.id))
+          send(await snapshot(s, user.id, first.id, compactView(req.query)))
         } else if (Date.now() - lastSent > 15_000) {
-          res.write(': keepalive\n\n')
+          res.write(compactView(req.query) ? 'event: alive\ndata: 1\n\n' : ': keepalive\n\n')
           lastSent = Date.now()
         }
       } catch {
@@ -115,7 +134,7 @@ export function runRoutes(app: FastifyInstance, svc: Services, jobs: Jobs, worke
   })
   app.get('/api/runs/:id', async (req) => {
     const user = await svc.requireUser(req)
-    return svc.getRun(user.id, objectId(req.params))
+    return snapshot(svc, user.id, objectId(req.params), compactView(req.query))
   })
   app.post('/api/runs/:id/cancel', async (req) => {
     const user = await svc.requireUser(req)
@@ -127,7 +146,7 @@ export function runRoutes(app: FastifyInstance, svc: Services, jobs: Jobs, worke
     const user = await svc.requireUser(req)
     const id = objectId(req.params)
     const initialStamp = await liveVersion(svc.sql, user.id, id)
-    const run = await svc.getRun(user.id, id)
+    const run = await snapshot(svc, user.id, id, compactView(req.query))
     streams.send(req, reply, run, user, svc, initialStamp ?? '')
   })
 }

@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
+import { snapshotBytes } from '../apps/web/src/snapshot-size.ts'
 import { startPostgres } from '../apps/server/test/cluster.ts'
 import { serverConfig } from '../apps/server/src/config.ts'
 import { createServer } from '../apps/server/src/app.ts'
@@ -114,6 +115,47 @@ try {
       { name: '실행 이력 96건 중 최근 3건 열기', before: old[0].bytes, after: next[0].bytes, unit: 'B' },
       { name: '이력 API 처리와 JSON 해석 중앙값', before: median(old), after: median(next), unit: 'ms' },
     )
+    const runId = (
+      await services.sql.query(
+        `INSERT INTO idk_runs
+        (id,project_id,user_id,exploration_id,idempotency_key,payload,status,logs,seconds_reserved)
+        VALUES(gen_random_uuid(),$1,$2,'build','compile',
+        jsonb_build_object('kind','build','ticket','compile','files',jsonb_build_object('page.html',repeat('a',524288))),
+        'queued', ARRAY['Test build'],1) RETURNING id`,
+        [project.id, user],
+      )
+    ).rows[0].id
+    const progressPath = '/api/runs/' + runId
+    const progress = await app.inject({ method: 'GET', url: progressPath + '?view=progress', headers })
+    const normal = await app.inject({ method: 'GET', url: progressPath, headers })
+    assert.equal(progress.statusCode, 200)
+    assert.equal(normal.statusCode, 200)
+    assert.deepEqual(progress.json().logs, normal.json().logs)
+    assert.equal(progress.json().payload, undefined)
+    assert.ok(progress.rawPayload.length < 1024)
+    result.push({
+      name: '512 KiB 빌드의 진행 상태 1회',
+      before: normal.rawPayload.length,
+      after: progress.rawPayload.length,
+      unit: 'B',
+    })
+    const shared = {
+      rounds: Array.from({ length: 12 }, (_, i) => ({ id: String(i), body: '반복'.repeat(40_000) })),
+    }
+    const snapshots = Array.from({ length: 12 }, (_, i) => ({ ...shared, selection: [shared.rounds[i].id] }))
+    const sizeStart = performance.now()
+    const standard = snapshots.map((s) => new Blob([JSON.stringify(s)]).size)
+    const baseline = performance.now() - sizeStart
+    const optStart = performance.now()
+    const fast = snapshots.map((s) => snapshotBytes(s))
+    const elapsed = performance.now() - optStart
+    assert.deepEqual(fast, standard)
+    result.push({
+      name: '2.9MB 작업에서 선택 12회 용량 확인',
+      before: Math.round(baseline * 10) / 10,
+      after: Math.round(elapsed * 10) / 10,
+      unit: 'ms',
+    })
     const html = (await app.inject({ method: 'GET', url: '/', headers })).body
     const resources = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/g)].map((m) => m[1])
     assert.ok(resources.length >= 2, 'Build the website first')

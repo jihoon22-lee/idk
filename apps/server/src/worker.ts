@@ -64,6 +64,7 @@ export class Worker {
   private timer?: NodeJS.Timeout
   private polling?: Promise<void>
   private closed = false
+  private again = false
 
   constructor(jobs: Jobs, svc: Services, integration: Integration, limit: number) {
     this.jobs = jobs
@@ -77,7 +78,12 @@ export class Worker {
     this.wake()
   }
   wake() {
-    if (this.closed || this.polling) return
+    if (this.closed) return
+    if (this.polling) {
+      this.again = true
+      return
+    }
+    this.again = false
     this.polling = this.poll()
       .catch(() => {
         // The next tick will retry. A failed claim may already have committed, so
@@ -86,6 +92,7 @@ export class Worker {
       })
       .finally(() => {
         this.polling = undefined
+        if (this.again && !this.closed) this.wake()
       })
   }
   cancel(id: string) {
