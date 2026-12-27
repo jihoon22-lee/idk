@@ -2222,3 +2222,27 @@ button.list-row:hover {
     --accent: #4831bd !important;
   }
 }
+
+.recovery-view {
+  width: min(540px, 92%);
+  margin: auto;
+  padding: 24px;
+  text-align: center;
+  line-height: 1.65;
+}
+.recovery-view svg {
+  margin: auto;
+  color: var(--accent);
+}
+.recovery-view h2 {
+  margin: 16px 0 10px;
+  font-weight: 710;
+  font-size: 22px;
+}
+.recovery-view p {
+  font-size: 14px;
+  color: var(--muted);
+  margin: 0 auto 18px;
+  max-width: 340px;
+  word-break: keep-all;
+}

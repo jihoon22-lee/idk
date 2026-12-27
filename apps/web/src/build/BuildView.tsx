@@ -1,3 +1,4 @@
+import { useLeaveWarning } from '../common.tsx'
 import { useEffect, useMemo, useState } from 'react'
 import {
   Code2,
@@ -119,15 +120,7 @@ function BuildSession(props: BuildProps) {
     )
       setApplySent(undefined)
   }, [sent, requested, applySent, candidate.buildTicket, candidate.appliedTicket, jobs])
-  useEffect(() => {
-    if (!dirty) return
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = true
-    }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
+  useLeaveWarning(dirty)
 
   function edit(next: Artifact['files']) {
     setFiles(next)
@@ -136,17 +129,16 @@ function BuildSession(props: BuildProps) {
   }
 
   function openRun() {
-    if (!signedIn) return openLogin()
     if (dirty) {
       onToast('먼저 새 버전으로 저장해 주세요.')
       return
     }
+    if (!signedIn) return openLogin()
     if (running || changing || saving) return
     show('run')
   }
   async function save() {
     if (!dirty || saving) return
-    if (!signedIn) return openLogin()
     if (Object.keys(files).length > 180 || Object.values(files).some((value) => value.length > 1_500_000)) {
       onToast('파일 수 또는 파일별 길이 제한을 초과했습니다.')
       return
@@ -155,7 +147,11 @@ function BuildSession(props: BuildProps) {
     try {
       await props.onSave({ ...artifact, files })
       drafts.delete(artifact)
-      onToast('수정한 파일을 새 버전으로 저장했습니다.')
+      onToast(
+        signedIn
+          ? '수정한 파일을 새 버전으로 저장했습니다.'
+          : '이 탭에 새 버전을 만들었습니다. 나가기 전에 내보내거나 내 공간에 저장하세요.',
+      )
     } catch (e) {
       onToast(failText(e))
     } finally {
@@ -213,7 +209,13 @@ function BuildSession(props: BuildProps) {
           type="button"
           className="bld-source-link"
           title={source?.ref ?? '프로젝트 연결'}
-          onClick={() => (signedIn ? show('source') : openLogin())}
+          onClick={() =>
+            dirty
+              ? onToast('먼저 수정본을 새 버전으로 저장해 주세요.')
+              : signedIn
+                ? show('source')
+                : openLogin()
+          }
           disabled={running || changing}
         >
           <FolderOpen />

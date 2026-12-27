@@ -1,3 +1,4 @@
+import Recovery from './Recovery.tsx'
 import Appearance from './Appearance.tsx'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -425,42 +426,46 @@ function Shell() {
             </button>
           </div>
         )}
-        {!app.loaded || app.loading ? (
-          <Busy />
-        ) : app.page === 'workspace' && app.project ? (
-          <Suspense fallback={<Busy />}>
-            <WorkspacePage key={app.project.id} />
-          </Suspense>
-        ) : app.page === 'projects' ? (
-          <Suspense fallback={<Busy />}>
-            <Library />
-          </Suspense>
-        ) : (
-          <Home />
-        )}
-      </div>
-      <Suspense fallback={<Busy />}>
-        {app.overlay &&
-          (app.overlay === 'notebook' && app.project ? (
-            <Notebook />
-          ) : app.overlay === 'import' ? (
-            <ImportProject />
-          ) : app.overlay === 'export' && app.project ? (
-            <ExportProject />
-          ) : app.overlay === 'direct' ? (
-            <Direct />
-          ) : app.overlay === 'search' ? (
-            <SearchLibrary />
-          ) : app.overlay === 'checkpoints' && app.project ? (
-            <Checkpoints />
-          ) : ['settings', 'preferences', 'uploads'].includes(app.overlay) ? (
-            <SettingsModal />
-          ) : app.overlay === 'login' ? (
-            <Login />
+        <Recovery key={app.project?.id ?? app.page}>
+          {!app.loaded || app.loading ? (
+            <Busy />
+          ) : app.page === 'workspace' && app.project ? (
+            <Suspense fallback={<Busy />}>
+              <WorkspacePage key={app.project.id} />
+            </Suspense>
+          ) : app.page === 'projects' ? (
+            <Suspense fallback={<Busy />}>
+              <Library />
+            </Suspense>
           ) : (
-            <ProjectDialog key={app.overlay} />
-          ))}
-      </Suspense>
+            <Home />
+          )}
+        </Recovery>
+      </div>
+      <Recovery overlay key={app.overlay ?? 'hidden'}>
+        <Suspense fallback={<Busy />}>
+          {app.overlay &&
+            (app.overlay === 'notebook' && app.project ? (
+              <Notebook />
+            ) : app.overlay === 'import' ? (
+              <ImportProject />
+            ) : app.overlay === 'export' && app.project ? (
+              <ExportProject />
+            ) : app.overlay === 'direct' ? (
+              <Direct />
+            ) : app.overlay === 'search' ? (
+              <SearchLibrary />
+            ) : app.overlay === 'checkpoints' && app.project ? (
+              <Checkpoints />
+            ) : ['settings', 'preferences', 'uploads'].includes(app.overlay) ? (
+              <SettingsModal />
+            ) : app.overlay === 'login' ? (
+              <Login />
+            ) : (
+              <ProjectDialog key={app.overlay} />
+            ))}
+        </Suspense>
+      </Recovery>
       {app.toast && (
         <div className="toast" role="status">
           {app.toast}

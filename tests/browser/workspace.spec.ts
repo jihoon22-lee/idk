@@ -594,6 +594,14 @@ test('a live preview follows local edits without running a model or a build', as
   await p.setViewportSize({ width: 390, height: 844 })
   await expect(view.locator('h1')).toHaveText('저장 전 내용')
   await noOverflow(p)
+  await button(p, '새 버전 저장').click()
+  await expect(button(p, '빌드 · 테스트')).toBeVisible()
+  await expect(dialog(p)).toHaveCount(0)
+  await button(p, '비교').click()
+  await expect(preview(p).locator('h1')).toHaveText('저장 전 내용')
+  await expect(p.locator('.candidate')).toHaveCount(1)
+  await button(p, '탐색 지도').click()
+  await expect(p.locator('.react-flow__node')).toHaveCount(4)
 })
 
 test('publishing requires the matching runner terminal before Git or a standalone page is created', async ({

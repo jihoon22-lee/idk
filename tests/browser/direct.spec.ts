@@ -151,3 +151,41 @@ test('a draft for each mode is retained while switching tabs', async ({ page: p 
     control = (await add.boundingBox())!
   expect(control.y + control.height).toBeLessThanOrEqual(footer.y + 1)
 })
+
+test('a missing view chunk leaves the original work accessible without a reload or a new request', async ({
+  page: p,
+}) => {
+  let posts = 0
+  p.on('request', (r) => {
+    if (r.method() === 'POST') posts++
+  })
+  await p.route('**/assets/Graph-*.js', (r) => r.abort('failed'))
+  await p.goto('/#guest/essay')
+  const first = p.locator('.candidate').first()
+  await button(first, '선택').click()
+  await button(p, '탐색 지도').click()
+  await expect(p.getByRole('alert')).toContainText('화면을 불러오지 못했습니다')
+  await button(p, '화면 다시 열기').click()
+  await expect(button(first, '선택됨')).toBeVisible()
+  expect(posts).toBe(0)
+})
+test('discard can be cancelled in a document editor and the preserved version can be saved without login', async ({
+  page: p,
+}) => {
+  await direct(p)
+  await write(p)
+  await button(modal(p), '비교 시작').click()
+  await button(p.locator('.candidate').first(), '문서 편집').click()
+  const body = modal(p).getByLabel('본문 · Markdown')
+  await body.fill('수정한 글을 지킵니다.')
+  p.once('dialog', async (dialog) => dialog.dismiss())
+  await p.keyboard.press('Escape')
+  await expect(body).toHaveValue('수정한 글을 지킵니다.')
+  await button(modal(p), '새 버전으로 저장').click()
+  await expect(p.locator('.paper')).toContainText('수정한 글을 지킵니다.')
+  await expect(p).toHaveURL(/#guest\/local-/)
+  await button(p, '탐색 지도').click()
+  await expect(p.locator('.react-flow__node')).toHaveCount(3)
+  await button(p, '연결만').click()
+  await expect(p.locator('.react-flow__node')).toHaveCount(2)
+})

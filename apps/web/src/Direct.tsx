@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { empty, now, uid } from '@idk/engine'
 import type { Artifact, Workspace } from '@idk/contracts'
-import { Modal, IconButton, failText } from './common.tsx'
+import { Modal, IconButton, failText, useLeaveWarning } from './common.tsx'
 import { useApp } from './state.tsx'
 import './direct.css'
 
@@ -164,15 +164,14 @@ export default function Direct() {
       wait(false)
     }
   }
+  const dirty =
+    !!title ||
+    Object.values(groups)
+      .flat()
+      .some((v) => v.value || v.name)
+  useLeaveWarning(dirty)
   function close() {
-    if (
-      (!title &&
-        !Object.values(groups)
-          .flat()
-          .some((v) => v.value || v.name)) ||
-      window.confirm('입력한 초안을 지우고 닫을까요?')
-    )
-      app.show(undefined)
+    if (!dirty || window.confirm('입력한 초안을 지우고 닫을까요?')) app.show(undefined)
   }
   const ready = fields.filter((f) => f.value.trim())
   function start() {

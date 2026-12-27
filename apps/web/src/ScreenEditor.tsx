@@ -1,3 +1,4 @@
+import { useLeaveWarning } from './common.tsx'
 import { useMemo, useState } from 'react'
 import { ArrowRight, RotateCcw } from 'lucide-react'
 import sanitize from 'dompurify'
@@ -87,6 +88,8 @@ export default function ScreenEditor({ c, a, target, save, ask, close }: Props) 
     return '<!doctype html>\n' + doc.documentElement.outerHTML
   }, [form, target.selector, reference, hits.length, piece, html])
   const isChanged = Object.keys(form).length > 0
+  const dirty = isChanged || !!note.trim()
+  useLeaveWarning(dirty)
   const unavailable = !reference
     ? '실행 중에 만들어진 요소이거나 같은 요소가 여러 개입니다. AI에게 이 부분을 지정해 요청할 수 있습니다.'
     : hits.length
@@ -117,7 +120,7 @@ export default function ScreenEditor({ c, a, target, save, ask, close }: Props) 
       title="화면 일부 수정"
       wide
       close={() => {
-        if (!pending) close()
+        if (!pending && (!dirty || confirm('수정한 화면과 요청을 저장하지 않고 닫을까요?'))) close()
       }}
     >
       <div className="form-stack">

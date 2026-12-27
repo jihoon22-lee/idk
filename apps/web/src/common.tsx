@@ -314,3 +314,16 @@ export function LinkRow({
     </button>
   )
 }
+
+// Editors keep unsaved material in memory. Warn before the page itself disappears.
+export function useLeaveWarning(dirty: boolean) {
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+}

@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import type { Artifact, Chart, Constraint, Workspace } from '@idk/contracts'
 import { handoff, markdownFor } from '@idk/engine'
-import { IconButton, Menu, Modal, clean, saveFile } from './common.tsx'
+import { IconButton, Menu, Modal, clean, saveFile, useLeaveWarning } from './common.tsx'
 import { useApp } from './state.tsx'
 
 function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) => void }) {
@@ -262,9 +262,17 @@ export function EditDocument({
     [summary, s] = useState(a.summary),
     [body, b] = useState(a.markdown)
   const [saving, pending] = useState(false)
+  const changed = title !== a.title || summary !== a.summary || body !== a.markdown
+  useLeaveWarning(changed)
   const app = useApp()
   return (
-    <Modal title="문서 편집" close={close} wide>
+    <Modal
+      title="문서 편집"
+      close={() => {
+        if (!saving && (!changed || confirm('수정 중인 문서를 저장하지 않고 닫을까요?'))) close()
+      }}
+      wide
+    >
       <form
         className="form-stack"
         onSubmit={(e) => {
@@ -290,7 +298,7 @@ export function EditDocument({
         </label>
         <label className="field">
           본문 · Markdown
-          <textarea rows={12} maxLength={180000} value={body} onChange={(e) => b(e.target.value)} />
+          <textarea rows={12} maxLength={300000} value={body} onChange={(e) => b(e.target.value)} />
         </label>
         <div className="row">
           <span className="sub">원래 버전도 남습니다.</span>

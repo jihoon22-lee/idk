@@ -14,7 +14,7 @@ import { activeRound, uid } from '@idk/engine'
 import { notebook, recordFollowUp } from '@idk/engine/notebook'
 import { actions, formats, type FollowUp, type Round } from '@idk/contracts'
 import { useApp } from './state.tsx'
-import { clean, IconButton, Modal, saveFile, StatusBadge } from './common.tsx'
+import { clean, IconButton, Modal, saveFile, StatusBadge, useLeaveWarning } from './common.tsx'
 import { Prose } from './Document.tsx'
 import './notebook.css'
 
@@ -55,15 +55,7 @@ export default function Notebook() {
       controller.current++
     }
   }, [r.id])
-  useEffect(() => {
-    if (!changed) return
-    const protect = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = ''
-    }
-    addEventListener('beforeunload', protect)
-    return () => removeEventListener('beforeunload', protect)
-  }, [changed])
+  useLeaveWarning(changed)
   const discard = () => !busy && (!changed || window.confirm('저장하지 않은 노트 변경을 버릴까요?'))
   function choose(round: Round) {
     if (!discard()) return
