@@ -125,7 +125,12 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       if (/^image\//.test(f.mimeType)) {
         if (!provider.capabilities.images) throw new Error('선택한 모델은 이미지 입력을 지원하지 않습니다.')
         images.push({ mimeType: f.mimeType, data: f.data })
-      } else documents.push(await readAttachment(f))
+      } else {
+        const doc = await readAttachment(f)
+        documents.push(doc)
+        if (doc.coverage === '부분 발췌')
+          warnings.push(doc.name + ' 문서는 길이 제한으로 앞부분만 참고했습니다.')
+      }
     }
     const projectFiles: Record<string, string> = Object.create(null)
     if (p.projectFiles) {

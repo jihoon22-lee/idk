@@ -175,11 +175,48 @@ test('text and Word attachments are extracted without executing their contents',
       data: Buffer.from(bytes).toString('base64'),
     })
   assert.equal((await text('example.txt', strToU8('점심 메뉴'))).text, '점심 메뉴')
-  assert.equal((await text('book.txt', strToU8('한'.repeat(61000)))).text.length, 50000)
+  const excerpt = await text('book.txt', strToU8('한'.repeat(61000)))
+  assert.equal(excerpt.text.length, 50000)
+  assert.equal(excerpt.coverage, '부분 발췌')
   await assert.rejects(text('file.bin', Uint8Array.of(0, 255)), /텍스트/)
   const bytes = zipSync({
     'word/document.xml': strToU8('<w:p><w:t>파일 검증</w:t></w:p>'),
     'private.xml': strToU8('omitted'),
   })
   assert.equal((await text('제목.docx', bytes)).text.trim(), '파일 검증')
+})
+
+// Keep a valid text-only PDF in the test itself, independent of browsers and system fonts.
+function examplePdf() {
+  const content = 'BT /F1 14 Tf 20 118 Td (idk text fixture) Tj ET\n'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length ' + content.length + ' >>\nstream\n' + content + 'endstream',
+  ]
+  let pdf = '%PDF-1.4\n'
+  const entries = ['0000000000 65535 f \n']
+  for (const [i, object] of objects.entries()) {
+    entries.push(String(pdf.length).padStart(10, '0') + ' 00000 n \n')
+    pdf += i + 1 + ' 0 obj\n' + object + '\nendobj\n'
+  }
+  const start = pdf.length
+  pdf += 'xref\n0 ' + entries.length + '\n' + entries.join('')
+  pdf += 'trailer\n<< /Root 1 0 R /Size ' + entries.length + ' >>\nstartxref\n' + start + '\n%%EOF\n'
+  return Buffer.from(pdf, 'ascii').toString('base64')
+}
+test('a PDF is extracted with the server-side PDF reader and no outside font or file services', async (t) => {
+  const sent = t.mock.method(globalThis, 'fetch', () => {
+    throw Error('network not expected')
+  })
+  const result = await readAttachment({
+    mimeType: 'application/pdf',
+    data: examplePdf(),
+    name: 'reference.pdf',
+  })
+  assert.equal(result.text.trim(), 'idk text fixture')
+  assert.equal(result.coverage, '텍스트 추출본')
+  assert.equal(sent.mock.callCount(), 0)
 })

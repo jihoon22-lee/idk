@@ -1,4 +1,5 @@
 import { lookup } from 'node:dns/promises'
+import { fileURLToPath } from 'node:url'
 import { get } from 'node:https'
 import { isIP } from 'node:net'
 import ip from 'ipaddr.js'
@@ -118,11 +119,22 @@ export async function search(query: string, key: string, signal: AbortSignal): P
 export async function readAttachment(u: RunInput['uploads'][number]) {
   const bytes = Buffer.from(u.data, 'base64')
   let text = ''
+  let partial = false
   if (/\.pdf$/i.test(u.name) || u.mimeType === 'application/pdf') {
     const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
-    const task = getDocument({ data: new Uint8Array(bytes), useSystemFonts: false, disableFontFace: true })
+    // Read PDF support data only from the installed package, including Korean CMaps.
+    const entry = import.meta.resolve('pdfjs-dist/legacy/build/pdf.mjs')
+    const task = getDocument({
+      data: new Uint8Array(bytes),
+      useSystemFonts: false,
+      disableFontFace: true,
+      standardFontDataUrl: fileURLToPath(new URL('../../standard_fonts/', entry)),
+      cMapUrl: fileURLToPath(new URL('../../cmaps/', entry)),
+      cMapPacked: true,
+    })
     try {
       const doc = await task.promise
+      partial = doc.numPages > 60
       for (let n = 1; n <= Math.min(doc.numPages, 60) && text.length < 50000; n++) {
         const p = await doc.getPage(n)
         text += (await p.getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join(' ') + '\n'
@@ -149,6 +161,6 @@ export async function readAttachment(u: RunInput['uploads'][number]) {
   return {
     name: u.name,
     text: text.slice(0, 50000),
-    coverage: text.length > 50000 ? '부분 발췌' : '텍스트 추출본',
+    coverage: partial || text.length > 50000 ? '부분 발췌' : '텍스트 추출본',
   }
 }
