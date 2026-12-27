@@ -332,6 +332,19 @@ test('a local source is read only with consent, sandboxed changes are checked an
   await button(p, '개발').click()
   await expect(p.getByRole('region', { name: '후보 개발' })).toBeVisible()
   await expect(p.locator('.monaco-editor').first()).toBeVisible({ timeout: 45000 })
+  const accepted: string[] = []
+  await p.route('**/api/projects/*/runs', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const body = route.request().postDataJSON().payload
+    if (!['build', 'apply'].includes(body.kind)) return route.continue()
+    expect(body.binding.candidateId).toBeTruthy()
+    const received = await route.fetch()
+    expect(received.ok()).toBe(true)
+    accepted.push(body.kind)
+    const confirmed = (await getProject(p)).state.rounds.at(-1)!.candidates[0]
+    expect(body.kind === 'build' ? confirmed.buildTicket : confirmed.appliedTicket).toBe(body.ticket)
+    await route.abort('failed')
+  })
   await button(p, '빌드 · 테스트').click()
   await button(p, '실행하기').click()
   await expect(p.locator('.bld-passed').filter({ hasText: '1440×900' })).toHaveCount(1, { timeout: 80000 })
@@ -354,6 +367,7 @@ test('a local source is read only with consent, sandboxed changes are checked an
   await apply.click()
   await expect(p.getByText('원본에 반영한 파일 1개')).toBeVisible()
   expect(await readFile(original, 'utf8')).toContain('눌러보기')
+  expect(accepted).toEqual(['build', 'apply'])
   await p.reload()
   await waitProject(p)
   expect((await jobs(p)).map((r) => r.payload.kind)).toEqual(['apply', 'build', 'generate', 'inspect'])

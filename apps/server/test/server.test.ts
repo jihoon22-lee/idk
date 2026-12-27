@@ -1236,3 +1236,74 @@ test('workspace search only finds the current owner’s saved rounds and exclude
   await a.call('PATCH', base + '/filing', { bucket: 'trash', revision: 2 })
   assert.equal((await a.call('POST', '/api/find', query('제품'))).json().items.length, 0)
 })
+
+test('a build or apply and its candidate commit together, including when the first response is lost', async (t) => {
+  const { client, sql } = await fixture(t)
+  const a = client()
+  await a.signup()
+  const candidateId = randomUUID(),
+    explorationId = randomUUID()
+  const before = {
+    version: 1,
+    active: explorationId,
+    rounds: [{ id: explorationId, candidates: [{ id: candidateId }] }],
+  }
+  const p = (await a.call('POST', '/api/projects', { title: 'compile', state: before })).json()
+  const url = '/api/projects/' + p.id
+  const submit = (v: Record<string, unknown>) =>
+    a.call('POST', url + '/runs', { payload: v, idempotencyKey: v.ticket })
+  const current = async () => (await a.call('GET', url)).json()
+  const common = { version: 1, via: 'server', limits: { timeoutSec: 120 }, explorationId }
+  const build = {
+    ...common,
+    kind: 'build',
+    ticket: randomUUID(),
+    location: 'local',
+    files: { 'index.html': '<p>Hello</p>' },
+    cloudConsent: false,
+    binding: { candidateId, revision: 1 },
+  }
+  assert.equal(
+    (await submit({ ...build, binding: { candidateId: randomUUID(), revision: 1 } })).statusCode,
+    409,
+  )
+  assert.equal((await submit({ ...build, location: 'cloud' })).statusCode, 422)
+  assert.deepEqual((await current()).state, before)
+  assert.equal((await current()).revision, 1)
+  const [first, replay] = await Promise.all([submit(build), submit(build)])
+  assert.equal(first.statusCode, 202, first.body)
+  assert.equal(first.json().id, replay.json().id)
+  let next = await current()
+  assert.equal(next.state.rounds[0].candidates[0].buildTicket, build.ticket)
+  assert.equal(next.revision, 2)
+  assert.equal((await submit({ ...build, ticket: randomUUID() })).statusCode, 409)
+  assert.equal(
+    (await submit({ ...build, ticket: randomUUID(), binding: { candidateId, revision: 2 } })).statusCode,
+    409,
+  )
+  const buildId = randomUUID()
+  await sql.query("UPDATE idk_runs SET status='succeeded',result=$2 WHERE id=$1", [
+    first.json().id,
+    { build: { buildId, canApply: true } },
+  ])
+  const apply = {
+    ...common,
+    kind: 'apply',
+    ticket: randomUUID(),
+    buildId,
+    binding: { candidateId, revision: 2 },
+  }
+  assert.equal((await submit({ ...apply, buildId: randomUUID() })).statusCode, 409)
+  const result = await submit(apply)
+  assert.equal(result.statusCode, 202, result.body)
+  assert.equal((await submit(apply)).json().id, result.json().id)
+  next = await current()
+  assert.equal(next.revision, 3)
+  assert.equal(next.state.rounds[0].candidates[0].appliedTicket, apply.ticket)
+  await sql.query("UPDATE idk_runs SET status='unknown' WHERE id=$1", [result.json().id])
+  assert.equal(
+    (await submit({ ...apply, ticket: randomUUID(), binding: { candidateId, revision: 3 } })).statusCode,
+    409,
+  )
+  assert.equal((await a.call('GET', url + '/runs')).json().runs.length, 2)
+})

@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useRef, useEffect, type ReactNode } from 'react'
 import type {
   ProjectMatch,
+  ExecutionRequest,
   Job,
   Project,
   ProjectInfo,
@@ -9,7 +10,7 @@ import type {
   Options,
   Payload,
 } from '@idk/contracts'
-import { isActive, ticketOf } from '@idk/contracts'
+import { bindExecution, isActive, ticketOf } from '@idk/contracts'
 import {
   uid,
   empty,
@@ -83,6 +84,7 @@ export function useWorkbench() {
   const [recovering, recoveringSet] = useState(false)
   const broken = useRef('')
   const save = useRef(Promise.resolve())
+  const binding = useRef<Promise<void> | undefined>(undefined)
   const watchers = useRef(new Map<string, () => void>())
   const signed = !!session.user
   function notify(s: string) {
@@ -138,6 +140,7 @@ export function useWorkbench() {
     setProject(p)
     setSaving(0)
     save.current = Promise.resolve()
+    binding.current = undefined
   }
   function rememberLocal(p: Project) {
     localRef.current.set(p.id, p)
@@ -439,6 +442,9 @@ export function useWorkbench() {
       throw new Error('작업 공간 용량을 초과합니다. 결과를 내보내거나 새 탐색을 시작하세요.')
   }
   async function update(change: Partial<Workspace> | ((s: Workspace) => Workspace), title?: string) {
+    const original = version.current
+    while (binding.current) await binding.current
+    if (original !== version.current) throw new Error('프로젝트가 변경됐습니다.')
     const p = current.current
     if (!p) throw new Error('프로젝트를 열어주세요.')
     if (broken.current) throw new Error(broken.current)
@@ -688,6 +694,84 @@ export function useWorkbench() {
     setProjects((list) => list.filter((item) => item.id !== p.id))
     notify('프로젝트를 영구 삭제했습니다.')
   }
+  async function submitExecution(projectId: string, candidateId: string, request: ExecutionRequest) {
+    if (
+      binding.current ||
+      broken.current ||
+      !projectId ||
+      projectId.startsWith('guest/') ||
+      current.current?.id !== projectId
+    )
+      throw new Error('프로젝트 상태와 진행 중인 저장을 확인하세요.')
+    const epoch = version.current
+    setSaving((n) => n + 1)
+    const pending = save.current.then(async () => {
+      const p = base.current
+      if (
+        !p ||
+        p.id !== projectId ||
+        epoch !== version.current ||
+        broken.current ||
+        p.state !== current.current?.state
+      )
+        throw new Error('현재 변경을 먼저 저장하세요.')
+      const link = { candidateId, revision: p.revision }
+      const payload = { ...request, binding: link }
+      const state = bindExecution(p.state, payload)
+      if (!state) throw new Error('실행할 후보를 다시 확인하세요.')
+      // Only the server can commit this transition. A missing response triggers a read, never a new run.
+      let job: Job
+      try {
+        job = await api.submit(projectId, payload)
+      } catch (e) {
+        if (e instanceof api.ClientError && e.status >= 400 && e.status < 500) {
+          if (e.code === 'REVISION_CONFLICT' && version.current === epoch) markFailed(e)
+          throw e
+        }
+        const index = await api.jobs(projectId, 'index')
+        const full = await api.details(index, new Set([payload.ticket]))
+        const registered = full.find((r) => ticketOf(r) === payload.ticket)
+        if (!registered)
+          throw new Error(
+            '실행 등록을 확인하지 못했습니다. 실행 기록을 확인하세요. 자동으로 재전송하지 않습니다.',
+          )
+        job = registered
+      }
+      if (version.current !== epoch || current.current?.id !== projectId)
+        throw new Error('작업 공간이 변경됐습니다.')
+      const bound = job.payload.binding as ExecutionRequest['binding']
+      if (
+        job.projectId !== projectId ||
+        ticketOf(job) !== payload.ticket ||
+        job.payload.kind !== request.kind ||
+        bound?.revision !== p.revision ||
+        bound.candidateId !== candidateId
+      ) {
+        throw new Error('요청과 등록한 실행의 버전을 확인할 수 없습니다. 새로고침 후 실행 기록을 확인하세요.')
+      }
+      const committed = { ...current.current, state, revision: p.revision + 1, updatedAt: job.createdAt }
+      base.current = committed
+      current.current = committed
+      setProject(committed)
+      register(committed)
+      receive(job)
+      return job
+    })
+    const barrier = pending
+      .then(
+        () => {},
+        () => {},
+      )
+      .finally(() => {
+        if (epoch === version.current) {
+          binding.current = undefined
+          setSaving((n) => Math.max(0, n - 1))
+        }
+      })
+    binding.current = barrier
+    save.current = barrier
+    return pending
+  }
   async function submit(p: Payload, id?: string) {
     const target = id ?? current.current?.id
     if (!target || target.startsWith('guest/')) throw new Error('내 프로젝트에 저장해 주세요.')
@@ -800,6 +884,7 @@ export function useWorkbench() {
     update,
     persist,
     submit,
+    submitExecution,
     cancel,
     launch,
     saving,

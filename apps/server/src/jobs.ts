@@ -1,11 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
-import { jobSchema, type Payload, type Usage } from '@idk/contracts'
+import {
+  bindExecution,
+  jobSchema,
+  type ExecutionRequest,
+  type Workspace,
+  type Payload,
+  type Usage,
+} from '@idk/contracts'
 import type { ServerConfig } from './config.ts'
+import { MAX_FILE_BYTES } from './uploads.ts'
 import { transaction } from './database.ts'
 import { checkHistory, RUN_RESERVATION } from './history.ts'
-import { ApiError, isUuid, notFound, overQuota } from './errors.ts'
+import { ApiError, conflict, tooLarge, isUuid, notFound, overQuota } from './errors.ts'
 import type { Run, RunStatus } from './ports.ts'
 
 export type Lease = {
@@ -59,6 +67,52 @@ function measuredTokens(usage?: Usage) {
   const { input, output } = usage ?? {}
   if (validUsage(input) && validUsage(output) && Number.isSafeInteger(input + output)) return input + output
   return null
+}
+// The project row is locked by enqueue. Binding a build or an apply in this same
+// transaction keeps an acknowledged run reachable even if the browser disappears.
+async function bindCandidate(db: PoolClient, user: string, project: string, payload: ExecutionRequest) {
+  if (!payload.binding) return
+  const { revision, candidateId } = payload.binding
+  const row = await db.query('SELECT state FROM idk_projects WHERE user_id=$1 AND id=$2 AND revision=$3', [
+    user,
+    project,
+    revision,
+  ])
+  const state: Workspace = row.rows[0]?.state
+  const next = bindExecution(state, payload)
+  if (!next) throw conflict()
+  const c = state.rounds.find((r) => r.id === state.active)!.candidates.find((c) => c.id === candidateId)!
+  if (c.buildTicket || c.appliedTicket) {
+    const previous = await db.query(
+      `SELECT status,payload->>'ticket' AS ticket,
+      result#>>'{build,buildId}' AS build_id,result#>>'{build,canApply}' AS can_apply
+      FROM idk_runs WHERE user_id=$1 AND project_id=$2 AND payload->>'ticket'=ANY($3::text[])`,
+      [user, project, [c.buildTicket, c.appliedTicket].filter(Boolean)],
+    )
+    if (previous.rows.some((r) => r.status === 'queued' || r.status === 'running'))
+      throw new ApiError(409, 'ACTIVE_RUNS', '이 후보에서 진행 중인 작업이 있습니다.')
+    if (
+      payload.kind === 'apply' &&
+      (!previous.rows.some(
+        (r) =>
+          r.ticket === c.buildTicket &&
+          r.status === 'succeeded' &&
+          r.can_apply === 'true' &&
+          r.build_id === payload.buildId,
+      ) ||
+        previous.rows.some(
+          (r) => r.ticket === c.appliedTicket && ['succeeded', 'unknown'].includes(r.status),
+        ))
+    )
+      throw new ApiError(409, 'STALE_BUILD', '빌드와 반영 상태를 먼저 확인하세요.')
+  }
+  const encoded = JSON.stringify(next)
+  if (Buffer.byteLength(encoded) > MAX_FILE_BYTES) throw tooLarge()
+  await db.query(
+    `UPDATE idk_projects SET state=$3,revision=revision+1,updated_at=clock_timestamp(),
+    receipt=NULL,receipt_digest=NULL WHERE user_id=$1 AND id=$2`,
+    [user, project, encoded],
+  )
 }
 const mismatch = () => new ApiError(409, 'IDEMPOTENCY_CONFLICT', '이미 다른 요청에 사용된 실행 키입니다.')
 const invalidBudget = (msg: string) => new ApiError(422, 'INVALID_BUDGET', msg)
@@ -201,6 +255,8 @@ export class Jobs {
         if (existing.rowCount !== 1 || !existing.rows[0].same) throw mismatch()
         return asRun(existing.rows[0])
       }
+      if (payload.kind === 'build' || payload.kind === 'apply')
+        await bindCandidate(db, user, project, payload)
       if (payload.limits.timeoutSec > this.quotas.maxRunSeconds) {
         throw overQuota(`실행 시간은 최대 ${this.quotas.maxRunSeconds}초입니다.`)
       }

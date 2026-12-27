@@ -237,18 +237,10 @@ export default function WorkspacePage() {
     onToast: app.notify,
     patch: app.update,
     submit: async (p: Payload) => {
-      const job = await app.submit(p)
-      if (current && app.current.current?.id === project.id && (p.kind === 'build' || p.kind === 'apply')) {
-        await app.update((s) =>
-          mark(
-            s,
-            current.id,
-            p.kind === 'build'
-              ? { buildTicket: p.ticket, appliedTicket: undefined }
-              : { appliedTicket: p.ticket },
-          ),
-        )
-      }
+      const job =
+        p.kind === 'build' || p.kind === 'apply'
+          ? await app.submitExecution(project.id, current?.id ?? '', p)
+          : await app.submit(p, project.id)
       if (p.kind === 'build') bottom(false)
       return job
     },

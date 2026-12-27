@@ -344,6 +344,7 @@ const common = z.object({
     })
     .optional(),
 })
+const binding = z.strictObject({ candidateId: z.uuid(), revision: z.number().int().positive() }).optional()
 export const jobSchema = z.discriminatedUnion('kind', [
   common.extend({ kind: z.literal('inspect'), source }),
   common
@@ -357,9 +358,10 @@ export const jobSchema = z.discriminatedUnion('kind', [
       confirmed: z.literal(true),
     })
     .strict(),
-  common.extend({ kind: z.literal('apply'), buildId: id, paths: paths.optional() }),
+  common.extend({ kind: z.literal('apply'), binding, buildId: id, paths: paths.optional() }),
   common.extend({
     kind: z.literal('build'),
+    binding,
     source: source.optional(),
     sourceDigest: id.optional(),
     location: z.enum(['local', 'cloud']),
@@ -431,6 +433,26 @@ export const jobSchema = z.discriminatedUnion('kind', [
   }),
 ])
 export type Payload = z.infer<typeof jobSchema>
+export type ExecutionRequest = Extract<Payload, { kind: 'build' | 'apply' }>
+/** The enqueue transaction and client projection must advance the same immutable candidate. */
+export function bindExecution(state: Workspace, request: ExecutionRequest): Workspace | undefined {
+  const binding = request.binding
+  if (!binding || state?.active !== request.explorationId || !Array.isArray(state.rounds)) return
+  const round = state.rounds.find((r) => r?.id === state.active)
+  if (!round || !Array.isArray(round.candidates)) return
+  const candidate = round.candidates.find((c) => c?.id === binding.candidateId)
+  if (!candidate || candidate.rejected || (request.kind === 'apply' && !candidate.buildTicket)) return
+  const next =
+    request.kind === 'build'
+      ? { ...candidate, buildTicket: request.ticket, appliedTicket: undefined }
+      : { ...candidate, appliedTicket: request.ticket }
+  return {
+    ...state,
+    rounds: state.rounds.map((r) =>
+      r === round ? { ...r, candidates: r.candidates.map((c) => (c === candidate ? next : c)) } : r,
+    ),
+  }
+}
 export type Generation = Extract<Payload, { kind: 'generate' }>
 type Identity = 'ticket' | 'route' | 'via' | 'role' | 'angle'
 export type Dispatch = {

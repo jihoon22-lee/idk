@@ -11,7 +11,7 @@ export interface BuildProps {
   // revision-safe save, merges settings/sourceContext. Used by source selection
   patch: (updates: Partial<Workspace>) => Promise<void>
   // submit a build or apply or inspect. Idempotent. Caller creates payload via baseJob().
-  // Parent sets candidate.buildTicket and .appliedTicket after submission. UI sees updates through jobs.
+  // The server associates the run with this revision of the candidate when it accepts the request.
   submit: (payload: Payload) => Promise<Job>
   // commit edited files as a new version
   onSave: (artifact: Artifact) => Promise<void>
