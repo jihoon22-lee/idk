@@ -139,6 +139,7 @@ export default function Notes({
                                     id,
                                     createdAt: now(),
                                     action: 'discuss',
+                                    pairReview: undefined,
                                     chat: undefined,
                                     change: turn.question,
                                     parents: turn.parents,

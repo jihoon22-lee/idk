@@ -2021,3 +2021,29 @@ button.list-row:hover {
     font-size: 11px;
   }
 }
+
+.starters .direct-start {
+  background: var(--soft-accent);
+  border-color: transparent;
+  color: #5336bf;
+  font-weight: 650;
+}
+.local-indicator {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  background: var(--soft-accent);
+  color: #5638c5;
+  font-size: 11px;
+  border-radius: 6px;
+  white-space: nowrap;
+  font-weight: 680;
+}
+@media (max-width: 520px) {
+  .starters .direct-start {
+    grid-column: 1/-1;
+  }
+  .crumbs .local-indicator {
+    display: none;
+  }
+}

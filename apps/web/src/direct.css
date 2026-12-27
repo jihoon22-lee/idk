@@ -1,0 +1,196 @@
+.modal.wide:has(.direct) {
+  width: min(820px, 94vw);
+}
+.direct {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.direct-toolbar,
+.direct-footer,
+.direct-head,
+.direct-footer span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.direct-toolbar,
+.direct-footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.direct-toolbar .muted {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.direct .sub {
+  margin: -4px 0 1px;
+}
+.direct-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.direct-draft {
+  border: 1px solid #dedde8;
+  border-radius: 15px;
+  padding: 6px 12px 8px;
+  background: white;
+  transition: border-color 0.2s;
+}
+.direct-draft:focus-within {
+  border-color: #9780f0;
+  box-shadow: 0 0 0 3px #6947e912;
+}
+.direct-head {
+  border-bottom: 1px solid var(--line);
+  padding: 3px 0 8px;
+  gap: 6px;
+}
+.direct-head b {
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--soft-accent);
+  color: var(--accent);
+}
+.direct-draft:nth-child(2n) .direct-head b {
+  background: #e1f6ef;
+  color: #087564;
+}
+.direct-draft .direct-head input,
+.direct-draft textarea {
+  padding: 4px;
+  min-width: 0;
+  border: 0;
+  width: 100%;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.direct-draft textarea {
+  resize: vertical;
+  min-height: 110px;
+  height: 166px;
+  font-weight: 450;
+  padding: 10px 3px 0;
+  display: block;
+}
+.direct-draft .html {
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+}
+.direct-head .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+.direct-photo {
+  height: 166px;
+  background: var(--soft);
+  width: 100%;
+  border-radius: 8px;
+  margin-top: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.direct-photo img {
+  height: 100%;
+  width: 100%;
+  object-fit: contain;
+}
+.direct-footer {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  background: white;
+}
+.direct-footer span {
+  font-size: 12px;
+  color: var(--muted);
+  word-break: keep-all;
+  flex: 1;
+  min-width: 150px;
+}
+.direct-error {
+  color: #9a3423;
+  font-size: 14px;
+}
+@media (max-width: 660px) {
+  .direct-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .direct-toolbar .seg {
+    flex: 1;
+    justify-content: space-around;
+  }
+  .direct-toolbar .seg > button {
+    font-size: 13px;
+    gap: 4px;
+    padding-inline: 7px;
+  }
+  .direct-draft textarea {
+    height: 105px;
+    min-height: 84px;
+  }
+  .direct .field > input,
+  .direct-draft .direct-head input,
+  .direct-draft textarea {
+    font-size: 16px;
+  }
+  .direct-footer .primary {
+    font-size: 14px;
+    padding-inline: 11px;
+  }
+  .direct-footer span {
+    font-size: 12px;
+  }
+}
+@media (max-width: 425px) {
+  .direct-toolbar .seg > button svg,
+  .direct-toolbar .secondary svg {
+    display: none;
+  }
+  .direct-toolbar .secondary {
+    font-size: 12px;
+    padding-inline: 7px;
+  }
+}
+
+.direct-base {
+  padding: 0 26px 20px;
+  flex: none;
+}
+.direct-base .direct-error {
+  padding-block: 6px;
+}
+.modal:has(.direct) .modal-body {
+  padding-bottom: 15px;
+}
+@media (max-width: 660px) {
+  .direct-base {
+    padding: 0 16px 14px;
+  }
+  .direct-footer {
+    padding-top: 10px;
+  }
+  .direct .field {
+    flex: none;
+  }
+}
+@media (max-height: 500px) {
+  .modal:has(.direct) .modal-desc,
+  .direct-footer span {
+    display: none;
+  }
+  .direct-footer {
+    justify-content: end;
+  }
+}

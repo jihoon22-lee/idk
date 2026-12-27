@@ -53,12 +53,14 @@ export function Modal({
   children,
   close,
   wide = false,
+  footer,
 }: {
   title: string
   description?: string
   children: ReactNode
   close: () => void
   wide?: boolean
+  footer?: ReactNode
 }) {
   return (
     <Dialog.Root
@@ -85,6 +87,7 @@ export function Modal({
             </Dialog.Description>
           )}
           <div className="modal-body">{children}</div>
+          {footer}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

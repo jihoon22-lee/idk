@@ -24,6 +24,7 @@ import { AppContext, useApp, useWorkbench } from './state.tsx'
 import { Brand, IconButton, Busy, Modal, Menu, nav, saveFile } from './common.tsx'
 import { jobs as fullHistory } from './api.ts'
 import { Home } from './Home.tsx'
+const Direct = lazy(() => import('./Direct.tsx'))
 const Library = lazy(() => import('./Library.tsx'))
 const SearchLibrary = lazy(() => import('./Library.tsx').then((m) => ({ default: m.SearchLibrary })))
 const Checkpoints = lazy(() => import('./Checkpoints.tsx'))
@@ -79,7 +80,17 @@ function Sidebar() {
         </nav>
         <div className="sec-head">최근 프로젝트</div>
         <div className="recent">
-          {filed.length ? (
+          {app.locals.map((item) => (
+            <button
+              key={item.id}
+              className={'nav-item recent-link ' + (item.id === app.project?.id ? 'highlighted' : '')}
+              onClick={() => nav(item.id)}
+            >
+              <span className="local-indicator">임시</span>
+              <span className="truncate">{item.title}</span>
+            </button>
+          ))}
+          {filed.length || app.locals.length ? (
             filed.slice(0, 18).map((item) => (
               <button
                 key={item.id}
@@ -166,6 +177,21 @@ function Toolbar() {
                         )
                     }),
                 },
+                ...(p.id.startsWith('guest/local-')
+                  ? [
+                      {
+                        label: '임시 비교 닫기',
+                        icon: <Trash2 />,
+                        danger: true,
+                        run: () => {
+                          if (
+                            window.confirm('이 탭의 임시 비교를 지울까요? 저장하지 않은 변경은 사라집니다.')
+                          )
+                            app.discardLocal(p.id)
+                        },
+                      },
+                    ]
+                  : []),
                 ...(!p.id.startsWith('guest/')
                   ? [
                       { label: '저장 지점', icon: <History />, run: () => app.show('checkpoints') },
@@ -184,6 +210,14 @@ function Toolbar() {
                   : []),
               ]}
             />
+            {p.id.startsWith('guest/local-') && (
+              <span
+                className="local-indicator"
+                title="현재 탭에만 있습니다. 새로고침 전에 파일로 내보내거나 저장하세요."
+              >
+                임시
+              </span>
+            )}
             {!p.id.startsWith('guest/') && (
               <span className="save-info">
                 {app.saving ? (
@@ -386,7 +420,9 @@ function Shell() {
       </div>
       <Suspense fallback={<Busy />}>
         {app.overlay &&
-          (app.overlay === 'search' ? (
+          (app.overlay === 'direct' ? (
+            <Direct />
+          ) : app.overlay === 'search' ? (
             <SearchLibrary />
           ) : app.overlay === 'checkpoints' && app.project ? (
             <Checkpoints />

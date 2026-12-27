@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import {
   ArrowUpRight,
+  Columns2,
   ChevronRight,
   ChevronLeft,
   Plus,
@@ -244,6 +245,10 @@ export function Home() {
             {item.name}
           </button>
         ))}
+        <button className="direct-start" onClick={() => app.show('direct')}>
+          <Columns2 />
+          직접 비교
+        </button>
       </div>
       <Gallery />
     </main>

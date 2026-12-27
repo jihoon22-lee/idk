@@ -1,0 +1,337 @@
+import { useState, useRef } from 'react'
+import {
+  ArrowRight,
+  FileText,
+  CodeXml,
+  Images,
+  Plus,
+  FolderOpen,
+  Trash2,
+  Paperclip,
+  Monitor,
+} from 'lucide-react'
+import { empty, now, uid } from '@idk/engine'
+import type { Artifact, Workspace } from '@idk/contracts'
+import { Modal, IconButton, failText } from './common.tsx'
+import { useApp } from './state.tsx'
+import './direct.css'
+
+const modes = [
+  ['text', '글·기획', FileText],
+  ['html', 'HTML', CodeXml],
+  ['image', '이미지', Images],
+] as const
+type Mode = (typeof modes)[number][0]
+type Field = { id: string; name: string; value: string }
+const letter = (i: number) => String.fromCharCode(65 + i)
+const fresh = (): Field => ({ id: uid(), name: '', value: '' })
+function workspace(mode: Mode, title: string, fields: Field[]): Workspace {
+  const id = uid()
+  const candidates = fields.map(({ name, value }, i) => {
+    const heading = name.trim() || '시안 ' + letter(i)
+    const content: Artifact = { title: heading, summary: '', markdown: '', files: {}, parts: [], sources: [] }
+    if (mode === 'text') content.markdown = value
+    if (mode === 'html') content.files['index.html'] = value
+    if (mode === 'image')
+      content.files['index.html'] =
+        `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>시안</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#ffffff}img{display:block;width:100%;cursor:zoom-in}img:focus-visible{outline:2px solid #6947e9}img[aria-pressed=true]{width:auto;cursor:zoom-out}</style></head><body><img src="${value}" data-idk="screenshot" alt="이미지 시안, 누르면 크기 전환" role="button" tabindex="0" aria-pressed="false"><script>const el=document.querySelector('img');el.onclick=()=>el.setAttribute('aria-pressed',String(el.getAttribute('aria-pressed')!=='true'));el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click()}}</script></body></html>`
+    return { id: uid(), angle: heading, content }
+  })
+  return {
+    ...empty(),
+    active: id,
+    rounds: [
+      {
+        id,
+        createdAt: now(),
+        format: mode === 'text' ? 'document' : 'prototype',
+        goal: title,
+        action: 'new',
+        strategy: 'varied',
+        change: '',
+        pins: [],
+        excluded: [],
+        decisions: [],
+        context: [],
+        parents: [],
+        blind: false,
+        uploads: [],
+        urls: [],
+        search: false,
+        candidates,
+      },
+    ],
+  }
+}
+// Decode only locally, re-encode a single still and omit file metadata.
+async function imageDraft(file: File) {
+  if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 10 * 1024 * 1024)
+    throw new Error('10MB 이하 PNG, JPG, WebP 이미지를 골라 주세요.')
+  const img = await createImageBitmap(file)
+  try {
+    if (!img.width || !img.height || img.width * img.height > 45_000_000)
+      throw new Error('이미지가 너무 큽니다. 크기를 줄여 주세요.')
+    const canvas = document.createElement('canvas')
+    const scale = Math.min(1, 3000 / Math.max(img.width, img.height))
+    for (const step of [1, 0.85, 0.65, 0.5, 0.35]) {
+      canvas.width = Math.max(1, Math.floor(img.width * scale * step))
+      canvas.height = Math.max(1, Math.floor(img.height * scale * step))
+      canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
+      const encoded = canvas.toDataURL('image/webp', 0.93)
+      if (/^data:image\/(png|webp);base64,/.test(encoded) && encoded.length < 840_000) return encoded
+    }
+    throw new Error('시안으로 변환할 수 없습니다. 이미지 크기를 줄이세요.')
+  } finally {
+    img.close()
+  }
+}
+const limits = { text: 300000, html: 1_500_000, image: 840000 }
+const options = {
+  text: {
+    accept: '.md,.txt,.markdown,text/plain,text/markdown',
+    detail: '텍스트나 Markdown을 붙여 넣거나 파일을 선택하세요.',
+  },
+  html: {
+    accept: '.html,.htm,text/html',
+    detail: '단일 HTML을 격리해 실행합니다. 외부 CSS, 스크립트, 이미지는 불러오지 않습니다.',
+  },
+  image: {
+    accept: 'image/png,image/jpeg,image/webp',
+    detail: '10MB 이하 PNG, JPG, WebP를 탭 안에서 압축합니다. 시안을 누르면 크기가 바뀝니다.',
+  },
+}
+async function read(mode: Mode, file: File) {
+  if (mode === 'image') return imageDraft(file)
+  if (file.size > limits[mode] * 4) throw new Error('파일이 너무 큽니다.')
+  const value = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+  if (value.includes('\0') || !value.trim() || value.length > limits[mode])
+    throw new Error('파일 내용이나 크기를 확인하세요.')
+  return value
+}
+export default function Direct() {
+  const app = useApp()
+  const [mode, change] = useState<Mode>('text')
+  const [title, name] = useState('')
+  const [groups, write] = useState<Record<Mode, Field[]>>(() => ({
+    text: [fresh(), fresh()],
+    html: [fresh(), fresh()],
+    image: [fresh(), fresh()],
+  }))
+  const fields = groups[mode]
+  const [busy, wait] = useState(false)
+  const [error, warning] = useState('')
+  const picker = useRef<HTMLInputElement>(null)
+  const target = useRef<number | undefined>(undefined)
+  function patch(next: Field[]) {
+    warning('')
+    write((all) => ({ ...all, [mode]: next }))
+  }
+  function item(i: number, delta: Partial<Field>) {
+    patch(fields.map((v, k) => (k === i ? { ...v, ...delta } : v)))
+  }
+  function browse(index?: number) {
+    target.current = index
+    const input = picker.current!
+    input.multiple = index === undefined
+    input.click()
+  }
+  async function files(list: File[]) {
+    if (!list.length || busy) return
+    const next = [...fields]
+    const index = target.current
+    if (list.length > (index !== undefined ? 1 : 6 - next.filter((f) => f.value.trim()).length))
+      return warning('한 번에 비교할 수 있는 후보는 여섯 개입니다.')
+    wait(true)
+    try {
+      for (const file of list) {
+        const value = await read(mode, file)
+        const i = index ?? next.findIndex((f) => !f.value.trim())
+        const old = next[i] ?? fresh()
+        next[i < 0 ? next.length : i] = {
+          ...old,
+          name: old.name || file.name.replace(/\.[^.]+$/, '').slice(0, 100),
+          value,
+        }
+      }
+      patch(next)
+    } catch (e) {
+      warning(
+        e instanceof TypeError || e instanceof DOMException
+          ? '읽을 수 없는 파일입니다. 형식과 UTF-8 인코딩을 확인하세요.'
+          : failText(e),
+      )
+    } finally {
+      wait(false)
+    }
+  }
+  function close() {
+    if (
+      (!title &&
+        !Object.values(groups)
+          .flat()
+          .some((v) => v.value || v.name)) ||
+      window.confirm('입력한 초안을 지우고 닫을까요?')
+    )
+      app.show(undefined)
+  }
+  const ready = fields.filter((f) => f.value.trim())
+  function start() {
+    if (
+      modes.some(([id]) => id !== mode && groups[id].some((f) => f.name || f.value)) &&
+      !window.confirm('다른 형식에 입력한 초안을 지우고 현재 형식으로 비교할까요?')
+    )
+      return
+    const heading = title.trim() || '직접 비교 · ' + modes.find(([m]) => m === mode)![1]
+    try {
+      app.openLocal(heading, workspace(mode, heading, ready))
+    } catch (e) {
+      warning(failText(e))
+    }
+  }
+  return (
+    <Modal
+      title="직접 비교"
+      description="이미 만든 결과 2~6개를 가져오세요. 로그인이나 AI 연결 없이 이 탭에서 비교할 수 있어요."
+      close={close}
+      wide
+      footer={
+        <div className="direct-base">
+          {' '}
+          {error && (
+            <p className="direct-error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="direct-footer">
+            <span>
+              <Monitor size={15} />
+              지금은 이 탭에만 남습니다. 새로고침 전에 저장하거나 내보내세요.
+            </span>
+            <button className="primary" disabled={ready.length < 2 || busy} onClick={start}>
+              {busy ? '읽는 중…' : '비교 시작'}
+              <ArrowRight size={16} />
+            </button>
+          </div>
+        </div>
+      }
+    >
+      <div className="direct" spellCheck={false}>
+        <div className="direct-toolbar">
+          <div className="seg">
+            {modes.map(([id, label, I]) => (
+              <button
+                key={id}
+                onClick={() => {
+                  change(id)
+                  warning('')
+                }}
+                disabled={busy}
+                aria-pressed={mode === id}
+              >
+                <I size={15} />
+                {label}
+              </button>
+            ))}
+          </div>
+          <button className="secondary small" disabled={busy} onClick={() => browse()}>
+            <FolderOpen size={15} />
+            파일 선택
+          </button>
+          <input
+            type="file"
+            aria-label="시안 파일 선택"
+            ref={picker}
+            accept={options[mode].accept}
+            hidden
+            onChange={(e) => {
+              void files(Array.from(e.target.files ?? []))
+              e.target.value = ''
+            }}
+          />
+        </div>
+        <p className="sub">{options[mode].detail}</p>
+        <label className="field">
+          비교할 주제
+          <input
+            autoComplete="off"
+            value={title}
+            onChange={(e) => name(e.target.value)}
+            placeholder="예를 들어, 처음 방문한 사람에게 보낼 환영 메시지"
+            maxLength={150}
+          />
+        </label>
+        <div className="direct-grid">
+          {fields.map(({ id, value, name }, i) => (
+            <div className="direct-draft" key={id}>
+              <div className="direct-head">
+                <b>{letter(i)}</b>
+                <input
+                  type="text"
+                  maxLength={100}
+                  autoComplete="off"
+                  aria-label={letter(i) + ' 이름'}
+                  disabled={busy}
+                  placeholder="시안 이름"
+                  value={name}
+                  onChange={(e) => item(i, { name: e.target.value })}
+                />
+                {(mode !== 'image' || value) && (
+                  <IconButton label={letter(i) + ' 파일 열기'} disabled={busy} onClick={() => browse(i)}>
+                    <Paperclip size={14} />
+                  </IconButton>
+                )}
+                {fields.length > 2 && (
+                  <IconButton
+                    label={letter(i) + ' 삭제'}
+                    disabled={busy}
+                    onClick={() => patch(fields.filter((f) => f.id !== id))}
+                  >
+                    <Trash2 size={15} />
+                  </IconButton>
+                )}
+              </div>
+              {mode === 'image' ? (
+                <button
+                  disabled={busy}
+                  aria-label={letter(i) + ' 이미지 선택'}
+                  className="direct-photo"
+                  onClick={() => browse(i)}
+                >
+                  {value ? (
+                    <img alt={letter(i) + ' 미리보기'} src={value} />
+                  ) : (
+                    <>
+                      <Images size={20} />
+                      이미지 선택
+                    </>
+                  )}
+                </button>
+              ) : (
+                <textarea
+                  className={mode}
+                  disabled={busy}
+                  aria-label={letter(i) + ' 내용'}
+                  maxLength={limits[mode]}
+                  placeholder={mode === 'html' ? '<!doctype html>…' : letter(i) + ' 시안을 입력하세요.'}
+                  value={value}
+                  onChange={(e) => item(i, { value: e.target.value })}
+                />
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="direct-toolbar">
+          <button
+            className="secondary small"
+            disabled={busy || fields.length >= 6}
+            onClick={() => patch([...fields, fresh()])}
+          >
+            <Plus size={16} />
+            후보 추가
+          </button>
+          <span className="muted">{ready.length}개 준비됨</span>
+        </div>
+      </div>
+    </Modal>
+  )
+}

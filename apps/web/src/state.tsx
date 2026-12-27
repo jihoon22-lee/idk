@@ -11,6 +11,7 @@ import type {
 } from '@idk/contracts'
 import { isActive, ticketOf } from '@idk/contracts'
 import {
+  uid,
   empty,
   now,
   visibleTickets,
@@ -24,6 +25,7 @@ import { noOptions, nav, failText, selectDefault, useNarrow } from './common.tsx
 import { example, samples, type Sample } from './samples.ts'
 
 type Overlay =
+  | 'direct'
   | 'checkpoints'
   | 'account'
   | 'settings'
@@ -41,6 +43,8 @@ export function useWorkbench() {
   const [options, setOptions] = useState<Options>(noOptions)
   const [preferences, setPreferences] = useState<string[]>([])
   const [projects, setProjects] = useState<ProjectInfo[]>([])
+  const [locals, setLocals] = useState<Project[]>([])
+  const localRef = useRef(new Map<string, Project>())
   const [project, setProject] = useState<Project>()
   const [jobs, setJobs] = useState<Job[]>([])
   const [overlay, show] = useState<Overlay>()
@@ -133,11 +137,51 @@ export function useWorkbench() {
     setSaving(0)
     save.current = Promise.resolve()
   }
+  function rememberLocal(p: Project) {
+    localRef.current.set(p.id, p)
+    setLocals([...localRef.current.values()].reverse())
+  }
+  function discardLocal(id: string) {
+    if (!localRef.current.delete(id)) return
+    setLocals([...localRef.current.values()].reverse())
+    if (current.current?.id === id) nav('home')
+  }
+  function openLocal(title: string, state: Workspace) {
+    if (broken.current || saving) throw new Error('현재 작업을 먼저 저장하세요.')
+    if (localRef.current.size >= 8)
+      throw new Error('임시 비교가 8개 열려 있습니다. 하나를 저장하거나 닫고 다시 시도하세요.')
+    const id = 'guest/local-' + uid()
+    const item = {
+      id,
+      title,
+      state: { ...state, settings: selectDefault(state.settings, knownConnections.current) },
+      revision: 0,
+      updatedAt: now(),
+    }
+    checkSize(item)
+    rememberLocal(item)
+    show(undefined)
+    nav(id)
+  }
   async function refresh(s: Session) {
     opening.current?.abort()
     const fetchController = (opening.current = new AbortController())
     const pos = ++token.current
     const route = location.hash.slice(1)
+    if (route.startsWith('guest/local-')) {
+      const local = localRef.current.get(route)
+      if (local) {
+        if (current.current?.id !== route) loadProject(local)
+        setPage('workspace')
+      } else {
+        loadProject(undefined)
+        setPage('home')
+        history.replaceState(null, '', '#home')
+        notify('이 탭의 임시 비교를 찾을 수 없습니다. 내보낸 파일이 있다면 직접 비교에서 열어 주세요.')
+      }
+      busy(false)
+      return
+    }
     if (!route.startsWith('p/')) {
       const sample = samples.find((item) => route === 'guest/' + item.id)
       if (sample) {
@@ -270,14 +314,14 @@ export function useWorkbench() {
     }
   }, [session])
   useEffect(() => {
-    if (!saving && !unsaved) return
+    if (!saving && !unsaved && !locals.length) return
     const beforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault()
       e.returnValue = ''
     }
     window.addEventListener('beforeunload', beforeUnload)
     return () => window.removeEventListener('beforeunload', beforeUnload)
-  }, [saving, unsaved])
+  }, [saving, unsaved, locals.length])
   function receive(job: Job) {
     if (job.projectId !== current.current?.id) return
     setJobs((list) => api.mergeJobs(list, [job]))
@@ -388,14 +432,18 @@ export function useWorkbench() {
         return
     }
   }
+  function checkSize(next: Project) {
+    if (new Blob([JSON.stringify(next)]).size > 6 * 1024 * 1024 - 1024)
+      throw new Error('작업 공간 용량을 초과합니다. 결과를 내보내거나 새 탐색을 시작하세요.')
+  }
   async function update(change: Partial<Workspace> | ((s: Workspace) => Workspace), title?: string) {
     const p = current.current
     if (!p) throw new Error('프로젝트를 열어주세요.')
     if (broken.current) throw new Error(broken.current)
     const state = typeof change === 'function' ? change(p.state) : patchWorkspace(p.state, change)
     const next = { ...p, title: title ?? p.title, state, updatedAt: now() }
-    if (new Blob([JSON.stringify(next)]).size > 6 * 1024 * 1024 - 1024)
-      throw new Error('작업 공간 용량을 초과합니다. 결과를 내보내거나 새 탐색을 시작하세요.')
+    checkSize(next)
+    if (localRef.current.has(p.id)) rememberLocal(next)
     setProject(next)
     current.current = next
     if (p.id.startsWith('guest/')) return
@@ -487,7 +535,9 @@ export function useWorkbench() {
     if (epoch !== version.current || broken.current) throw new Error('현재 작업을 먼저 확인하세요.')
     const p = await api.create(title, state)
     if (epoch !== version.current) throw new Error('새 프로젝트는 내 프로젝트에서 확인하세요.')
+    const original = current.current
     loadProject(p)
+    if (original && localRef.current.has(original.id)) discardLocal(original.id)
     register(p)
     nav('p/' + p.id)
     setPage('workspace')
@@ -496,6 +546,8 @@ export function useWorkbench() {
   function clearAccount() {
     token.current++
     opening.current?.abort()
+    localRef.current.clear()
+    setLocals([])
     loadProject(undefined)
     setDraft('')
     setRequested(undefined)
@@ -531,6 +583,11 @@ export function useWorkbench() {
     }
   }
   async function signOut() {
+    if (
+      localRef.current.size &&
+      !window.confirm('로그아웃하면 이 탭에서 저장하지 않은 임시 비교가 모두 사라집니다. 로그아웃할까요?')
+    )
+      return
     await save.current
     if (broken.current) throw new Error('저장되지 않은 변경을 먼저 확인해 주세요.')
     await api.api('auth/logout', 'POST')
@@ -732,6 +789,9 @@ export function useWorkbench() {
     safe,
     home,
     openExample,
+    locals,
+    openLocal,
+    discardLocal,
     openMatch,
     target,
     focusResult,
