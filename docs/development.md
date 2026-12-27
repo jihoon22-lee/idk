@@ -18,8 +18,10 @@ pnpm dev
 ## 반복하는 검사
 
 ```bash
+pnpm release:check
 pnpm format:check
 pnpm build
+pnpm benchmark
 pnpm test
 pnpm exec playwright install chromium
 pnpm test:browser
@@ -35,6 +37,14 @@ pnpm test:public
 - 코드의 브라우저 검증은 사용자 인터페이스 테스트와 별도로 Chromium의 OS 샌드박스를 요구한다. 시스템에서 허용된 Chrome이나 Chromium을 `IDK_CHROMIUM_PATH`로 지정할 수 있다. 격리나 검사 도구가 준비되지 않으면 미확인 상태로 처리한다.
 
 테스트 결과를 JUnit으로 저장할 때는 `IDK_TEST_REPORT`와 `IDK_BROWSER_REPORT`를 각각 XML 파일 경로로 설정한다. `IDK_SCREENSHOT_DIR`에 이미 존재하는 폴더를 지정하면 주요 브라우저 장면을 남길 수 있다. 저장소에 실제 사용자 자료나 인증 파일을 넣지 않는다.
+
+### 성능과 회귀
+
+`pnpm benchmark`는 합성 실행 96건이 든 전용 데이터베이스에서 전체 실행을 여는 경우와 요약 목록 및 최근 결과 세 건을 여는 경우를 비교한다. 같은 세 결과를 받았는지 확인하고 두 요청 방식의 직렬화된 응답 크기와 API 처리 및 JSON 해석 시간을 기록한다. 캐시를 준비한 뒤 각 방식으로 세 번 측정한 중앙값을 사용한다.
+
+진행 중인 512KiB 요청을 확인하는 응답, 변경되지 않은 큰 문서가 있는 작업의 크기 계산, 시작 화면의 JavaScript·CSS와 Brotli 압축도 비교한다. `IDK_BENCH_REPORT`에 JSON 경로를 지정할 수 있다. CI에서는 이력 전송량과 압축 상태 및 데이터 일치를 검사한다. 시간은 환경에 영향을 받으므로 통과 기준에 쓰지 않는다.
+
+UI 회귀에는 밝은 화면과 어두운 화면, 320~1440px 범위의 12개 뷰포트, 모달과 작업 노트의 자동 접근성 검사, 연결 중단 후 복구, 두 탭의 동시 편집이 포함된다. 자동 검사는 보조 기술 사용자의 수동 검증을 대체하지 않는다.
 
 ## 실제 환경별 검증
 
@@ -63,6 +73,20 @@ pnpm test:public
 
 모델의 응답은 `scripts/study-fixture.ts`에 명시된 합성 자료다. 실행 과정에 실제 브라우저와 Docker가 참여한다. 유료 모델의 결과 품질, 사용자가 다음 날 실제로 재방문하는 비율과 외부 클라우드 사업자의 가용성은 이 검사로 측정할 수 없다.
 
+## 버전과 배포 파일
+
+`packages/contracts/src/index.ts`의 `RELEASE`와 워크스페이스의 패키지 버전은 일치해야 한다. 통신·요청 계약은 별도의 `VERSION`으로 관리한다. 서버의 `/api/health`는 데이터베이스 연결, 릴리스와 프로토콜을 확인한다. 설치 버전은 웹과 실행기를 연결한 다음 설정에서도 볼 수 있다.
+
+`pnpm release:check`는 버전, 공통 계약, 변경 기록과 필수 배포 파일을 검사한다. 태그나 외부 배포를 만들지 않는다. **커밋한 상태**에서 다음 명령으로 현재 버전의 배포 파일을 생성한다.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm pack:release
+(cd dist && sha256sum --check idk-0.1.0-SHA256SUMS)
+```
+
+`dist`에 커밋한 소스, 현재 컴퓨터와 같은 운영체제·아키텍처의 실행기, 버전과 커밋 및 각 파일의 SHA-256을 담은 매니페스트, 체크섬 목록을 생성한다. `IDK_PACKAGE_DIR`로 출력 위치를 바꿀 수 있다. 실행기는 Node.js 24가 필요하며 하네스 바이너리와 사용자 설정을 포함하지 않는다. 체크섬은 전달 중 파일 손상 확인용이다. 소스와 체크섬의 출처는 별도로 확인한다.
+
 ## 병합 전 확인
 
-GitHub Actions에서 잠금 파일 설치와 Compose 문법, 포맷과 타입, 웹 빌드, 서버와 브라우저 검사를 실행한다. 실사용 계정, 외부 배포, 실제 클라우드 과금과 로컬 하네스 설치를 공용 CI에 연결하지 않는다. 스크린샷과 실패 로그를 공개하기 전에는 민감한 경로와 입력을 확인한다. [구조와 경계](architecture.md), [서버 상태 관리](server.md), [실행 격리](execution.md)를 코드와 함께 유지한다.
+GitHub Actions에서 잠금 파일 설치와 Compose 문법, 포맷과 타입, 웹 빌드, 서버와 브라우저 검사, 성능 회귀와 배포 파일 검사를 실행한다. 실사용 계정, 외부 배포, 실제 클라우드 과금과 로컬 하네스 설치를 공용 CI에 연결하지 않는다. 스크린샷과 실패 로그를 공개하기 전에는 민감한 경로와 입력을 확인한다. [구조와 경계](architecture.md), [서버 상태 관리](server.md), [실행 격리](execution.md)를 코드와 함께 유지한다.

@@ -157,7 +157,9 @@ try {
       unit: 'ms',
     })
     const html = (await app.inject({ method: 'GET', url: '/', headers })).body
-    const resources = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/g)].map((m) => m[1])
+    const resources = [
+      ...html.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:js|css)|\/appearance\.js)"/g),
+    ].map((m) => m[1])
     assert.ok(resources.length >= 2, 'Build the website first')
     let raw = 0,
       br = 0

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -87,7 +87,9 @@ test('isolated self-host application and storage', { timeout: 420000 }, async (t
   const user = { email: randomUUID() + '@example.test', password: randomUUID() }
   let project, upload
   await t.test('production homepage, Vite bundle, API readiness and private registration', async () => {
-    assert.equal((await call('/api/health')).ok, true)
+    const version = JSON.parse(await readFile('package.json', 'utf8')).version
+    assert.deepEqual(await call('/api/health'), { ok: true, release: version, protocol: 1 })
+    assert.match(await call('/appearance.js'), /idk\.appearance/)
     const html = await call('/')
     const path = html.match(/src="(\/assets\/[^" ]+\.js)"/)?.[1]
     assert.ok(path)
@@ -105,6 +107,8 @@ test('isolated self-host application and storage', { timeout: 420000 }, async (t
     assert.equal(owner.user.email, user.email)
     assert.equal(owner.canRegister, false)
     const options = await call('/api/options')
+    assert.equal(options.release, version)
+    assert.equal((await call('/api/usage')).active, 0)
     assert.equal(options.server.local, false)
     assert.equal(options.server.cloud, false)
     assert.equal(options.runner.connected, false)

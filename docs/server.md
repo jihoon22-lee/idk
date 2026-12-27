@@ -6,7 +6,7 @@
 
 Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 큐와 첨부 파일 메타데이터를 관리한다. `apps/server/src/database.ts`의 마이그레이션은 시작 시 트랜잭션과 PostgreSQL 자문 잠금으로 직렬화한다. 알 수 없는 버전이나 중간 버전이 빠진 데이터베이스는 변경하지 않고 시작을 중단한다.
 
-계정별 프로젝트는 `{id,title,revision,updatedAt,state}` 구조다. `state` 안에 버전, 탐색 회차, 선택, 거절, 직접 편집한 내용과 설정을 저장한다. 모델 응답 원본은 실행 기록에 남고 클라이언트는 작업 티켓으로 해당 결과를 참조한다. 프로젝트를 저장할 때마다 `revision`이 증가한다. 두 탭이 같은 버전을 수정하면 한쪽만 성공한다. 다른 쪽은 로컬 편집 내용을 확보한 뒤 최신 프로젝트를 불러와 다시 반영해야 한다.
+계정별 프로젝트는 `{id,title,revision,updatedAt,state,starred,bucket,info}` 구조다. `state` 안에 버전, 탐색 회차, 선택, 거절, 직접 편집한 내용과 설정을 저장한다. 모델 응답 원본은 실행 기록에 남고 클라이언트는 작업 티켓으로 해당 결과를 참조한다. 프로젝트를 저장할 때마다 `revision`이 증가한다. 두 탭이 같은 버전을 수정하면 한쪽만 성공한다. 다른 쪽은 로컬 편집 내용을 확보한 뒤 최신 프로젝트를 불러와 다시 반영해야 한다.
 
 조회, 변경, 실행과 다운로드는 서버가 세션에서 확인한 사용자를 기준으로 제한한다. 접근 권한이 없는 항목과 존재하지 않는 항목에는 동일한 `404`를 반환한다. 명시적인 개인 선호만 `/api/preferences`에 저장하고 프로젝트별 결정과 추정은 해당 프로젝트에 둔다. 계정당 최대 100개, 항목당 500자다.
 
@@ -24,43 +24,62 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 
 아래 경로는 모두 `/api` 아래에 있다. 본문은 일반적으로 UTF-8 JSON이다. 오류의 형태는 `{code,error}`이며 `error`는 화면에 보여 줄 메시지다. 로그인 없이 볼 수 있는 상태 확인, 세션 조회, 정적 페이지와 격리된 미리보기 셸 외의 작업에는 계정이 필요하다.
 
-| 메서드와 경로                              | 동작                                                                                                                 |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `GET /health`                              | DB 확인 후 `{ok:true}`                                                                                               |
-| `GET /session`                             | `{user,mode,canRegister,openrouter}`. 비로그인 시 `user:null`                                                        |
-| `POST /auth/register`, `POST /auth/login`  | `{email,password}`를 받아 세션 발급                                                                                  |
-| `POST /auth/logout`                        | 현재 세션 폐기 후 204                                                                                                |
-| `GET /options`                             | 현재 연결에서 사용 가능한 공급자, 기능, 서버·개인 실행기 상태                                                        |
-| `GET /preferences`, `PUT /preferences`     | `{items:string[]}` 조회·전체 교체. 빈 배열로 지울 수 있음                                                            |
-| `POST /oauth/openrouter`                   | `{url}`로 연결 시작. `GET /oauth/openrouter/callback`에서 교환 후 앱으로 복귀                                        |
-| `DELETE /oauth/openrouter`                 | 연결 해제 후 204                                                                                                     |
-| `POST /runner/pair`, `DELETE /runner/pair` | 토큰 재발급 `{token,origin}` 또는 등록 해제                                                                          |
-| `GET /runner/socket`                       | 개인 실행기의 WebSocket 업그레이드. 서버 수신 메시지당 최대 48 MiB                                                   |
-| `GET /projects`                            | `{projects}`. 최신순 메타데이터 목록                                                                                 |
-| `POST /projects`                           | `{title,state}`로 생성, 버전 1의 프로젝트와 201                                                                      |
-| `GET /projects/:id`                        | 저장한 프로젝트 전체                                                                                                 |
-| `PUT /projects/:id`                        | `{title,state,revision}` 조건부 교체. 동시 수정은 409 `REVISION_CONFLICT`                                            |
-| `DELETE /projects/:id`                     | 프로젝트와 연결된 실행 이력 삭제 후 204. 대기·실행 중인 작업이 있으면 409 `ACTIVE_RUNS`                              |
-| `GET /uploads`, `POST /uploads`            | `{uploads}` 조회. 단일 `file` 필드의 multipart 업로드는 `{id,name,mimeType,size}`와 201                              |
-| `GET /uploads/:id`, `DELETE /uploads/:id`  | 소유자 다운로드 또는 해당 파일 삭제                                                                                  |
-| `POST /projects/:id/runs`                  | `{payload,idempotencyKey}` 등록. 대기·실행 중이면 실행 정보와 202                                                    |
-| `GET /projects/:id/runs`                   | `{runs,nextCursor?}`. 기본 50개, `limit=1..100`. 큰 결과가 있으면 더 적게 반환하므로 `cursor=nextCursor`로 계속 조회 |
-| `GET /runs/:id`                            | 요청, 상태, 로그, 결과 또는 오류가 있는 실행 정보                                                                    |
-| `GET /runs/:id/events`                     | SSE로 현재 실행 정보와 이후의 변경을 전송                                                                            |
-| `POST /runs/:id/cancel`                    | 중단 요청을 기록하고 현재 상태를 반환                                                                                |
-| `GET /runs/:id/archive`                    | 원래 실행기에 남아 있는 작업 사본을 ZIP으로 다운로드                                                                 |
+| 메서드와 경로                                   | 동작                                                                                                                 |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`                                   | DB 확인 후 `{ok:true,release,protocol}`                                                                              |
+| `GET /session`                                  | `{user,mode,canRegister,openrouter}`. 비로그인 시 `user:null`                                                        |
+| `POST /auth/register`, `POST /auth/login`       | `{email,password}`를 받아 세션 발급                                                                                  |
+| `POST /auth/logout`                             | 현재 세션 폐기 후 204                                                                                                |
+| `GET /usage`                                    | 현재 계정의 일일 한도, 저장·실행 현황과 UTC 기준 최근 30일의 공급자 보고 합계                                        |
+| `GET /options`                                  | 현재 연결에서 사용 가능한 공급자, 기능, 서버·개인 실행기 상태                                                        |
+| `GET /preferences`, `PUT /preferences`          | `{items:string[]}` 조회·전체 교체. 빈 배열로 지울 수 있음                                                            |
+| `POST /oauth/openrouter`                        | `{url}`로 연결 시작. `GET /oauth/openrouter/callback`에서 교환 후 앱으로 복귀                                        |
+| `DELETE /oauth/openrouter`                      | 연결 해제 후 204                                                                                                     |
+| `POST /runner/pair`, `DELETE /runner/pair`      | 토큰 재발급 `{token,origin}` 또는 등록 해제                                                                          |
+| `GET /runner/socket`                            | 개인 실행기의 WebSocket 업그레이드. 서버 수신 메시지당 최대 48 MiB                                                   |
+| `GET /projects`                                 | `{projects}`. 최신순 목록. `bucket=active`가 기본이며 `archive`, `trash`, `all` 지원                                 |
+| `POST /find`                                    | `{q}`로 프로젝트와 최근 탐색 검색. 휴지통 제외, 최대 40건과 `more` 반환                                              |
+| `POST /projects`                                | `{title,state}`로 생성, 버전 1의 프로젝트와 201                                                                      |
+| `GET /projects/:id`                             | 저장한 프로젝트 전체                                                                                                 |
+| `PUT /projects/:id`                             | `{title,state,revision}` 조건부 교체. 동시 수정은 409 `REVISION_CONFLICT`                                            |
+| `PATCH /projects/:id`                           | `{title,revision,receipt,edits}` 조건부 변경. 전체 상태를 제외한 최신 메타데이터 반환                                |
+| `PATCH /projects/:id/filing`                    | `{starred}`로 즐겨찾기 변경 또는 `{bucket,revision}`으로 보관·휴지통·복원                                            |
+| `DELETE /projects/:id`                          | 휴지통의 최신 `{revision}`으로만 영구 삭제. 진행 중인 실행이나 버전 충돌이 있으면 409                                |
+| `GET /projects/:id/checkpoints`                 | 저장 지점 메타데이터 목록                                                                                            |
+| `POST /projects/:id/checkpoints`                | `{name,revision}`으로 현재 지점 저장. 충돌 사본은 `local:{title,state}`도 포함                                       |
+| `POST /projects/:id/checkpoints/:point/restore` | `{revision}` 검증 후 복원 직전 사본을 남기고 프로젝트를 교체                                                         |
+| `DELETE /projects/:id/checkpoints/:point`       | 지정한 저장 지점만 제거                                                                                              |
+| `GET /uploads`, `POST /uploads`                 | `{uploads}` 조회. 단일 `file` 필드의 multipart 업로드는 `{id,name,mimeType,size}`와 201                              |
+| `GET /uploads/:id`, `DELETE /uploads/:id`       | 소유자 다운로드 또는 해당 파일 삭제                                                                                  |
+| `POST /projects/:id/runs`                       | `{payload,idempotencyKey}` 등록. 대기·실행 중이면 실행 정보와 202                                                    |
+| `GET /projects/:id/runs`                        | `{runs,nextCursor?}`. 기본 50개, `limit=1..100`. 큰 결과가 있으면 더 적게 반환하므로 `cursor=nextCursor`로 계속 조회 |
+| `GET /runs/:id`                                 | 요청, 상태, 로그, 결과 또는 오류가 있는 실행 정보                                                                    |
+| `GET /runs/:id/events`                          | SSE로 현재 실행 정보와 이후의 변경을 전송                                                                            |
+| `POST /runs/:id/cancel`                         | 중단 요청을 기록하고 현재 상태를 반환                                                                                |
+| `GET /runs/:id/artifact`                        | 성공한 실행의 `{projectId,ticket,artifact}`만 반환. 후보 내보내기에 사용                                             |
+| `GET /runs/:id/archive`                         | 원래 실행기에 남아 있는 작업 사본을 ZIP으로 다운로드                                                                 |
 
 잘못된 요청은 400, 세션이 없으면 401, 허용하지 않은 출처는 403, 크기 초과는 413이다. 예산·동의 조건에 맞지 않는 요청은 422, 요청·저장·실행 한도 초과는 429 `QUOTA`다. 저장소에 문제가 있으면 503 `BLOB_UNAVAILABLE`이 반환될 수 있다.
+
+### 저장과 충돌 처리
+
+`PATCH`는 최신 `revision`을 기준으로 최대 192곳을 바꾼다. 각 `edits` 원소는 `{op:'set',path,value}` 또는 `{op:'remove',path}`다. 경로는 문자열 키와 음수가 아닌 배열 첨자의 목록이다. 배열 중간에서 제거하거나 객체 전체가 바뀔 때는 해당 배열이나 객체를 교체한다. `receipt`는 저장 시도별 UUID다. 마지막으로 적용한 요청과 영수증 및 내용이 같으면 같은 결과를 돌려준다. 영수증만 같고 내용이 다르거나 기준 버전이 낡았으면 409다.
+
+같은 프로젝트의 저장 지점 한도는 자동·수동·충돌 사본을 합해 32개다. 한도에 도달한 경우 복원 전에 불필요한 지점을 하나 지운다. 복원과 휴지통 이동, 영구 삭제는 진행 중인 실행이 끝날 때까지 기다린다. 저장 지점 복원은 작업 공간에만 적용한다. 이미 실행한 모델 호출과 외부 반영, 계정 연결과 첨부 파일은 되돌리지 않는다.
+
+`GET /projects/:id/runs?view=index`는 요청·코드 본문·로그가 빠진 목록을 내린다. 웹은 현재 회차와 관련된 티켓만 개별 상세 API로 읽는다. `GET /runs/:id?view=progress`와 `GET /runs/:id/events?view=progress`는 대기·실행 중에 `progress:true`와 가변 상태를 전송하고 종료 시 전체 실행 결과를 전송한다. 스트림이 정상일 때는 같은 실행을 주기적으로 다시 읽지 않는다. 연결이 중단되거나 다른 실행이 있으면 HTTP 조회로 보완한다.
 
 ## 실행 큐와 복구
 
 `payload`는 공통 계약의 `jobSchema`로 검증한다. `version:1`과 `kind`(`generate`, `inspect`, `build`, `apply`, `publish`), `ticket`, `explorationId`, `via`, `limits`가 공통이다. 같은 사용자와 프로젝트에서 동일한 `idempotencyKey` 또는 `ticket`으로 같은 내용을 다시 전송하면 처음 생성한 실행 기록으로 응답한다. 같은 키에 다른 내용이 들어오면 409 `IDEMPOTENCY_CONFLICT`다. 다른 모델로 자동 전환하지 않는다.
 
+웹이 `build`와 `apply`를 보낼 때는 `binding:{candidateId,revision}`도 보낸다. 현재 회차, 이전 실행 상태와 최신 버전을 확인한 뒤 큐 등록과 티켓 연결을 같은 트랜잭션에서 처리한다. 응답을 잃은 브라우저는 실행 목록으로 해당 티켓을 조회한다. 같은 키의 재접수는 프로젝트 버전을 올리지 않는다.
+
 `publish`는 `via: runner`만 허용한다. 같은 사용자와 프로젝트의 성공한 `runId`에 속한 `buildId`와 `channel`, 게시 대상과 검증 데이터를 연결하는 `seal`, `confirmed: true`를 확인한다. `seal`은 권한 토큰이 아니다. 실제 게시 직전에 실행기가 저장한 사본과 대상을 확인하고 터미널 승인을 받는다. 성공 응답의 `published`는 해당 빌드, 채널과 확인값을 포함한다. Git 게시에는 원격에서 확인한 커밋 ID가 필요하다.
 
 1. 계정과 프로젝트 행을 잠그고 중복, 한도, 예산을 확인한 뒤 큐에 `queued` 상태로 기록한다. 실패하면 이 트랜잭션의 예약도 취소된다.
 2. 워커가 전체·사용자별 동시 실행 한도를 확인하고 `FOR UPDATE SKIP LOCKED`로 대기 작업을 하나 가져간다. 시작한 작업에는 고유한 실행 권한과 30초 만료 시간을 부여하고 주기적으로 갱신한다.
-3. `running` 동안 로그와 중단 요청을 갱신한다. SSE는 연결할 때 현재 상태 전체를 보내며 진행 중에는 변경된 스냅샷을 전송한다. 마지막 상태를 받은 클라이언트는 연결을 닫는다. 같은 실행으로 다시 연결해도 작업을 다시 시작하지 않는다.
+3. `running` 동안 로그와 중단 요청을 갱신한다. 기본 SSE는 연결할 때 현재 상태 전체를 보내며 진행 중에는 변경된 스냅샷을 전송한다. 마지막 상태를 받은 클라이언트는 연결을 닫는다. 같은 실행으로 다시 연결해도 작업을 다시 시작하지 않는다.
 4. 대기 중 취소는 바로 `cancelled`로 기록한다. 실행 중에는 `cancelRequested`를 저장하고 실행기에 중단을 전달한다. 중단 확인 전에 작업이 실제 완료되면 해당 결과를 반영한다. 10초 내 종료를 확인하지 못하면 `unknown`으로 남긴다.
 5. 검증 실패나 실행기 오류는 `failed`다. 확인할 수 없는 검사나 처리 결과는 `unknown`이다. `succeeded`여도 개별 검사는 `skipped`일 수 있으므로 검증 여부는 `result.build.checks`를 기준으로 본다. 건너뛴 검사는 통과한 검사로 세지 않는다.
 6. 서버 재시작 후 대기 중인 작업은 계속 처리한다. 만료된 `running`은 다음 큐 확인 때 `unknown`으로 바뀐다. 이전 워커가 뒤늦게 결과를 기록할 수 없으며 동일 작업을 자동으로 재실행하지 않는다. 공급자나 사본에서 처리 여부를 확인한 뒤 필요한 후보만 새 키로 다시 요청한다.

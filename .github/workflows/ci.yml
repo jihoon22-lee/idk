@@ -49,10 +49,13 @@ jobs:
           test -s docs/product.md
           docker compose config --quiet
           IDK_ORIGIN=https://idk.example.test IDK_SECRET=ci-validation-example-value-only-0000 docker compose -f compose.yaml -f compose.public.yaml config --quiet
+          pnpm release:check
           pnpm format:check
           pnpm build
       - name: Test the engine, APIs, PostgreSQL queue, clients, and paired runner
         run: pnpm test
+      - name: Verify history volume and static compression
+        run: pnpm benchmark
       - name: Install the test browser
         run: |
           test -x "$IDK_CHROMIUM_PATH"
@@ -61,3 +64,9 @@ jobs:
         run: pnpm test:browser
       - name: Check public accounts through local HTTPS
         run: pnpm test:public
+      - name: Package this commit and exercise the isolated runner archive
+        run: |
+          pnpm pack:release
+          bundle=$(mktemp -d)
+          tar -xzf dist/idk-runner-*-linux-x64.tar.gz -C "$bundle"
+          IDK_TEST_RUNNER_DIR="$bundle/idk-runner" node --import tsx --test tests/runner/paired.test.ts
