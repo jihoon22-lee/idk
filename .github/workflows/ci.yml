@@ -1,0 +1,19 @@
+name: idk
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  workspace:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify workspace
+        run: |
+          test "$(readlink CLAUDE.md)" = AGENTS.md
+          test -s docs/product.md
+          git diff-tree --check --root HEAD

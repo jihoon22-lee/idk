@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+.env
+.env.*
+!.env.example
+.idk/
+.data/
+*.local
+.pi/
+test-results/
+playwright-report/
+.DS_Store
