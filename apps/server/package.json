@@ -15,7 +15,7 @@
     "@aws-sdk/client-s3": "^3.973.0",
     "@fastify/cookie": "^11.0.0",
     "@fastify/multipart": "^9.0.0",
-    "@fastify/static": "^9.0.0",
+    "@fastify/static": "^10.1.2",
     "@fastify/websocket": "^11.0.0",
     "@idk/contracts": "workspace:*",
     "@idk/engine": "workspace:*",
