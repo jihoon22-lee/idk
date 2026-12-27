@@ -316,3 +316,25 @@ test('pending text and an upload resolving after navigation remain in their orig
   const result = await p.request.get('/api/projects/' + new URL(p.url()).hash.slice(3))
   expect(JSON.stringify((await result.json()).state)).not.toContain('이 글은 원래 탐색')
 })
+
+test('returning online reconciles the interrupted save once and never generates in the background', async ({
+  page: p,
+}) => {
+  await openExample(p)
+  const writes: string[] = []
+  p.on('request', (r) => {
+    if (r.method() === 'POST') writes.push(new URL(r.url()).pathname)
+  })
+  await p.context().setOffline(true)
+  await button(card(p), '선택').click()
+  await expect(p.locator('.conflict')).toBeVisible()
+  await expect(button(card(p), '선택됨')).toBeVisible()
+  await p.context().setOffline(false)
+  await saved(p)
+  await expect(p.locator('.conflict')).toHaveCount(0)
+  await p.reload()
+  await expect(button(card(p), '선택됨')).toBeVisible()
+  const snapshot = await p.request.get('/api/projects/' + new URL(p.url()).hash.slice(3))
+  expect((await snapshot.json()).revision).toBe(2)
+  expect(writes).toEqual([])
+})

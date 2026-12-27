@@ -85,6 +85,8 @@ export function useWorkbench() {
   const [conflict, setConflict] = useState(false)
   const [recovering, recoveringSet] = useState(false)
   const broken = useRef('')
+  const interrupted = useRef(false)
+  const retryEpoch = useRef(-1)
   const save = useRef(Promise.resolve())
   const binding = useRef<Promise<void> | undefined>(undefined)
   const watchers = useRef(new Map<string, ReturnType<typeof api.watch>>())
@@ -138,6 +140,7 @@ export function useWorkbench() {
     setConflict(false)
     recoveringSet(false)
     broken.current = ''
+    interrupted.current = false
     setUnsaved('')
     setProject(p)
     setSaving(0)
@@ -301,7 +304,8 @@ export function useWorkbench() {
   useEffect(() => {
     const disconnect = () => setOnline(false)
     const reconnect = () => {
-      if (!session.user && !navigator.onLine) return
+      if (!navigator.onLine) return
+      const epoch = version.current
       void api
         .session()
         .then((s) => {
@@ -309,6 +313,15 @@ export function useWorkbench() {
           if (s.user?.id !== session.user?.id) {
             clearAccount()
             void bootstrap()
+          } else if (
+            s.user &&
+            epoch === version.current &&
+            broken.current &&
+            interrupted.current &&
+            outstanding.current
+          ) {
+            // A save receipt only, never an inference, build, publish or source update.
+            safe(retrySave)
           }
         })
         .catch(disconnect)
@@ -406,7 +419,12 @@ export function useWorkbench() {
     const problem = failText(e)
     broken.current = problem
     if (e instanceof api.ClientError && e.status === 409) setConflict(true)
-    if (e instanceof TypeError || !navigator.onLine) setOnline(false)
+    interrupted.current =
+      !(e instanceof api.ClientError) &&
+      (e instanceof TypeError ||
+        !navigator.onLine ||
+        (e instanceof DOMException && e.name === 'TimeoutError'))
+    if (interrupted.current) setOnline(false)
     setUnsaved(problem)
   }
   async function deliver(next: Project, epoch: number) {
@@ -476,14 +494,16 @@ export function useWorkbench() {
     return pending
   }
   async function retrySave() {
-    if (recovering || conflict) return
     const epoch = version.current
+    if (recovering || conflict || retryEpoch.current === epoch) return
+    retryEpoch.current = epoch
     recoveringSet(true)
     try {
       await save.current
       const local = current.current
       if (!local || version.current !== epoch) return
       await deliver(local, epoch)
+      interrupted.current = false
       broken.current = ''
       setUnsaved('')
       setConflict(false)
@@ -492,6 +512,7 @@ export function useWorkbench() {
       if (version.current === epoch) markFailed(e)
       throw e
     } finally {
+      if (retryEpoch.current === epoch) retryEpoch.current = -1
       if (version.current === epoch) recoveringSet(false)
     }
   }
