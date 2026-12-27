@@ -1,3 +1,4 @@
+export { applyEdits, editsBetween, allowedKey, type Edit } from './delta.ts'
 import { z } from 'zod'
 
 export const VERSION = 1 as const
@@ -238,7 +239,41 @@ export type Workspace = {
   completed?: { candidateId: string; at: string }
   evaluations?: { candidateId: string; useful: boolean; unexpected: boolean; note: string; at: string }[]
 }
-export type ProjectInfo = { id: string; title: string; revision: number; updatedAt: string }
+export type Bucket = 'active' | 'archive' | 'trash'
+export type ProjectSummary = {
+  rounds: number
+  candidates: number
+  progress: 'empty' | 'exploring' | 'decided'
+  format?: Format
+  caption: string
+  pins: number
+  decisions: number
+}
+export type ProjectInfo = {
+  id: string
+  title: string
+  revision: number
+  updatedAt: string
+  starred?: boolean
+  bucket?: Bucket
+  info?: ProjectSummary
+}
+export type Checkpoint = {
+  id: string
+  name: string
+  createdAt: string
+  revision: number
+  kind: 'manual' | 'recovery' | 'automatic'
+  rounds: number
+}
+export type ProjectMatch = {
+  id: string
+  title: string
+  label: string
+  roundId?: string
+  candidateId?: string
+}
+
 export type Project = ProjectInfo & { state: Workspace }
 export type Session = {
   user: { id: string; email: string } | null

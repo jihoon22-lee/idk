@@ -1059,3 +1059,124 @@ test('run index pages preserve order and accounting without shipping code, searc
   assert.equal((await b.call('GET', '/api/runs/' + seen[0])).statusCode, 404)
   assert.equal((await a.call('GET', path + '?view=unrecognized')).statusCode, 400)
 })
+
+test('small workspace patches replay the last receipt and never overwrite a newer revision', async (t) => {
+  const { client } = await fixture(t)
+  const a = client(),
+    b = client()
+  await a.signup()
+  await b.signup('other@example.test')
+  const p = await a.project()
+  const url = '/api/projects/' + p.id
+  const patch = {
+    title: '한 줄',
+    revision: p.revision,
+    receipt: randomUUID(),
+    edits: [
+      { op: 'set', path: ['rounds', 0], value: { id: 'initial', goal: '알프스 일정', candidates: [] } },
+      { op: 'set', path: ['active'], value: 'initial' },
+    ],
+  }
+  const [x, y] = await Promise.all([a.call('PATCH', url, patch), a.call('PATCH', url, patch)])
+  assert.equal(x.statusCode, 200, x.body)
+  assert.deepEqual(x.json(), y.json())
+  assert.equal(x.json().state, undefined)
+  assert.equal(x.json().info.caption, '알프스 일정')
+  assert.equal(x.json().revision, 2)
+  assert.equal((await b.call('PATCH', url, patch)).statusCode, 404)
+  assert.equal((await a.call('PATCH', url, { ...patch, title: '바뀜' })).statusCode, 409)
+  const next = { ...patch, receipt: randomUUID(), revision: 2, edits: [{ op: 'remove', path: ['active'] }] }
+  assert.equal((await a.call('PATCH', url, next)).statusCode, 200)
+  assert.equal((await a.call('PATCH', url, patch)).statusCode, 409)
+  for (const path of [
+    ['absent', 1],
+    ['rounds', 3],
+    ['rounds', 'bad'],
+    ['constructor', 'key'],
+  ]) {
+    const r = await a.call('PATCH', url, {
+      ...next,
+      revision: 3,
+      receipt: randomUUID(),
+      edits: [{ op: 'set', path, value: 3 }],
+    })
+    assert.equal(r.statusCode, 400, r.body)
+  }
+  const saved = (await a.call('GET', url)).json()
+  assert.equal(saved.revision, 3)
+  assert.deepEqual(saved.state, { version: 1, rounds: [patch.edits[0].value] })
+})
+test('named checkpoints preserve both sides of conflicts and restore without new queued work', async (t) => {
+  const { client, sql } = await fixture(t)
+  const a = client(),
+    b = client()
+  await a.signup()
+  await b.signup('two@example.test')
+  const p = await a.project()
+  const project = '/api/projects/' + p.id
+  const url = project + '/checkpoints'
+  const frozen = await a.call('POST', url, { name: '기준', revision: 1 })
+  assert.equal(frozen.statusCode, 201, frozen.body)
+  const before = frozen.json()
+  const state = { version: 1, rounds: [{ id: 'saved', goal: '나중에 바꾼 목표', candidates: [] }] }
+  const after = await a.call('PUT', project, { revision: 1, title: 'new', state })
+  assert.equal(after.statusCode, 200)
+  assert.equal((await a.call('POST', url, { name: 'old', revision: 1 })).statusCode, 409)
+  const rescue = await a.call('POST', url, {
+    name: '로컬 사본',
+    revision: 1,
+    local: { title: '복구', state: { ...state, draft: 'unsaved' } },
+  })
+  assert.equal(rescue.statusCode, 201)
+  assert.equal(rescue.json().kind, 'recovery')
+  assert.equal((await a.call('GET', project)).json().revision, 2)
+  const restore = url + '/' + before.id + '/restore'
+  assert.equal((await a.call('POST', restore, { revision: 1 })).statusCode, 409)
+  assert.equal((await b.call('GET', url)).statusCode, 404)
+  assert.equal((await b.call('POST', restore, { revision: 2 })).statusCode, 404)
+  assert.equal((await b.call('DELETE', url + '/' + before.id)).statusCode, 404)
+  const restored = await a.call('POST', restore, { revision: 2 })
+  assert.equal(restored.statusCode, 200, restored.body)
+  assert.deepEqual(restored.json().state, { version: 1, rounds: [] })
+  const list = (await a.call('GET', url)).json().items
+  assert.equal(list.length, 3)
+  assert.equal(list[0].state, undefined)
+  assert.equal(list[0].kind, 'automatic')
+  const undo = await a.call('POST', url + '/' + list[0].id + '/restore', { revision: 3 })
+  assert.deepEqual(undo.json().state, state)
+  assert.equal(undo.json().title, 'new')
+  const recovered = await a.call('POST', url + '/' + rescue.json().id + '/restore', { revision: 4 })
+  assert.equal(recovered.json().state.draft, 'unsaved')
+  assert.equal((await sql.query('SELECT count(*)::int AS n FROM idk_runs')).rows[0].n, 0)
+  assert.equal((await a.call('DELETE', url + '/' + before.id)).statusCode, 204)
+  const enqueued = await a.call('POST', project + '/runs', job())
+  assert.equal(enqueued.statusCode, 202)
+  assert.equal((await a.call('POST', url + '/' + list[0].id + '/restore', { revision: 5 })).statusCode, 409)
+  assert.equal((await a.call('PATCH', project + '/filing', { bucket: 'trash', revision: 5 })).statusCode, 409)
+})
+test('favorites, archive, trash, restore and explicit permanent deletion respect account and revision', async (t) => {
+  const { client, sql } = await fixture(t)
+  const a = client(),
+    b = client()
+  await a.signup()
+  await b.signup('outsider@example.org')
+  const p = await a.project()
+  const path = '/api/projects/' + p.id
+  const filing = path + '/filing'
+  assert.equal((await a.call('PATCH', filing, { starred: true })).json().starred, true)
+  assert.equal((await b.call('PATCH', filing, { starred: true })).statusCode, 404)
+  assert.equal((await a.call('POST', path + '/checkpoints', { name: 'first', revision: 1 })).statusCode, 201)
+  assert.equal((await a.call('PATCH', filing, { bucket: 'archive', revision: 1 })).json().bucket, 'archive')
+  assert.equal((await a.call('GET', '/api/projects')).json().projects.length, 0)
+  assert.equal((await a.call('GET', '/api/projects?bucket=archive')).json().projects.length, 1)
+  assert.equal((await b.call('GET', '/api/projects?bucket=all')).json().projects.length, 0)
+  assert.equal((await a.call('PATCH', filing, { bucket: 'trash', revision: 2 })).json().bucket, 'trash')
+  assert.equal((await a.call('POST', path + '/runs', job())).statusCode, 404)
+  assert.equal((await a.call('GET', path)).statusCode, 404)
+  assert.equal((await a.call('PATCH', filing, { bucket: 'active', revision: 3 })).json().revision, 4)
+  assert.equal((await a.call('DELETE', path, { revision: 3 })).statusCode, 409)
+  assert.equal((await a.call('GET', path + '/checkpoints')).json().items[0].name, 'first')
+  assert.equal((await a.call('PATCH', filing, { bucket: 'trash', revision: 4 })).json().revision, 5)
+  assert.equal((await a.call('DELETE', path, { revision: 5 })).statusCode, 204)
+  assert.equal((await sql.query('SELECT * FROM idk_checkpoints')).rowCount, 0)
+})

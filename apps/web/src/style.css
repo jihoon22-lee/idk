@@ -1925,3 +1925,98 @@ button.list-row:hover {
   margin: 7px 0;
   font-size: 12px;
 }
+
+.checkpoint-list {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.checkpoint-list form {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+}
+.checkpoint-list form label {
+  flex: 1;
+  min-width: 0;
+}
+.checkpoint-limit,
+.checkpoint-info small {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 12px;
+}
+.checkpoint-item {
+  padding: 14px 0 2px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.checkpoint-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.checkpoint-row button {
+  flex-shrink: 0;
+}
+.checkpoint-icon {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: #eeebff;
+  color: #6242d9;
+  flex: none;
+}
+.checkpoint-icon.recovery {
+  background: #fff0dc;
+  color: #94500c;
+}
+.checkpoint-icon.automatic {
+  background: #e2f5ef;
+  color: #136756;
+}
+.checkpoint-info {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.checkpoint-info small {
+  margin-top: 2px;
+  line-height: 1.5;
+}
+.checkpoint-confirm {
+  background: var(--soft);
+  padding: 12px 14px;
+  border-radius: 12px;
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.checkpoint-confirm .row {
+  margin-top: 9px;
+}
+.conflict {
+  max-height: 35vh;
+  overflow: auto;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.conflict span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 440px) {
+  .checkpoint-icon {
+    display: none;
+  }
+  .checkpoint-row {
+    gap: 5px;
+  }
+  .checkpoint-limit {
+    font-size: 11px;
+  }
+}

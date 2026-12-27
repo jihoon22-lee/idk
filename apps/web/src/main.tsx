@@ -17,11 +17,14 @@ import {
   Trash2,
   Check,
   CloudOff,
+  History,
+  Star,
 } from 'lucide-react'
 import { AppContext, useApp, useWorkbench } from './state.tsx'
 import { Brand, IconButton, LinkRow, Busy, Empty, Modal, Menu, nav, relative, saveFile } from './common.tsx'
 import { jobs as fullHistory } from './api.ts'
 import { Home } from './Home.tsx'
+const Checkpoints = lazy(() => import('./Checkpoints.tsx'))
 const SettingsModal = lazy(() => import('./Settings.tsx'))
 const Login = lazy(() => import('./Settings.tsx').then((m) => ({ default: m.Login })))
 import '@fontsource-variable/manrope'
@@ -30,6 +33,10 @@ import './style.css'
 const WorkspacePage = lazy(() => import('./Workspace.tsx'))
 function Sidebar() {
   const app = useApp()
+  const filed = app.projects
+    .filter((item) => !item.bucket || item.bucket === 'active')
+    .sort((a, b) => Number(!!b.starred) - Number(!!a.starred))
+
   return (
     <>
       {app.compact && (
@@ -70,13 +77,14 @@ function Sidebar() {
         </nav>
         <div className="sec-head">최근 프로젝트</div>
         <div className="recent">
-          {app.projects.length ? (
-            app.projects.slice(0, 18).map((item) => (
+          {filed.length ? (
+            filed.slice(0, 18).map((item) => (
               <button
                 key={item.id}
                 className={'nav-item recent-link ' + (item.id === app.project?.id ? 'highlighted' : '')}
                 onClick={() => nav('p/' + item.id)}
               >
+                {item.starred && <Star size={13} fill="currentColor" />}
                 <span className="truncate">{item.title}</span>
               </button>
             ))
@@ -157,7 +165,20 @@ function Toolbar() {
                     }),
                 },
                 ...(!p.id.startsWith('guest/')
-                  ? [{ label: '삭제', icon: <Trash2 />, run: () => app.show('delete'), danger: true }]
+                  ? [
+                      { label: '저장 지점', icon: <History />, run: () => app.show('checkpoints') },
+                      {
+                        label: p.starred ? '즐겨찾기에서 제거' : '즐겨찾기에 추가',
+                        icon: <Star />,
+                        run: () => app.safe(() => app.fileProject(p, { starred: !p.starred })),
+                      },
+                      {
+                        label: '휴지통으로 이동',
+                        icon: <Trash2 />,
+                        run: () => app.show('delete'),
+                        danger: true,
+                      },
+                    ]
                   : []),
               ]}
             />
@@ -221,9 +242,9 @@ function ProjectDialog() {
   const close = () => app.show(undefined)
   if (app.overlay === 'delete' && app.project)
     return (
-      <Modal title="이 프로젝트를 삭제할까요?" close={close}>
+      <Modal title="휴지통으로 이동할까요?" close={close}>
         <p className="sub">
-          ‘{app.project.title}’의 탐색과 실행 기록이 사라집니다. 원본 소스와 별도 첨부 파일은 유지됩니다.
+          ‘{app.project.title}’의 탐색과 실행 기록은 내 프로젝트의 휴지통에서 복원할 수 있습니다.
         </p>
         <div className="row end">
           <button className="ghost" onClick={close}>
@@ -231,15 +252,20 @@ function ProjectDialog() {
           </button>
           <button
             className="primary danger-fill"
+            disabled={!!app.saving || !!app.unsaved}
             onClick={() => app.safe(() => app.removeProject(app.project!.id))}
           >
-            프로젝트 삭제
+            휴지통으로 이동
           </button>
         </div>
       </Modal>
     )
   if (app.overlay === 'search') {
-    const found = app.projects.filter((p) => p.title.toLowerCase().includes(filter.toLowerCase()))
+    const found = app.projects.filter(
+      (p) =>
+        p.bucket !== 'trash' &&
+        (p.title + ' ' + (p.info?.caption ?? '')).toLowerCase().includes(filter.toLowerCase()),
+    )
     return (
       <Modal title="프로젝트 검색" close={close}>
         <input
@@ -340,7 +366,27 @@ function Shell() {
         <Toolbar />
         {app.unsaved && (
           <div role="alert" className="conflict">
-            저장하지 못했습니다. {app.unsaved}
+            <span>저장하지 못했습니다. {app.unsaved}</span>
+            {!app.conflict && (
+              <button
+                type="button"
+                className="textlink"
+                disabled={app.recovering}
+                onClick={() => app.safe(app.retrySave)}
+              >
+                다시 저장
+              </button>
+            )}
+            {app.conflict && (
+              <button
+                type="button"
+                className="textlink"
+                disabled={app.recovering}
+                onClick={() => app.safe(app.retainLocal)}
+              >
+                내 변경 보관 후 최신본 열기
+              </button>
+            )}
             <button
               className="textlink"
               onClick={() =>
@@ -349,8 +395,13 @@ function Shell() {
             >
               사본 내보내기
             </button>
-            <button className="textlink" onClick={() => location.reload()}>
-              새로고침
+            <button
+              className="textlink"
+              onClick={() => {
+                if (confirm('저장하지 않은 변경을 버리고 최신본을 열까요?')) location.reload()
+              }}
+            >
+              변경 버리기
             </button>
           </div>
         )}
@@ -366,7 +417,9 @@ function Shell() {
       </div>
       <Suspense fallback={<Busy />}>
         {app.overlay &&
-          (['settings', 'preferences', 'uploads'].includes(app.overlay) ? (
+          (app.overlay === 'checkpoints' && app.project ? (
+            <Checkpoints />
+          ) : ['settings', 'preferences', 'uploads'].includes(app.overlay) ? (
             <SettingsModal />
           ) : app.overlay === 'login' ? (
             <Login />

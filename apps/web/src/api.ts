@@ -1,4 +1,7 @@
 import {
+  editsBetween,
+  type Bucket,
+  type Checkpoint,
   isActive,
   ticketOf,
   type Job,
@@ -30,6 +33,7 @@ export class ClientError extends Error {
 export async function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
   const form = data instanceof FormData
   const owner = generation
+  const timeout = AbortSignal.timeout(path === 'uploads' ? 120000 : 45000)
   const r = await fetch('/api/' + path, {
     method,
     headers: {
@@ -38,7 +42,7 @@ export async function api<T>(path: string, method = 'GET', data?: unknown, signa
       ...(form || !data ? {} : { 'content-type': 'application/json' }),
     },
     body: form ? data : data ? JSON.stringify(data) : undefined,
-    signal,
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
   if (!r.ok) {
     const problem = await r.json().catch(() => ({}))
@@ -51,19 +55,38 @@ export async function api<T>(path: string, method = 'GET', data?: unknown, signa
 export const session = () => api<Session>('session')
 export const authenticate = (action: 'login' | 'register', email: string, password: string) =>
   api<Session>('auth/' + action, 'POST', { email, password })
-export const list = () => api<{ projects: ProjectInfo[] }>('projects')
+export const list = () => api<{ projects: ProjectInfo[] }>('projects?bucket=all')
 export const preferences = () => api<{ items: string[] }>('preferences')
 export const options = () => api<Options>('options')
 export const get = (id: string) => api<Project>('projects/' + encodeURIComponent(id))
 export const create = (title: string, state: Project['state']) =>
   api<Project>('projects', 'POST', { title, state })
-export const update = (p: Project) =>
-  api<Project>('projects/' + encodeURIComponent(p.id), 'PUT', {
-    title: p.title,
-    state: p.state,
+export function mutation(prior: Project, next: Project) {
+  if (prior.id !== next.id) throw new Error('저장 대상이 변경됐습니다.')
+  const edits = editsBetween(prior.state, next.state)
+  return { receipt: crypto.randomUUID(), title: next.title, revision: prior.revision, edits }
+}
+const pathFor = (id: string) => 'projects/' + encodeURIComponent(id)
+export const update = (id: string, body: ReturnType<typeof mutation>) =>
+  api<ProjectInfo>(pathFor(id), 'PATCH', body)
+export const fileProject = (
+  id: string,
+  change: { starred: boolean } | { bucket: Bucket; revision: number },
+) => api<ProjectInfo>(pathFor(id) + '/filing', 'PATCH', change)
+export const remove = (project: ProjectInfo) =>
+  api<void>(pathFor(project.id), 'DELETE', { revision: project.revision })
+const points = (id: string) => pathFor(id) + '/checkpoints'
+export const checkpoints = (id: string) => api<{ items: Checkpoint[] }>(points(id))
+export const savePoint = (p: Project, name: string, local = false) =>
+  api<Checkpoint>(points(p.id), 'POST', {
     revision: p.revision,
+    name,
+    ...(local ? { local: { title: p.title, state: p.state } } : {}),
   })
-export const remove = (id: string) => api<void>('projects/' + encodeURIComponent(id), 'DELETE')
+export const restorePoint = (p: Project, point: string) =>
+  api<Project>(points(p.id) + '/' + encodeURIComponent(point) + '/restore', 'POST', { revision: p.revision })
+export const removePoint = (project: string, point: string) =>
+  api<void>(points(project) + '/' + encodeURIComponent(point), 'DELETE')
 export const upload = (file: File) => {
   const body = new FormData()
   body.append('file', file)

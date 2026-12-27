@@ -15,7 +15,16 @@ import { noOptions, nav, failText, selectDefault, useNarrow } from './common.tsx
 import { example, samples, type Sample } from './samples.ts'
 
 type Overlay =
-  'account' | 'settings' | 'search' | 'login' | 'rename' | 'delete' | 'preferences' | 'uploads' | 'project'
+  | 'checkpoints'
+  | 'account'
+  | 'settings'
+  | 'search'
+  | 'login'
+  | 'rename'
+  | 'delete'
+  | 'preferences'
+  | 'uploads'
+  | 'project'
 type Front = 'home' | 'examples' | 'projects' | 'workspace'
 const anonymous: Session = { mode: 'self', user: null, canRegister: true, openrouter: false }
 export function useWorkbench() {
@@ -28,7 +37,7 @@ export function useWorkbench() {
   const [overlay, show] = useState<Overlay>()
   const [toast, setToast] = useState('')
   const [page, setPage] = useState<Front>('home')
-  const [online, setOnline] = useState(true)
+  const [online, setOnline] = useState(navigator.onLine)
   const [loaded, load] = useState(false)
   const [loading, busy] = useState(false)
   const [settings, setSettings] = useState(defaultSettings)
@@ -49,7 +58,13 @@ export function useWorkbench() {
   const [identity, setIdentity] = useState(0)
   const [sending, record] = useState<string[]>([])
   const activeJobs = useRef<Job[]>([])
-  const revision = useRef(1)
+  const base = useRef<Project | undefined>(undefined)
+  const version = useRef(0)
+  const outstanding = useRef<{ change: ReturnType<typeof api.mutation>; snapshot: Project } | undefined>(
+    undefined,
+  )
+  const [conflict, setConflict] = useState(false)
+  const [recovering, recoveringSet] = useState(false)
   const broken = useRef('')
   const save = useRef(Promise.resolve())
   const watchers = useRef(new Map<string, () => void>())
@@ -97,7 +112,11 @@ export function useWorkbench() {
     setJobs(runs)
     activeJobs.current = runs
     current.current = p
-    revision.current = p?.revision ?? 1
+    base.current = p
+    version.current++
+    outstanding.current = undefined
+    setConflict(false)
+    recoveringSet(false)
     broken.current = ''
     setUnsaved('')
     setProject(p)
@@ -210,6 +229,7 @@ export function useWorkbench() {
         .catch(() => {})
         .then(() => {
           if (!broken.current) void refresh(session)
+          else if (current.current) history.replaceState(null, '', '#p/' + current.current.id)
         })
     }
     if (!loaded) return
@@ -217,6 +237,28 @@ export function useWorkbench() {
     return () => removeEventListener('hashchange', handler)
   }, [loaded, session, compact])
   useEffect(() => toggle(!compact), [compact])
+  useEffect(() => {
+    const disconnect = () => setOnline(false)
+    const reconnect = () => {
+      if (!session.user && !navigator.onLine) return
+      void api
+        .session()
+        .then((s) => {
+          setOnline(true)
+          if (s.user?.id !== session.user?.id) {
+            clearAccount()
+            void bootstrap()
+          }
+        })
+        .catch(disconnect)
+    }
+    addEventListener('offline', disconnect)
+    addEventListener('online', reconnect)
+    return () => {
+      removeEventListener('offline', disconnect)
+      removeEventListener('online', reconnect)
+    }
+  }, [session])
   useEffect(() => {
     if (!saving && !unsaved) return
     const beforeUnload = (e: BeforeUnloadEvent) => {
@@ -290,50 +332,153 @@ export function useWorkbench() {
     return () => clearInterval(timer)
   }, [])
 
+  function rememberProject(info: ProjectInfo) {
+    setProjects((list) =>
+      [info, ...list.filter((m) => m.id !== info.id)].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    )
+  }
+  function register(p: Project) {
+    const { state: _, ...info } = p
+    rememberProject(info)
+  }
+  function markFailed(e: unknown) {
+    const problem = failText(e)
+    broken.current = problem
+    if (e instanceof api.ClientError && e.status === 409) setConflict(true)
+    if (e instanceof TypeError || !navigator.onLine) setOnline(false)
+    setUnsaved(problem)
+  }
+  async function deliver(next: Project, epoch: number) {
+    if (epoch !== version.current || !base.current || next.id !== base.current.id)
+      throw new Error('저장할 프로젝트가 바뀌었습니다.')
+    // If only the response was lost, replay exactly that receipt before sending newer edits.
+    for (let step = 0; step < 2; step++) {
+      const saved: Project = base.current!
+      if (!outstanding.current && saved.state === next.state && saved.title === next.title) return
+      const attempt: { change: ReturnType<typeof api.mutation>; snapshot: Project } = outstanding.current ?? {
+        snapshot: next,
+        change: api.mutation(saved, next),
+      }
+      outstanding.current = attempt
+      const info = await api.update(attempt.snapshot.id, attempt.change)
+      if (epoch !== version.current || current.current?.id !== info.id)
+        throw new Error('저장할 프로젝트가 바뀌었습니다.')
+      const snapshot: Project = { ...attempt.snapshot, ...info }
+      base.current = snapshot
+      const latest = current.current
+      current.current =
+        latest.state === attempt.snapshot.state && latest.title === attempt.snapshot.title
+          ? snapshot
+          : { ...latest, revision: info.revision }
+      setProject(current.current)
+      outstanding.current = undefined
+      rememberProject(info)
+      setOnline(true)
+      if (attempt.snapshot === next || (next.state === snapshot.state && next.title === snapshot.title))
+        return
+    }
+  }
   async function update(change: Partial<Workspace> | ((s: Workspace) => Workspace), title?: string) {
     const p = current.current
     if (!p) throw new Error('프로젝트를 열어주세요.')
     if (broken.current) throw new Error(broken.current)
     const state = typeof change === 'function' ? change(p.state) : patchWorkspace(p.state, change)
     const next = { ...p, title: title ?? p.title, state, updatedAt: now() }
-    if (new Blob([JSON.stringify(next)]).size > 6 * 1024 * 1024)
+    if (new Blob([JSON.stringify(next)]).size > 6 * 1024 * 1024 - 1024)
       throw new Error('작업 공간 용량을 초과합니다. 결과를 내보내거나 새 탐색을 시작하세요.')
     setProject(next)
     current.current = next
     if (p.id.startsWith('guest/')) return
+    const epoch = version.current
     setSaving((i) => i + 1)
     const pending = save.current
       .then(async () => {
-        if (current.current?.id !== p.id || broken.current) throw new Error('저장을 중단했습니다.')
-        const copy = await api.update({ ...next, revision: revision.current })
-        if (current.current?.id !== p.id) return
-        revision.current = copy.revision
-        current.current = { ...current.current, revision: copy.revision }
-        setProjects((list) => [
-          { id: copy.id, title: copy.title, updatedAt: copy.updatedAt, revision: copy.revision },
-          ...list.filter((m) => m.id !== copy.id),
-        ])
-      })
-      .catch((e) => {
-        if (current.current?.id === p.id) {
-          broken.current = failText(e)
-          setUnsaved(failText(e))
+        if (broken.current) throw new Error(broken.current)
+        try {
+          await deliver(next, epoch)
+        } catch (e) {
+          if (version.current === epoch) markFailed(e)
+          throw e
         }
-        throw e
       })
       .finally(() => {
-        if (current.current?.id === p.id) setSaving((i) => Math.max(0, i - 1))
+        if (version.current === epoch) setSaving((i) => Math.max(0, i - 1))
       })
     save.current = pending.catch(() => {})
     return pending
   }
+  async function retrySave() {
+    if (recovering || conflict) return
+    const epoch = version.current
+    recoveringSet(true)
+    try {
+      await save.current
+      const local = current.current
+      if (!local || version.current !== epoch) return
+      await deliver(local, epoch)
+      broken.current = ''
+      setUnsaved('')
+      setConflict(false)
+      notify('이 탭의 변경을 저장했습니다.')
+    } catch (e) {
+      if (version.current === epoch) markFailed(e)
+      throw e
+    } finally {
+      if (version.current === epoch) recoveringSet(false)
+    }
+  }
+  async function reloadWorkspace(p: Project) {
+    const epoch = version.current
+    const rows = await api.jobs(p.id, 'index')
+    const full = await api.details(rows, visibleTickets(p.state))
+    if (epoch !== version.current || current.current?.id !== p.id) return
+    loadProject(p, api.mergeJobs(rows, full))
+    register(p)
+    show(undefined)
+    setIdentity((v) => v + 1)
+    setOnline(true)
+  }
+  async function retainLocal() {
+    if (recovering || !current.current) return
+    const epoch = version.current
+    recoveringSet(true)
+    const local = current.current
+    try {
+      await save.current
+      if (version.current !== epoch) return
+      await api.savePoint(local, '충돌 사본 · ' + new Date().toLocaleString('ko-KR'), true)
+      if (version.current !== epoch) return
+      await reloadWorkspace(await api.get(local.id))
+      notify('내 변경을 저장 지점에 보관하고 최신 버전을 열었습니다.')
+    } finally {
+      if (version.current === epoch) recoveringSet(false)
+    }
+  }
+  async function restorePoint(id: string) {
+    const epoch = version.current
+    await save.current
+    const source = current.current
+    if (!source || epoch !== version.current || broken.current)
+      throw new Error('현재 변경을 먼저 저장하세요.')
+    const target = await api.restorePoint(source, id)
+    if (epoch !== version.current) return
+    try {
+      await reloadWorkspace(target)
+    } catch (e) {
+      markFailed(new api.ClientError('복원한 프로젝트를 다시 열어주세요.', 409))
+      throw e
+    }
+    notify('저장 지점을 복원했습니다. 복원 전 상태도 남아 있습니다.')
+  }
   async function persist(title: string, state: Workspace) {
+    if (broken.current) throw new Error(broken.current)
+    const epoch = version.current
+    await save.current
+    if (epoch !== version.current || broken.current) throw new Error('현재 작업을 먼저 확인하세요.')
     const p = await api.create(title, state)
+    if (epoch !== version.current) throw new Error('새 프로젝트는 내 프로젝트에서 확인하세요.')
     loadProject(p)
-    setProjects((prev) => [
-      { title: p.title, id: p.id, updatedAt: p.updatedAt, revision: p.revision },
-      ...prev,
-    ])
+    register(p)
     nav('p/' + p.id)
     setPage('workspace')
     return p
@@ -375,6 +520,8 @@ export function useWorkbench() {
     }
   }
   async function signOut() {
+    await save.current
+    if (broken.current) throw new Error('저장되지 않은 변경을 먼저 확인해 주세요.')
     await api.api('auth/logout', 'POST')
     api.bindAccount()
     clearAccount()
@@ -434,15 +581,33 @@ export function useWorkbench() {
     saveOnLogin.current = false
     show(undefined)
   }
-  async function removeProject(id: string) {
-    await api.remove(id)
-    setProjects((p) => p.filter((v) => v.id !== id))
-    if (current.current?.id === id) {
-      loadProject(undefined)
-      nav('home')
+  async function fileProject(p: ProjectInfo, change: Parameters<typeof api.fileProject>[1]) {
+    const latest = await api.fileProject(p.id, change)
+    rememberProject(latest)
+    if (current.current?.id === p.id) {
+      if (latest.bucket === 'trash') {
+        loadProject(undefined)
+        nav('projects')
+      } else {
+        current.current = { ...current.current, starred: latest.starred, bucket: latest.bucket }
+        setProject(current.current)
+      }
     }
-    notify('프로젝트를 삭제했습니다.')
+    return latest
+  }
+  async function removeProject(id: string) {
+    await save.current
+    const p = current.current
+    if (!p || p.id !== id || broken.current) throw new Error('현재 변경을 먼저 확인하세요.')
+    await fileProject(p, { bucket: 'trash', revision: p.revision })
+    notify('휴지통으로 이동했습니다. 내 프로젝트에서 복원할 수 있습니다.')
     show(undefined)
+  }
+  async function purgeProject(p: ProjectInfo) {
+    if (p.bucket !== 'trash') throw new Error('휴지통에서만 영구 삭제할 수 있습니다.')
+    await api.remove(p)
+    setProjects((list) => list.filter((item) => item.id !== p.id))
+    notify('프로젝트를 영구 삭제했습니다.')
   }
   async function submit(p: Payload, id?: string) {
     const target = id ?? current.current?.id
@@ -564,7 +729,14 @@ export function useWorkbench() {
     signOut,
     connections,
     refreshProjects,
+    fileProject,
+    purgeProject,
     removeProject,
+    retrySave,
+    retainLocal,
+    restorePoint,
+    conflict,
+    recovering,
     newBlank,
     saveSample,
     preferences,

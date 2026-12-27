@@ -133,7 +133,10 @@ export class Jobs {
   async list(user: string, project: string, params: unknown) {
     const { cursor, limit, view } = listQuery.parse(params)
     if (cursor !== undefined && !isUuid(cursor)) throw notFound()
-    const p = await this.db.query('SELECT 1 FROM idk_projects WHERE user_id=$1 AND id=$2', [user, project])
+    const p = await this.db.query(
+      "SELECT 1 FROM idk_projects WHERE user_id=$1 AND id=$2 AND bucket<>'trash'",
+      [user, project],
+    )
     if (!p.rowCount) throw notFound()
     if (view === 'index') {
       // Old rows are projected on demand. New runs have a compact, precomputed description.
@@ -183,10 +186,10 @@ export class Jobs {
     return transaction(this.db, async (db) => {
       // Lock in user, then project order. Independent HTTP retries never spend twice.
       await db.query('SELECT id FROM idk_users WHERE id=$1 FOR UPDATE', [user])
-      const p = await db.query('SELECT 1 FROM idk_projects WHERE user_id=$1 AND id=$2 FOR UPDATE', [
-        user,
-        project,
-      ])
+      const p = await db.query(
+        "SELECT 1 FROM idk_projects WHERE user_id=$1 AND id=$2 AND bucket<>'trash' FOR UPDATE",
+        [user, project],
+      )
       if (!p.rowCount) throw notFound()
       const existing = await db.query(
         `SELECT *, payload=$4::jsonb AS same FROM idk_runs

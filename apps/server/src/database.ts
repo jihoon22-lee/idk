@@ -121,6 +121,26 @@ const migrations = [
   CREATE TRIGGER idk_stamp_run BEFORE INSERT OR UPDATE OF payload,result ON idk_runs
   FOR EACH ROW EXECUTE FUNCTION idk_stamp_run();
   CREATE INDEX idk_runs_timeline ON idk_runs(project_id,created_at DESC,id DESC)`,
+  `ALTER TABLE idk_projects
+      ADD COLUMN starred boolean NOT NULL DEFAULT false,
+      ADD COLUMN bucket text NOT NULL DEFAULT 'active' CHECK(bucket IN ('active','archive','trash')),
+      ADD COLUMN overview jsonb,
+      ADD COLUMN receipt uuid,
+      ADD COLUMN receipt_digest text;
+   CREATE TABLE idk_checkpoints(
+     id uuid PRIMARY KEY,
+     user_id uuid NOT NULL,
+     project_id uuid NOT NULL,
+     revision bigint NOT NULL,
+     name text NOT NULL,
+     title text NOT NULL,
+     kind text NOT NULL CHECK(kind IN ('manual','recovery','automatic')),
+     state jsonb NOT NULL,
+     rounds integer NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+     FOREIGN KEY (user_id,project_id) REFERENCES idk_projects(user_id,id) ON DELETE CASCADE
+   );
+   CREATE INDEX idk_checkpoint_project ON idk_checkpoints(user_id,project_id,created_at DESC)`,
 ]
 
 export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise<T>): Promise<T> {

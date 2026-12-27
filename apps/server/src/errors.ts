@@ -23,7 +23,7 @@ export const conflict = () =>
   new ApiError(
     409,
     'REVISION_CONFLICT',
-    '다른 탭에서 변경된 내용이 있습니다. 현재 내용을 복사하고 새로고침하세요.',
+    '다른 탭에서 이 프로젝트를 변경했습니다. 현재 변경을 보관한 뒤 최신 내용을 열 수 있습니다.',
   )
 export const overQuota = (message: string) => new ApiError(429, 'QUOTA', message)
 export const tooLarge = () => new ApiError(413, 'SIZE_LIMIT', '파일 또는 요청 크기 제한을 초과했습니다.')
