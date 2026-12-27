@@ -1,3 +1,4 @@
+import Appearance from './Appearance.tsx'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -114,10 +115,13 @@ function Sidebar() {
           )}
         </div>
         <div className="side-foot">
-          <button className="nav-item" onClick={() => app.show(app.signed ? 'settings' : 'login')}>
-            <Settings />
-            설정
-          </button>
+          <div className="side-prefs">
+            <button className="nav-item" onClick={() => app.show(app.signed ? 'settings' : 'login')}>
+              <Settings />
+              설정
+            </button>
+            <Appearance />
+          </div>
           <button className="profile" onClick={() => app.show(app.signed ? 'settings' : 'login')}>
             <span className={'avatar' + (app.signed ? ' member' : '')}>
               {app.session.user?.email[0].toUpperCase() || <UserRound size={16} />}

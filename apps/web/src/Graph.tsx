@@ -1,3 +1,4 @@
+import { useDark } from './Appearance.tsx'
 import { useMemo, useRef, useState, useEffect } from 'react'
 import {
   Background,
@@ -58,6 +59,7 @@ export default function Graph({
   jobs: Job[]
   go: (round: string, canId: string) => void
 }) {
+  const dark = useDark()
   const [query, search] = useState('')
   const [index, move] = useState(0)
   const [path, focus] = useState(false)
@@ -252,6 +254,7 @@ export default function Graph({
       </div>
       <div className="graph-surface">
         <ReactFlow
+          forceColorMode={dark ? 'dark' : 'light'}
           nodes={nodes}
           edges={edges}
           onlyRenderVisibleElements={nodes.length > 70}
@@ -267,7 +270,7 @@ export default function Graph({
           }}
           onNodeClick={(_, node) => go(String(node.data.rid), node.id)}
         >
-          <Background gap={18} color="#cbc9d8" />
+          <Background gap={18} color={dark ? '#494957' : '#cbc9d8'} />
           <Controls showInteractive={false} />
         </ReactFlow>
         {!target && (

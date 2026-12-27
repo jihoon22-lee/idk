@@ -32,10 +32,10 @@
   gap: 12px;
 }
 .direct-draft {
-  border: 1px solid #dedde8;
+  border: 1px solid var(--edge);
   border-radius: 15px;
   padding: 6px 12px 8px;
-  background: white;
+  background: var(--surface);
   transition: border-color 0.2s;
 }
 .direct-draft:focus-within {
@@ -59,8 +59,8 @@
   color: var(--accent);
 }
 .direct-draft:nth-child(2n) .direct-head b {
-  background: #e1f6ef;
-  color: #087564;
+  background: var(--good-bg);
+  color: var(--good);
 }
 .direct-draft .direct-head input,
 .direct-draft textarea {
@@ -110,7 +110,7 @@
 .direct-footer {
   border-top: 1px solid var(--line);
   padding-top: 14px;
-  background: white;
+  background: var(--surface);
 }
 .direct-footer span {
   font-size: 12px;
@@ -120,7 +120,7 @@
   min-width: 150px;
 }
 .direct-error {
-  color: #9a3423;
+  color: var(--error);
   font-size: 14px;
 }
 @media (max-width: 660px) {

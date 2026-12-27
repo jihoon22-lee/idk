@@ -52,7 +52,7 @@
 }
 .notebook-title p {
   font-size: 14px;
-  color: #a83b1e;
+  color: var(--error);
 }
 .notebook-title small {
   color: var(--accent);
@@ -70,7 +70,7 @@
 }
 .notebook-draft textarea {
   resize: vertical;
-  background: #fff;
+  background: var(--surface);
 }
 .notebook-list-head {
   font-size: 14px;
@@ -103,9 +103,9 @@
   color: var(--muted);
 }
 .notebook-input {
-  background: white;
+  background: var(--surface);
   padding: 4px 5px 4px 12px;
-  border: 1px solid #dddbe7;
+  border: 1px solid var(--edge);
   border-radius: 11px;
 }
 .notebook-draft p {
@@ -118,7 +118,7 @@
   gap: 8px;
 }
 .notebook-results button {
-  border: 1px solid #e1e0e8;
+  border: 1px solid var(--edge);
   padding: 14px;
   border-radius: 13px;
   text-align: left;

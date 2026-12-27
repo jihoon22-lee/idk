@@ -1,3 +1,4 @@
+import { useDark } from '../Appearance.tsx'
 import { loader, Editor } from '@monaco-editor/react'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import worker from 'monaco-editor/editor/editor.worker.js?worker'
@@ -59,6 +60,7 @@ export default function MonacoPane({
   change: (v: string) => void
   identity: string
 }) {
+  const dark = useDark()
   return (
     <Editor
       key={identity + file}
@@ -70,7 +72,7 @@ export default function MonacoPane({
       }
       language={language(file)}
       value={value}
-      theme="idk-light"
+      theme={dark ? 'vs-dark' : 'idk-light'}
       onChange={(next) => change(next ?? '')}
       loading={<div className="bld-empty">편집기를 여는 중…</div>}
       options={{

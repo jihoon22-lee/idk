@@ -1,3 +1,4 @@
+import Appearance from './Appearance.tsx'
 import Usage from './Usage.tsx'
 import { useState, useEffect } from 'react'
 import {
@@ -396,6 +397,10 @@ export default function SettingsModal() {
           ))}
         </div>
       )}
+      <div className="appearance-line">
+        <span>화면 모드</span>
+        <Appearance />
+      </div>
       <div className="release-meta">
         idk v{RELEASE} · 프로토콜 {VERSION}
         {app.options.release && app.options.release !== RELEASE && (

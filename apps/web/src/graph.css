@@ -22,13 +22,13 @@
 }
 .graph-bar {
   padding: 10px 18px;
-  background: white;
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
   justify-content: space-between;
   flex-wrap: wrap;
 }
 .graph-find {
-  border: 1px solid #dfdde9;
+  border: 1px solid var(--edge);
   border-radius: 11px;
   height: 37px;
   max-width: min(450px, 100%);
@@ -73,14 +73,14 @@
   font-size: 13px;
   color: var(--muted);
   padding: 9px 16px;
-  background: white;
+  background: var(--surface);
   border-top: 1px solid var(--line);
 }
 .graph-status span:last-child {
   flex: none;
 }
 .graph .react-flow__node-default {
-  background: #fff;
+  background: var(--surface);
   color: var(--ink);
   width: 230px;
   padding: 13px 16px 15px;
@@ -139,7 +139,7 @@
   padding: 8px 12px;
   border-radius: 9px;
   background: var(--ink);
-  color: white;
+  color: var(--surface);
   white-space: nowrap;
 }
 .graph .react-flow__controls {

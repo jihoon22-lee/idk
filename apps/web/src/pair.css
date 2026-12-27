@@ -39,7 +39,7 @@
   height: 6px;
   width: clamp(96px, 15vw, 200px);
   accent-color: var(--accent);
-  background: #dedde5;
+  background: var(--inset);
   border-radius: 6px;
   overflow: hidden;
   border: 0;
@@ -48,7 +48,7 @@
   background: transparent;
 }
 .pair-progress progress::-webkit-progress-value {
-  background: var(--accent);
+  background: var(--solid);
   border-radius: 6px;
 }
 .pair-blind {
@@ -84,7 +84,7 @@
   border: 1px solid var(--line);
   padding: 3px 6px;
   border-radius: 10px;
-  background: white;
+  background: var(--surface);
 }
 .pair-stage {
   display: flex;
@@ -103,11 +103,11 @@
   min-height: 0;
   border-radius: 18px;
   overflow: hidden;
-  border: 1px solid #dcdbe5;
+  border: 1px solid var(--edge);
   box-shadow:
     0 1px 3px #1c154008,
     0 8px 18px #1c154004;
-  background: white;
+  background: var(--surface);
 }
 .pair-card header {
   padding: 10px 14px;
@@ -125,8 +125,8 @@
   color: var(--accent);
 }
 .pair-card:nth-child(2) header b {
-  background: #e1f6ef;
-  color: var(--mint);
+  background: var(--good-bg);
+  color: var(--good);
 }
 .pair-vote {
   width: min(100%, 750px);
@@ -136,8 +136,8 @@
 }
 .pair-vote input {
   font-size: 14px;
-  border: 1px solid #dedde8;
-  background: white;
+  border: 1px solid var(--edge);
+  background: var(--surface);
   width: 100%;
   border-radius: 11px;
   height: 39px;
@@ -166,7 +166,7 @@
 }
 .pair-vote button:hover,
 .pair-switch button:hover {
-  background: #ebeaf2;
+  background: var(--inset);
 }
 .pair-vote .pair-action {
   flex: 1;
@@ -174,7 +174,7 @@
 }
 .pair-vote .one,
 .pair-switch button:first-child[aria-pressed='true'] {
-  background: var(--accent);
+  background: var(--solid);
   color: white;
 }
 .pair-vote .two,
@@ -196,7 +196,7 @@
   border-radius: 24px;
   border: 1px solid var(--line);
   padding: clamp(18px, 3vw, 38px);
-  background: white;
+  background: var(--surface);
 }
 .pair-badge {
   color: var(--accent);
@@ -214,7 +214,7 @@
   align-items: center;
   text-align: left;
   border-radius: 14px;
-  border: 1px solid #dedde7;
+  border: 1px solid var(--edge);
   padding: 16px;
   gap: 14px;
   min-width: 0;
@@ -248,14 +248,14 @@
   border-color: var(--accent);
 }
 .pair-rank[aria-pressed='true'] {
-  background: #f7f5ff;
+  background: var(--soft-accent);
 }
 .pair-bar,
 .pair-bar span {
   display: block;
   border-radius: 6px;
   height: 5px;
-  background: #e7e6ee;
+  background: var(--inset);
 }
 .pair-bar {
   margin-top: 9px;
@@ -265,7 +265,7 @@
 }
 .pair-rank[aria-pressed='true'] .pair-bar span,
 .pair-rank[aria-pressed='true'] i {
-  background: var(--accent);
+  background: var(--solid);
   color: white;
 }
 .pair-next {
@@ -334,7 +334,7 @@
   }
   .pair-switch button {
     flex: 1;
-    background: #e7e6ed;
+    background: var(--inset);
     font-size: 13px;
     height: 34px;
     border-radius: 10px;

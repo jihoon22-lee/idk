@@ -1,7 +1,7 @@
 .shell.workspace {
   height: 100dvh;
   overflow: hidden;
-  --ground: #f6f6f9;
+  --ground: var(--backdrop);
 }
 .workspace .main-shell,
 .studio,
@@ -64,8 +64,8 @@
 .run-head b {
   font-size: 11px;
   border-radius: 6px;
-  background: #e8e6f0;
-  color: #5b576d;
+  background: var(--inset);
+  color: var(--body);
   padding: 2px 6px;
 }
 .discovery-actions > .icon-btn {
@@ -96,7 +96,7 @@
   min-height: 58px;
 }
 .round-number {
-  color: #716b84;
+  color: var(--muted);
   font-size: 13px;
   gap: 4px;
   font-weight: 600;
@@ -112,8 +112,8 @@
 .letters button {
   font-size: 12px;
   font-weight: 630;
-  background: #ececf2;
-  color: #686578;
+  background: var(--inset);
+  color: var(--muted);
   border-radius: 8px;
   position: relative;
   width: 27px;
@@ -151,10 +151,10 @@
 }
 .candidate {
   flex: 1 0 min(366px, 96%);
-  border: 1px solid #e2e1ea;
+  border: 1px solid var(--edge);
   overflow: hidden;
   box-shadow: 0 2px 4px #1e0c3804;
-  background: white;
+  background: var(--surface);
   border-radius: 16px;
   scroll-snap-align: center;
   position: relative;
@@ -166,7 +166,7 @@
   box-shadow: 0 0 0 2px #946dfa45;
 }
 .candidate.rejected {
-  background: #fafafa;
+  background: var(--soft);
   border-style: dashed;
 }
 .candidate-head {
@@ -209,7 +209,7 @@
 .candidate-head .icon-btn {
   height: 29px;
   width: 29px;
-  color: #716f80;
+  color: var(--muted);
 }
 .candidate-head .icon-btn svg {
   height: 16px;
@@ -251,8 +251,8 @@
   height: 16px;
 }
 .candidate-foot .icon-btn:hover[aria-label='이 방향 제외'] {
-  color: #bf4159;
-  background: #feedef;
+  color: var(--error);
+  background: var(--error-bg);
 }
 .preview {
   overflow: hidden;
@@ -261,7 +261,7 @@
 .preview-tools {
   gap: 6px;
   padding: 6px 12px;
-  background: #fcfcfe;
+  background: var(--soft);
   border-bottom: 1px solid var(--line);
 }
 .preview-tools .inline {
@@ -283,7 +283,7 @@
   background: none;
   border: 0;
   cursor: pointer;
-  color: #656370;
+  color: var(--body);
 }
 .pick-hint {
   display: flex;
@@ -297,7 +297,7 @@
   box-shadow: 0 2px 10px #110f281a;
   padding: 6px 11px;
   white-space: nowrap;
-  background: var(--accent);
+  background: var(--solid);
   color: white;
   font-size: 12px;
   z-index: 3;
@@ -338,7 +338,7 @@
 }
 .studio-main > .history,
 .notes.visible {
-  background: white;
+  background: var(--surface);
   padding: 15px;
   gap: 12px;
   width: 326px;
@@ -378,11 +378,11 @@
 }
 .note-group h3 {
   margin: 0 0 7px;
-  color: #615e6e;
+  color: var(--body);
 }
 .note {
   min-width: 0;
-  background: #f6f5fb;
+  background: var(--soft);
   margin: 6px 0;
   display: flex;
   gap: 7px;
@@ -417,7 +417,7 @@
 }
 .hypothesis {
   padding: 11px;
-  background: #fff9ea;
+  background: var(--caution-bg);
   border-radius: 11px;
   margin-bottom: 6px;
 }
@@ -428,7 +428,7 @@
   margin-bottom: 16px;
 }
 .prompt-bubble {
-  background: #f0edff;
+  background: var(--soft-accent);
   border-radius: 11px 11px 0 11px;
   padding: 10px 13px;
   white-space: pre-line;
@@ -446,7 +446,7 @@
 }
 .reply-bubble span {
   display: block;
-  color: #676370;
+  color: var(--muted);
   margin-top: 3px;
 }
 .composer.mini {
@@ -526,7 +526,7 @@
   border-top: 1px solid var(--line);
   flex: none;
   max-height: 44%;
-  background: white;
+  background: var(--surface);
   position: relative;
   z-index: 4;
 }
@@ -537,7 +537,7 @@
   gap: 15px;
   min-height: 38px;
   padding-inline: 18px;
-  color: #6a6779;
+  color: var(--muted);
 }
 .run-head button {
   font-size: 12px;
@@ -583,7 +583,7 @@
     monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  background: #f6f6f9;
+  background: var(--soft);
   padding: 12px;
   border-radius: 9px;
   margin: 10px 0;
@@ -594,7 +594,7 @@
 .graph .react-flow__node-default {
   width: 213px;
   text-align: left;
-  border-color: #dedbe8;
+  border-color: var(--edge);
   box-shadow: 0 1px 5px #27144f0c;
   border-radius: 13px;
   padding: 12px 16px;
@@ -607,7 +607,7 @@
 }
 .graph .react-flow__node-default.here {
   border-color: #9373fb;
-  background: #f6f2ff;
+  background: var(--soft-accent);
 }
 .graph .react-flow__node-default.dropped {
   opacity: 0.6;
@@ -653,7 +653,7 @@
   margin-bottom: 12px;
 }
 .paper .lede {
-  color: #757181;
+  color: var(--muted);
   margin: 12px 0 24px;
   line-height: 1.7;
 }
@@ -673,7 +673,7 @@
   margin: 16px 0;
   padding: 0 16px;
   border-left: 3px solid #cdc3f4;
-  color: #5e526e;
+  color: var(--body);
 }
 .paper code {
   padding: 2px 4px;
@@ -682,7 +682,7 @@
   font-size: 0.91em;
 }
 .paper a {
-  color: #5535ce;
+  color: var(--link);
   text-underline-offset: 4px;
   text-decoration: underline;
 }
@@ -696,7 +696,7 @@
   align-items: flex-start;
   gap: 7px;
   font-size: 13px;
-  color: #625e70;
+  color: var(--body);
   width: 100%;
   text-align: left;
   border-radius: 8px;
@@ -807,7 +807,7 @@
 }
 .bar-line > div {
   border-radius: 20px;
-  background: #f1edf8;
+  background: var(--inset);
 }
 .bar-line i {
   display: block;
@@ -997,7 +997,7 @@
 }
 
 .impact-warning {
-  background: #fff5df;
+  background: var(--caution-bg);
   margin: 0 18px 12px;
   display: flex;
   align-items: center;
@@ -1005,7 +1005,7 @@
   padding: 6px 12px;
   gap: 9px;
   border-radius: 12px;
-  color: #78501b;
+  color: var(--caution);
   flex-shrink: 0;
 }
 .impact-warning span {
@@ -1015,7 +1015,7 @@
   font-size: 12px;
 }
 .candidate-head .icon-btn.warn {
-  color: #a7631b;
+  color: var(--caution);
 }
 
 .screen-props,
@@ -1033,7 +1033,7 @@
 .screen-props input[type='color'] {
   width: 40px;
   height: 29px;
-  background: white;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 1px;
@@ -1174,7 +1174,7 @@
   gap: 6px;
 }
 .impact-link svg {
-  color: #7660c4;
+  color: var(--link);
 }
 .hypothesis button + button {
   margin-left: 10px;
@@ -1255,13 +1255,13 @@
   scrollbar-width: thin;
 }
 .recommended strong {
-  color: #5334c2;
+  color: var(--link);
 }
 .recommended p {
   margin-top: 6px;
 }
 .recommended p b {
-  color: #6543d2;
+  color: var(--link);
   margin-right: 5px;
 }
 @container (max-width:510px) {
@@ -1284,7 +1284,7 @@
   transform: translateX(-50%);
   padding: 8px 14px;
   border-radius: 24px;
-  color: white;
+  color: var(--surface);
   background: var(--ink);
   white-space: nowrap;
   font-size: 13px;
@@ -1304,12 +1304,12 @@
   padding: 8px 0;
   position: sticky;
   top: -12px;
-  background: white;
+  background: var(--surface);
   z-index: 1;
   border-bottom: 1px solid var(--line);
 }
 .run-filter label {
-  border: 1px solid #dddce7;
+  border: 1px solid var(--edge);
   border-radius: 10px;
   min-width: 146px;
   flex: 1;
@@ -1336,8 +1336,8 @@
 }
 .run-filter .seg b {
   font-size: 11px;
-  color: #aa381d;
-  background: #ffece6;
+  color: var(--error);
+  background: var(--error-bg);
   padding-inline: 4px;
   border-radius: 6px;
 }

@@ -68,7 +68,7 @@
 .usage-chart i:after {
   content: '';
   height: 3px;
-  background: #dedde7;
+  background: var(--inset);
 }
 .usage-chart button:hover span,
 .usage-chart button[aria-pressed='true'] span {
@@ -122,7 +122,7 @@
   border-radius: 6px;
   overflow: hidden;
   width: 100%;
-  background: #e7e6ee;
+  background: var(--inset);
   accent-color: var(--accent);
   border: 0;
 }
@@ -134,7 +134,7 @@
   border-radius: 6px;
 }
 .quota.near small {
-  color: #963618;
+  color: var(--error);
 }
 .quota.near progress::-webkit-progress-value {
   background: #c54c28;

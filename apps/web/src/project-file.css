@@ -35,13 +35,13 @@
   line-height: 1.65;
 }
 .file-sheet [role='alert'] {
-  color: #953324;
+  color: var(--error);
 }
 .file-scopes button,
 .file-pick {
   flex: 1;
   justify-content: center;
-  border: 1px solid #dedde8;
+  border: 1px solid var(--edge);
   border-radius: 12px;
   padding: 13px 5px;
   font-size: 14px;
@@ -55,13 +55,13 @@
 .file-scopes button[aria-pressed='true'],
 .file-pick:hover {
   background: var(--soft-accent);
-  color: #5534c6;
+  color: var(--link);
   border-color: #9276ef;
 }
 .file-pick {
   flex-direction: column;
   border: 1.5px dashed #c2b4f6;
-  background: #faf9ff;
+  background: var(--soft-accent);
   padding: 20px;
 }
 .file-sheet details {
