@@ -53,6 +53,22 @@ export const formatIcon = {
 }
 const supported =
   'image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.pdf,.docx,.log,.xml,.ts,.tsx,.js,.jsx,.go,.py,.java,.c,.cpp,.rs,.css,.html,.sql,.yaml'
+// Keep unsubmitted input in the originating exploration. A late attachment upload
+// closes over its original key even after navigating to another round.
+function useRoundField<T>(key: string, initial: T) {
+  const [values, store] = useState(() => new Map<string, T>())
+  const get = (map: Map<string, T>) => (map.has(key) ? map.get(key)! : initial)
+  function set(change: T | ((previous: T) => T)) {
+    store((old) => {
+      const next = typeof change === 'function' ? (change as (v: T) => T)(get(old)) : change
+      const map = new Map(old)
+      if (next === initial || (Array.isArray(next) && !next.length)) map.delete(key)
+      else map.set(key, next)
+      return map
+    })
+  }
+  return [get(values), set] as const
+}
 export default function Composer({
   nested = false,
   request,
@@ -71,21 +87,22 @@ export default function Composer({
   const app = useApp()
   const state = nested ? app.project?.state : undefined
   const current = state && activeRound(state)
-  const [text, change] = useState('')
+  const scope = current?.id ?? ''
+  const [text, change] = useRoundField(scope, '')
   const value = nested ? text : app.draft
   function set(v: string) {
     if (nested) change(v)
     else app.setDraft(v)
   }
-  const [kind, setKind] = useState<Format>()
+  const [kind, setKind] = useRoundField<Format | undefined>(scope, undefined)
   const KindIcon = kind ? formatIcon[kind] : Compass
-  const [files, setFiles] = useState<Attachment[]>([])
-  const [urls, setUrls] = useState<string[]>([])
+  const [files, setFiles] = useRoundField<Attachment[]>(scope, [])
+  const [urls, setUrls] = useRoundField<string[]>(scope, [])
   const [urlForm, editUrl] = useState(false)
-  const [url, setUrl] = useState('')
-  const [uploading, spin] = useState(false)
-  const [settings, custom] = useState<Settings>()
-  const prefs = selectDefault(settings ?? state?.settings ?? app.settings, app.options)
+  const [url, setUrl] = useRoundField(scope, '')
+  const [uploading, spin] = useRoundField(scope, false)
+  const [settings, custom] = useRoundField<Pick<Settings, 'strategy' | 'count'> | undefined>(scope, undefined)
+  const prefs = selectDefault({ ...(state?.settings ?? app.settings), ...settings }, app.options)
   const [plan, showPlan] = useState<Request>()
   const input = useRef<HTMLInputElement>(null)
   const area = useRef<HTMLTextAreaElement>(null)
@@ -283,7 +300,6 @@ export default function Composer({
                   selected: n === (prefs.strategy === 'single' ? 1 : prefs.count),
                   run: () =>
                     custom({
-                      ...prefs,
                       count: n,
                       strategy: n === 1 ? 'single' : prefs.strategy === 'single' ? 'varied' : prefs.strategy,
                     }),
@@ -354,11 +370,13 @@ export default function Composer({
             urls={forgets(plan.action) ? [] : urls}
             close={() => showPlan(undefined)}
             onStarted={() => {
-              set('')
-              setKind(undefined)
-              setFiles([])
-              setUrls([])
-              custom(undefined)
+              if (!nested || plan !== request) {
+                set('')
+                setKind(undefined)
+                setFiles([])
+                setUrls([])
+                custom(undefined)
+              }
               showPlan(undefined)
               if (plan.action !== 'discuss') onStarted?.()
             }}

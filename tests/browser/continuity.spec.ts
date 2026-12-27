@@ -265,3 +265,54 @@ test('the notebook brings back pending checks and prints only the selected recor
   await expect(p.locator('.candidate')).toHaveCount(1)
   await expect(p.locator('.candidate-name')).toContainText('나의 하루 일정')
 })
+
+test('pending text and an upload resolving after navigation remain in their original exploration', async ({
+  page: p,
+}) => {
+  await openExample(p)
+  await button(p, '의견과 고정').click()
+  const draft = p.getByLabel('의견과 다음 요청')
+  await draft.fill('이 글은 원래 탐색에만 남아요.')
+  let latch!: () => void
+  const release = new Promise<void>((r) => {
+    latch = r
+  })
+  let received!: () => void
+  const started = new Promise<void>((r) => {
+    received = r
+  })
+  await p.route('**/api/uploads', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const result = await route.fetch()
+    expect(result.ok()).toBeTruthy()
+    received()
+    await release
+    await route.fulfill({ response: result })
+  })
+  await p
+    .locator('.notes')
+    .getByLabel('파일 선택', { exact: true })
+    .setInputFiles({ name: 'first-only.md', mimeType: 'text/markdown', buffer: Buffer.from('LOCAL_ONLY') })
+  await started
+  const f = card(p).frameLocator('iframe').frameLocator('iframe')
+  await button(card(p), '화면 일부 수정').click()
+  await f.locator('#name').click()
+  const panel = p.getByRole('dialog')
+  await panel.getByLabel('표시할 문구').fill('저녁 산책')
+  await button(panel, '새 버전으로 저장').click()
+  await expect(p.locator('.round-number')).toContainText('2차')
+  latch()
+  await expect(draft).toHaveValue('')
+  await expect(p.locator('.notes .attachment-strip')).toHaveCount(0)
+  await draft.fill('두 번째 탐색의 메모')
+  await button(p, '탐색 이력').click()
+  await p.locator('.history>button').last().click()
+  await expect(draft).toHaveValue('이 글은 원래 탐색에만 남아요.')
+  await expect(p.locator('.notes .attachment-strip')).toContainText('first-only.md')
+  await button(p, '탐색 이력').click()
+  await p.locator('.history>button').filter({ hasText: '2 ·' }).click()
+  await expect(draft).toHaveValue('두 번째 탐색의 메모')
+  await expect(p.locator('.notes .attachment-strip')).toHaveCount(0)
+  const result = await p.request.get('/api/projects/' + new URL(p.url()).hash.slice(3))
+  expect(JSON.stringify((await result.json()).state)).not.toContain('이 글은 원래 탐색')
+})
