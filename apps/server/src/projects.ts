@@ -337,12 +337,13 @@ export function projectRoutes(app: FastifyInstance, s: Services, historyBytes: n
   app.delete('/api/projects/:id', async (req, reply) => {
     const user = await s.requireUser(req)
     const id = objectId(req.params)
-    const purge = z.object({ revision: rev.optional() }).parse(req.body ?? {})
     await transaction(s.sql, async (db) => {
       const p = await locked(db, user.id, id, true)
-      if (purge.revision !== undefined && (p.bucket !== 'trash' || p.revision !== purge.revision))
-        throw conflict()
       await requireIdle(db, user.id, id)
+      if (p.bucket !== 'trash')
+        throw new ApiError(409, 'TRASH_REQUIRED', '프로젝트를 먼저 휴지통으로 옮겨 주세요.')
+      const { revision } = z.strictObject({ revision: rev }).parse(req.body)
+      if (p.revision !== revision) throw conflict()
       await db.query('DELETE FROM idk_projects WHERE user_id=$1 AND id=$2', [user.id, id])
     })
     return reply.code(204).send()

@@ -268,7 +268,10 @@ test('public accounts, project snapshots, conflict handling and user-approved pr
     items: ['concise'],
   })
   assert.deepEqual((await b.call('GET', '/api/preferences')).json(), { items: [] })
-  assert.equal((await a.call('DELETE', path)).statusCode, 204)
+  assert.equal((await a.call('DELETE', path)).statusCode, 409)
+  const deleted = await a.call('PATCH', path + '/filing', { bucket: 'trash', revision: 2 })
+  assert.equal(deleted.statusCode, 200)
+  assert.equal((await a.call('DELETE', path, { revision: deleted.json().revision })).statusCode, 204)
   assert.equal((await a.call('GET', path)).statusCode, 404)
 })
 
@@ -541,7 +544,15 @@ test('per-user limits cover backlog and daily work even across deleted projects'
   assert.equal(start.statusCode, 202)
   assert.equal((await a.call('POST', path, job())).statusCode, 429)
   await a.call('POST', '/api/runs/' + start.json().id + '/cancel')
-  assert.equal((await a.call('DELETE', '/api/projects/' + p.id)).statusCode, 204)
+  const deleted = await a.call('PATCH', '/api/projects/' + p.id + '/filing', {
+    bucket: 'trash',
+    revision: p.revision,
+  })
+  assert.equal(deleted.statusCode, 200)
+  assert.equal(
+    (await a.call('DELETE', '/api/projects/' + p.id, { revision: deleted.json().revision })).statusCode,
+    204,
+  )
   const next = await a.project()
   assert.equal((await a.call('POST', '/api/projects/' + next.id + '/runs', job())).statusCode, 429)
 })
@@ -839,7 +850,9 @@ test('history limits prevent new writes but preserve saved state and allow expli
   assert.equal(result.json().code, 'QUOTA')
   assert.equal((await a.call('GET', path)).json().revision, p.revision)
   assert.equal((await a.call('POST', path + '/runs', job())).statusCode, 429)
-  assert.equal((await a.call('DELETE', path)).statusCode, 204)
+  const deleted = await a.call('PATCH', path + '/filing', { bucket: 'trash', revision: p.revision })
+  assert.equal(deleted.statusCode, 200)
+  assert.equal((await a.call('DELETE', path, { revision: deleted.json().revision })).statusCode, 204)
 })
 
 test('server shutdown never marks an in-flight task complete or replays its instruction', async (t) => {
@@ -1198,6 +1211,8 @@ test('favorites, archive, trash, restore and explicit permanent deletion respect
   assert.equal((await a.call('DELETE', path, { revision: 3 })).statusCode, 409)
   assert.equal((await a.call('GET', path + '/checkpoints')).json().items[0].name, 'first')
   assert.equal((await a.call('PATCH', filing, { bucket: 'trash', revision: 4 })).json().revision, 5)
+  assert.equal((await a.call('DELETE', path)).statusCode, 400)
+  assert.equal((await a.call('DELETE', path, { revision: 3 })).statusCode, 409)
   assert.equal((await a.call('DELETE', path, { revision: 5 })).statusCode, 204)
   assert.equal((await sql.query('SELECT * FROM idk_checkpoints')).rowCount, 0)
 })
