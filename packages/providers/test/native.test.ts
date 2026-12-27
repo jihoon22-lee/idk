@@ -1,6 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { generate, probe, type ProviderConfig, type ProviderId } from '../src/index.ts'
+import {
+  configFromEnv,
+  generate,
+  listProviders,
+  probe,
+  type ProviderConfig,
+  type ProviderId,
+} from '../src/index.ts'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -139,4 +146,88 @@ test('probe catches missing binary, timeout and invalid JSON without exposing di
   const response = await probe(invalid, 'acp')
   assert.equal(response.status, 'error')
   assert.doesNotMatch(JSON.stringify(response), /fixture-diagnostics/)
+})
+
+test('optional Claude SDK uses the chosen CLI with its dedicated key and a disposable home', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'idk-optional-sdk-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const env = {
+    IDK_HARNESSES: 'claude_sdk',
+    IDK_CLAUDE_SDK_DIR: folder,
+    IDK_CLAUDE_SDK_BIN: process.execPath,
+    IDK_CLAUDE_SDK_MODELS: 'sdk-fixture',
+    ANTHROPIC_API_KEY: 'must-not-be-implicitly-used',
+    IDK_CLAUDE_API_KEY: 'another-account',
+    HOME: '/unrelated-home',
+    CLAUDE_CONFIG_DIR: '/user-config',
+    DATABASE_URL: 'unrelated-do-not-forward',
+  }
+  await writeFile(
+    join(folder, 'package.json'),
+    JSON.stringify({ name: '@anthropic-ai/claude-agent-sdk', version: '1.2.3' }),
+  )
+  await writeFile(
+    join(folder, 'sdk.mjs'),
+    `
+    import assert from 'node:assert/strict'
+    export function query({prompt,options:o}){
+      assert.equal(o.env.HOME,process.cwd())
+      assert.equal(o.env.CLAUDE_CONFIG_DIR,process.cwd()+'/.claude')
+      assert.equal(o.env.DATABASE_URL,undefined)
+      assert.equal(o.permissionMode,'dontAsk')
+      assert.equal(o.maxTurns,1)
+      assert.equal(o.persistSession,false)
+      assert.equal(o.strictMcpConfig,true)
+      assert.deepEqual(o.tools,[])
+      assert.deepEqual(o.settingSources,[])
+      assert.equal(o.pathToClaudeCodeExecutable, process.execPath)
+      return {
+        async initializationResult(){
+          assert.equal(o.env.ANTHROPIC_API_KEY, o.model ? 'fixture-only-key' : undefined)
+          assert.equal((await o.canUseTool('shell')).behavior,'deny')
+        },
+        async *[Symbol.asyncIterator](){
+          assert.equal(o.model,'sdk-fixture')
+          assert.equal(o.effort,'high')
+          for await(const p of prompt){
+            assert.equal(p.message.content[0].type,'image')
+            assert.equal(p.message.content[1].text,'질문')
+            yield {type:'stream_event',event:{delta:{type:'text_delta',text:'답변'}}}
+            yield {type:'result',result:'답변',subtype:'success',stop_reason:'end_turn',usage:{input_tokens:5,output_tokens:2}}
+          }
+        },
+        close(){}
+      }
+    }
+  `,
+  )
+  assert.equal(configFromEnv(env).connections.claude_sdk, undefined)
+  const cfg = configFromEnv({ ...env, IDK_CLAUDE_SDK_API_KEY: 'fixture-only-key' })
+  const description = JSON.stringify(listProviders(cfg))
+  assert.ok(!description.includes(folder) && !description.includes('fixture-only-key'))
+  assert.deepEqual(await probe(cfg, 'claude_sdk'), {
+    id: 'claude_sdk',
+    version: '1.2.3',
+    available: true,
+    status: 'handshake',
+  })
+  let answer = ''
+  const result = await generate(
+    cfg,
+    {
+      provider: 'claude_sdk',
+      model: 'sdk-fixture',
+      prompt: '질문',
+      reasoning: 'high',
+      images: [{ mimeType: 'image/png', data: 'YWJj' }],
+    },
+    {
+      signal: AbortSignal.timeout(15_000),
+      onDelta: (chunk) => {
+        answer += chunk
+      },
+    },
+  )
+  assert.equal(answer, '답변')
+  assert.deepEqual(result, { text: '답변', model: 'sdk-fixture', usage: { input: 5, output: 2 } })
 })

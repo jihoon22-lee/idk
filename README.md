@@ -40,7 +40,7 @@ docker compose up --build -d --wait
 연결한 계정으로만 실제 AI 요청을 보냅니다. 공급자 오류가 발생하면 성공한 후보를 남겨 두고 실패한 후보만 다시 요청할 수 있습니다. 재접속 시 저장된 실행을 확인하며 결과가 불확실한 유료 호출을 임의로 반복하지 않습니다.
 
 - 직접 API는 OpenAI, Anthropic, Gemini, OpenRouter 및 OpenAI 호환 서버를 지원합니다.
-- 사용자의 실행 환경에서 Codex, Claude Code, OpenCode, Pi, OMP와 ACP 실행기를 연결할 수 있습니다. 지원 기능과 실제 계정 권한을 [공급자 안내](docs/providers.md)에서 확인하세요.
+- 사용자의 실행 환경에서 Codex, Claude Code와 Claude Agent SDK, OpenCode, Pi, OMP와 ACP 실행기를 연결할 수 있습니다. 지원 기능과 실제 계정 권한을 [공급자 안내](docs/providers.md)에서 확인하세요.
 - 후보에서 생성한 프로그램에는 모델 API 키나 실행기 연결 토큰을 넣지 않습니다. 로컬 실행은 Docker의 격리된 사본에서, 클라우드는 설정된 Vercel Sandbox에서 수행합니다. 파일 선택과 원본 반영은 각각 확인합니다.
 - 개인 실행기에 [게시 대상](docs/execution.md#검토한-결과-게시)을 등록하면 검증한 소스를 새 Git 브랜치로 보내거나 정적 화면을 전용 사이트에 공개할 수 있습니다. 게시 직전에 실행기 터미널에서 대상을 승인합니다.
 - 공개 모드는 개인별 계정과 저장 공간을 제공합니다. 운영자가 설정한 저장·실행 자원 한도와 사용자가 부담하는 AI 비용은 별개입니다. [공개 모드 구성과 운영 범위](docs/self-host.md#원격-접속과-공개판)를 확인하세요.

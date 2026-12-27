@@ -1,4 +1,5 @@
 import { accessSync, constants, statSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { delimiter, isAbsolute, join } from 'node:path'
 import {
   ids,
@@ -12,6 +13,7 @@ import {
 const names: Record<ProviderId, string> = {
   codex: 'Codex',
   claude: 'Claude Code',
+  claude_sdk: 'Claude Agent SDK',
   opencode: 'OpenCode',
   pi: 'Pi',
   omp: 'OMP',
@@ -123,7 +125,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ProviderCon
       continue
     }
     if (!enabled.includes(id)) continue
-    const file = env[prefix + '_BIN'] || (id !== 'acp' ? id : '')
+    const file = env[prefix + '_BIN'] || (id === 'claude_sdk' ? 'claude' : id !== 'acp' ? id : '')
     const binary = file && resolveBinary(file, env)
     if (!binary) continue
     let args: string[] = []
@@ -157,6 +159,30 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ProviderCon
     const explicitKey = env[prefix + '_API_KEY']
     if (explicitKey && id === 'codex') childEnv.OPENAI_API_KEY = explicitKey
     if (explicitKey && id === 'claude') childEnv.ANTHROPIC_API_KEY = explicitKey
+    if (id === 'claude_sdk') {
+      const folder = env.IDK_CLAUDE_SDK_DIR
+      if (!folder || !isAbsolute(folder) || !explicitKey?.trim()) continue
+      try {
+        if (!statSync(join(folder, 'sdk.mjs')).isFile() || !statSync(join(folder, 'package.json')).isFile())
+          continue
+      } catch {
+        continue
+      }
+      // A user-installed SDK is loaded only by a fresh, narrowly configured subprocess.
+      connections[id] = {
+        binary: process.execPath,
+        args: [fileURLToPath(new URL('./claude-sdk.mjs', import.meta.url)), folder, binary],
+        env: {
+          PATH: childEnv.PATH,
+          LANG: childEnv.LANG,
+          NODE_EXTRA_CA_CERTS: childEnv.NODE_EXTRA_CA_CERTS,
+          SSL_CERT_FILE: childEnv.SSL_CERT_FILE,
+          ANTHROPIC_API_KEY: explicitKey.trim(),
+        },
+        models: models.length ? models : ['default'],
+      }
+      continue
+    }
     connections[id] = { binary, args, env: childEnv, models: models.length ? models : ['default'] }
   }
   for (const id of ids) {
@@ -182,8 +208,17 @@ export function capabilitiesFor(id: ProviderId): Capabilities {
     cancel: true,
     resume: false,
     usage: id !== 'acp',
-    cost: ['claude', 'openrouter', 'pi', 'omp', 'opencode'].includes(id),
-    reasoning: ['codex', 'pi', 'claude', 'openai', 'anthropic', 'gemini', 'openrouter'].includes(id),
+    cost: ['claude', 'claude_sdk', 'openrouter', 'pi', 'omp', 'opencode'].includes(id),
+    reasoning: [
+      'codex',
+      'pi',
+      'claude',
+      'claude_sdk',
+      'openai',
+      'anthropic',
+      'gemini',
+      'openrouter',
+    ].includes(id),
     tokenLimit: id in apis,
   }
 }

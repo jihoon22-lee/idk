@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 bindings=()
+if [[ -n "${IDK_TEST_SDK_PREFIX:-}" ]]; then
+  test -f "$IDK_TEST_SDK_PREFIX/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs"
+  bindings+=(--ro-bind "$IDK_TEST_SDK_PREFIX/node_modules" /sdk/node_modules)
+fi
 for tool in node codex claude opencode pi omp; do
   path="$(command -v "$tool")" || { echo "missing $tool" >&2; exit 2; }
   exe="$(readlink -f "$path")"

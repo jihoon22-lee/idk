@@ -1,6 +1,7 @@
 export const ids = [
   'codex',
   'claude',
+  'claude_sdk',
   'opencode',
   'pi',
   'omp',

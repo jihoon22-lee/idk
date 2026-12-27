@@ -88,6 +88,15 @@ async function native(
       return withChild(conn, codexArgs, {}, !req, opts.signal, (p) => codex(p, opts, req))
     case 'claude':
       return withChild(conn, claudeArgs(req), {}, !req, opts.signal, (p) => claude(p, opts, req))
+    case 'claude_sdk':
+      return withChild(
+        conn,
+        [...(conn.args ?? []), req?.model ?? '', req?.reasoning ?? ''],
+        {},
+        !req,
+        opts.signal,
+        (p) => claude(p, opts, req),
+      )
     case 'pi':
       return withChild(conn, piArgs(req), {}, !req, opts.signal, (p) => pi(p, opts, req))
     case 'omp':

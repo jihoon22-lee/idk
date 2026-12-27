@@ -232,8 +232,9 @@ export default function SettingsModal() {
           <details className="options-detail">
             <summary>하네스와 직접 API 구성</summary>
             <p>
-              개인 실행기 또는 직접 관리하는 서버에서 IDK_HARNESSES에 codex, claude, opencode, pi, omp 중
-              사용할 도구를 지정하세요. 실행기마다 기존 로그인을 사용합니다.
+              개인 실행기 또는 직접 관리하는 서버에서 IDK_HARNESSES에 codex, claude, claude_sdk, opencode, pi,
+              omp, acp 중 사용할 도구를 지정하세요. Claude Agent SDK는 별도 설치 경로와 전용 API 키가
+              필요합니다.
             </p>
             <p>
               직접 연결은 OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY 또는 IDK_COMPATIBLE_BASE_URL과

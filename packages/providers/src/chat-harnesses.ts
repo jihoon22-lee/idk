@@ -138,7 +138,7 @@ export async function claude(p: ProcessChannel, opts: GenerationOptions, req?: I
   for await (const event of p.messages()) {
     if (event.type === 'control_response' && obj(event.response).request_id === '1' && !started) {
       if (obj(event.response).subtype !== 'success') throw new ProviderError('refused')
-      if (!req) return {}
+      if (!req) return { version: obj(event.response).version }
       started = true
       p.send({
         type: 'user',

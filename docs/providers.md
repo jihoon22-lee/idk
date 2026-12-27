@@ -46,14 +46,15 @@ export IDK_COMPATIBLE_MODELS=local-model
 
 실행기를 설치한 본인의 PC에서 도구 자체의 인증과 모델 선택을 먼저 마친다. `IDK_HARNESSES`에 쉼표로 허용한 실행기만 노출한다. 예를 들어 `IDK_HARNESSES=codex,claude,opencode,pi,omp`를 사용한다. CLI 검색에는 절대 경로인 PATH 항목을 사용한다. `IDK_<ID 대문자>_BIN`에 실행 파일 경로를 직접 지정해도 된다.
 
-| ID         | 연결과 한계                                                                                                                                                                |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codex`    | [App Server](https://learn.chatgpt.com/docs/app-server) 표준입출력, 임시 읽기 전용 스레드, 셸·앱·플러그인 비활성화                                                         |
-| `claude`   | [Claude Code](https://code.claude.com/docs/en/headless) stream-json, 세션 저장과 도구 비활성화                                                                             |
-| `opencode` | [OpenCode v2](https://opencode.ai/docs/build/api)의 임시 로컬 서버, 전체 도구 거부 규칙 확인, 명시 모델은 `provider/model`                                                 |
-| `pi`       | [Pi RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md), 도구·확장 비활성화, 명시 모델은 `provider/model` 권장                          |
-| `omp`      | [OMP ACP](https://github.com/can1357/oh-my-pi/blob/main/docs/cli-reference.md), 도구 비활성화                                                                              |
-| `acp`      | [ACP v1](https://agentclientprotocol.com/protocol/session-setup) 표준입출력, `IDK_ACP_BIN` 필수, `IDK_ACP_ARGS`는 선택적인 JSON 문자열 배열. 예컨대 `["acp","--no-tools"]` |
+| ID           | 연결과 한계                                                                                                                                                                |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `codex`      | [App Server](https://learn.chatgpt.com/docs/app-server) 표준입출력, 임시 읽기 전용 스레드, 셸·앱·플러그인 비활성화                                                         |
+| `claude`     | [Claude Code](https://code.claude.com/docs/en/headless) stream-json, 세션 저장과 도구 비활성화                                                                             |
+| `claude_sdk` | 별도로 설치한 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript)의 `query`, 임시 사용자 폴더와 전용 API 키 사용                                      |
+| `opencode`   | [OpenCode v2](https://opencode.ai/docs/build/api)의 임시 로컬 서버, 전체 도구 거부 규칙 확인, 명시 모델은 `provider/model`                                                 |
+| `pi`         | [Pi RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md), 도구·확장 비활성화, 명시 모델은 `provider/model` 권장                          |
+| `omp`        | [OMP ACP](https://github.com/can1357/oh-my-pi/blob/main/docs/cli-reference.md), 도구 비활성화                                                                              |
+| `acp`        | [ACP v1](https://agentclientprotocol.com/protocol/session-setup) 표준입출력, `IDK_ACP_BIN` 필수, `IDK_ACP_ARGS`는 선택적인 JSON 문자열 배열. 예컨대 `["acp","--no-tools"]` |
 
 - `IDK_<ID 대문자>_MODELS`를 생략하면 실행기 자체의 `default`를 사용한다. 명시한 CLI의 모델, 구독과 부가 호출 정책은 해당 도구의 설정을 확인한다.
 - `OPENAI_API_KEY`와 `ANTHROPIC_API_KEY`를 직접 API용으로 설정해도 하네스에 자동 전달하지 않는다. 해당 실행기에 직접 키를 제공할 경우 `IDK_CODEX_API_KEY` 또는 `IDK_CLAUDE_API_KEY`를 별도로 지정한다.
@@ -61,6 +62,23 @@ export IDK_COMPATIBLE_MODELS=local-model
 - 하네스 실행은 하나의 요청마다 별도 임시 폴더에서 시작한다. 허용된 클라이언트가 직접 수행하는 파일·터미널 요청은 없으며, ACP 권한 요청은 거절한다. 하네스 자체는 로컬 사용자의 권한을 가지므로 실행 파일과 실행기별 설정은 신뢰할 수 있는 것만 사용한다. 임시 폴더는 OS 보안 경계가 아니다.
 - [Claude Code 사용 조건](https://code.claude.com/docs/en/legal-and-compliance)과 [OpenAI의 호스트별 인증 안내](https://developers.openai.com/siwc/token-sharing-open-source)를 확인한다. 개인 하네스의 인증을 다른 사용자의 요청에 사용하지 않는다.
 - idk는 실행기 세션 ID를 복사해 이전 요청을 재전송하지 않는다. 탐색 이력과 결정 사항으로 다음 요청을 만든다. 직접 모델 API만 출력 토큰 상한을 지정할 수 있다. 취소 시 idk는 HTTP 연결 또는 자신이 만든 하네스 프로세스 그룹을 종료한다. 원격 모델이 이미 처리한 토큰은 과금될 수 있다.
+
+### Claude Agent SDK를 별도로 사용하기
+
+`claude`는 CLI를 직접 사용하고 `claude_sdk`는 사용자가 설치한 SDK와 Claude Code 실행 파일을 함께 사용한다. 각 연결은 별개로 선택한다. idk의 실행기 배포 파일에 SDK나 Claude Code를 묶지 않는다. SDK를 사용할 PC에서 해당 패키지의 라이선스와 [인증 및 사용 조건](https://code.claude.com/docs/en/legal-and-compliance)을 확인한다.
+
+아래는 Claude Code 2.1.358이 설치된 환경에서 검사한 조합이다. 사용자 소유의 신뢰하는 설치 경로만 지정한다. SDK는 그 실행기의 전용 키를 사용할 수 있다.
+
+```bash
+sdk_home="$HOME/.local/share/idk-claude-sdk"
+npm install --prefix "$sdk_home" --omit=optional --ignore-scripts @anthropic-ai/claude-agent-sdk@0.3.358
+export IDK_HARNESSES=claude,claude_sdk
+export IDK_CLAUDE_SDK_DIR="$sdk_home/node_modules/@anthropic-ai/claude-agent-sdk"
+export IDK_CLAUDE_SDK_BIN="$(command -v claude)"
+export IDK_CLAUDE_SDK_MODELS=claude-sonnet-4-6
+```
+
+`IDK_CLAUDE_SDK_API_KEY`를 해당 프로세스의 비밀 관리 기능으로 지정한다. SDK 경로와 전용 키가 설정되지 않으면 SDK 연결은 비활성화된다. 일반 `ANTHROPIC_API_KEY`, CLI에 지정한 키나 로그인 프로필을 이 연결에 사용하지 않는다. 매 요청에 임시 홈을 만들고 세션 저장, 도구 실행과 외부 플러그인을 끈다. 시안 하나당 한 번의 응답을 요청한다. 지원하지 않는 버전이거나 초기화가 실패하면 해당 요청의 실패로 기록한다.
 
 ## PC의 개인 실행기 연결
 
@@ -103,4 +121,5 @@ URL을 직접 첨부한 요청은 `generate`로 해당 참고 페이지를 읽�
 - `node --import tsx --test packages/providers/test/*.test.ts tests/runner/bridge.test.ts`로 합성 데이터, 루프백 HTTP와 WebSocket, ACP 대역을 검증한다.
 - `node --import tsx --test tests/runner/paired.test.ts`는 임시 PostgreSQL과 실제 공개 모드 서버, 개인 실행기를 연결한다. 로컬 PostgreSQL 서버 도구가 필요하다. 두 사용자 계정의 분리, 파일 전송 동의, 중복 방지, 응답 도중 취소와 연결 해제를 검사한다.
 - `bash packages/providers/test/native-smoke.sh`는 Linux에서 bubblewrap과 다섯 실행 파일을 사용한다. 격리된 홈과 외부망이 차단된 루프백 네트워크에서 하네스 협상과 모델 요청·응답을 검사한다. 필요 실행 파일이 없으면 실패하며 유료 모델이나 운영 계정은 호출하지 않는다.
+- 추가로 별도 설치한 SDK를 확인하려면 `IDK_TEST_SDK_PREFIX="$sdk_home" bash packages/providers/test/native-smoke.sh`를 사용한다. 검사 전용 설치 경로의 `node_modules`만 읽기 전용으로 연결한다. Claude Agent SDK 0.3.358과 Claude Code 2.1.358 조합으로 초기화와 모의 멀티모달 응답을 확인했다.
 - WSL2에서 Codex 0.180.0, Claude Code 2.1.358, OpenCode 2.6.7, Pi 1.11.0, OMP 19.8.11의 실제 실행기와 모의 모델로 텍스트와 PNG 입력의 도착, 한글 응답과 사용량을 확인했다. Pi의 단일 실행 파일 배포판에서는 버전 확인과 이미지 처리를 위해 실행 파일 옆의 `package.json`과 `photon_rs_bg.wasm`이 필요하다. 이 확인은 실제 공급자 과금, 사용 중인 인증 상태와 모델별 추론 품질을 검증하지 않는다.

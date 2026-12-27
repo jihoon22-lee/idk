@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
@@ -164,11 +165,16 @@ for (const [path, value] of Object.entries(files)) {
   await mkdir(join(name, '..'), { recursive: true })
   await writeFile(name, typeof value === 'string' ? value : JSON.stringify(value))
 }
+const sdkDirectory = '/sdk/node_modules/@anthropic-ai/claude-agent-sdk'
+const sdkInstalled = existsSync(sdkDirectory + '/sdk.mjs')
 const config = configFromEnv({
   PATH: process.env.PATH,
   HOME: home,
   XDG_CONFIG_HOME: join(home, 'config'),
-  IDK_HARNESSES: 'codex,claude,opencode,pi,omp',
+  IDK_HARNESSES: 'codex,claude,opencode,pi,omp,claude_sdk',
+  IDK_CLAUDE_SDK_DIR: sdkDirectory,
+  IDK_CLAUDE_SDK_API_KEY: key,
+  IDK_CLAUDE_SDK_MODELS: 'claude-sonnet-4-6',
   IDK_CODEX_MODELS: 'fixture',
   IDK_CLAUDE_MODELS: 'claude-sonnet-4-6',
   IDK_PI_MODELS: 'local/fixture',
@@ -181,16 +187,25 @@ Object.assign(config.connections.claude!.env!, {
   ANTHROPIC_BASE_URL: base,
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
 })
+if (sdkInstalled) {
+  assert.ok(config.connections.claude_sdk)
+  Object.assign(config.connections.claude_sdk.env!, { ANTHROPIC_BASE_URL: base })
+}
 Object.assign(config.connections.pi!.env!, { PI_CODING_AGENT_DIR: join(home, 'pi') })
 Object.assign(config.connections.omp!.env!, { PI_CODING_AGENT_DIR: join(home, 'omp') })
 for (const item of listProviders(config)) {
+  if (item.id === 'claude_sdk' && !sdkInstalled) continue
   if (item.kind !== 'harness' || item.id === 'acp') continue
   const id = item.id
   try {
-    const version = execFileSync(config.connections[id]!.binary!, ['--version'], {
-      encoding: 'utf8',
-      timeout: 10000,
-    }).match(/\d+\.\d+\.\d+\b/)?.[0]
+    const version = execFileSync(
+      id === 'claude_sdk' ? '/cli/claude' : config.connections[id]!.binary!,
+      ['--version'],
+      {
+        encoding: 'utf8',
+        timeout: 10000,
+      },
+    ).match(/\d+\.\d+\.\d+\b/)?.[0]
     assert.ok(version && version !== '0.0.0', id + ' version unavailable')
     const before = requests.length
     const status = await probe(config, id)
@@ -212,7 +227,7 @@ for (const item of listProviders(config)) {
     assert.equal(result.text.trim(), answer)
     assert.equal(result.usage?.input, 12)
     assert.equal(result.usage?.output, 8)
-    console.log(id, version, 'OK handshake + mock multimodal inference', result.usage)
+    console.log(id, status.version ?? version, 'OK handshake + mock multimodal inference', result.usage)
   } catch (e) {
     process.exitCode = 1
     console.log(id, 'failed', String(e))
