@@ -1,3 +1,4 @@
+import { usageRoutes } from './usage.ts'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import Fastify from 'fastify'
@@ -105,6 +106,7 @@ export async function createServer(options: ServerOptions) {
       return { ok: true }
     })
     await auth.routes(app)
+    usageRoutes(app, services, cfg.quotas)
     credentials.routes(app, services, options.exchangeOpenRouter)
     uploads.routes(app, services)
     projectRoutes(app, services, cfg.quotas.historyBytes)

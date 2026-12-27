@@ -169,6 +169,7 @@ const migrations = [
    $$;
    CREATE TRIGGER idk_index_project BEFORE INSERT OR UPDATE OF state ON idk_projects
    FOR EACH ROW EXECUTE FUNCTION idk_index_project()`,
+  `CREATE INDEX idk_runs_owner_date ON idk_runs(user_id,created_at DESC)`,
 ]
 
 export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise<T>): Promise<T> {

@@ -1316,3 +1316,63 @@ test('a build or apply and its candidate commit together, including when the fir
   )
   assert.equal((await a.call('GET', url + '/runs')).json().runs.length, 2)
 })
+
+test('usage is owner-only, counts daily reservations and distinguishes unknown costs from zero', async (t) => {
+  const { client, sql } = await fixture(t, { env: { IDK_RUNS_PER_DAY: '5' } })
+  const a = client(),
+    b = client()
+  assert.equal((await b.call('GET', '/api/usage')).statusCode, 401)
+  await a.signup()
+  await b.signup('other-billing@example.test')
+  const project = await a.project()
+  const path = '/api/projects/' + project.id + '/runs'
+  const values = [
+    { input: 5, output: 2, costUsd: 0 },
+    { input: 11, output: 6, costUsd: 0.25 },
+    { input: 3 },
+    undefined,
+  ]
+  for (const [i, value] of values.entries()) {
+    const run = (await a.call('POST', path, job({ goal: 'UNSHARED_REQUEST' }))).json()
+    if (i === 3) continue
+    await sql.query('UPDATE idk_runs SET result=$2,status=$3 WHERE id=$1', [
+      run.id,
+      { ...generated, usage: value },
+      i === 2 ? 'unknown' : 'succeeded',
+    ])
+    if (i === 1) await sql.query('UPDATE idk_runs SET overview=NULL WHERE id=$1', [run.id])
+  }
+  const info = await a.call('GET', '/api/usage')
+  assert.equal(info.statusCode, 200, info.body)
+  const data = info.json()
+  assert.equal(data.today, 4)
+  assert.equal(data.projects, 1)
+  assert.equal(data.active, 1)
+  assert.equal(data.limits.daily, 5)
+  assert.equal(data.uploads, 0)
+  assert.ok(data.history >= 12 * 1024 * 1024)
+  assert.doesNotMatch(info.body, /UNSHARED_REQUEST|owner@example|Ready|payload/)
+  assert.deepEqual(data.recent, [
+    {
+      date: data.date,
+      total: 4,
+      generated: 4,
+      costUsd: 0.25,
+      reportedCost: 2,
+      input: 19,
+      output: 8,
+      reportedTokens: 2,
+      succeeded: 2,
+      failed: 0,
+      unknown: 1,
+      cancelled: 0,
+    },
+  ])
+  const other = (await b.call('GET', '/api/usage')).json()
+  assert.equal(other.today, 0)
+  assert.equal(other.history, 0)
+  assert.equal(other.projects, 0)
+  assert.deepEqual(other.recent, [])
+  await sql.query("UPDATE idk_runs SET created_at=now()-interval '31 days' WHERE project_id=$1", [project.id])
+  assert.deepEqual((await a.call('GET', '/api/usage')).json().recent, [])
+})

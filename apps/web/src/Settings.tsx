@@ -1,3 +1,4 @@
+import Usage from './Usage.tsx'
 import { useState, useEffect } from 'react'
 import {
   ArrowRight,
@@ -52,7 +53,7 @@ function ListProvider({ p }: { p: Connection }) {
 export default function SettingsModal() {
   const app = useApp()
   const isProject = app.page === 'workspace' && !!app.project
-  const [tab, setTab] = useState<'연결' | '실행' | '내 선호' | '파일'>(
+  const [tab, setTab] = useState<'연결' | '실행' | '내 선호' | '파일' | '사용량'>(
     app.overlay === 'preferences' ? '내 선호' : app.overlay === 'uploads' ? '파일' : '연결',
   )
   const [local, setLocal] = useState(isProject ? app.project!.state.settings : app.settings)
@@ -86,13 +87,19 @@ export default function SettingsModal() {
   }
   return (
     <Modal title="설정" close={close} wide>
-      <div className="seg full">
-        {(['연결', '실행', '내 선호', '파일'] as const).map((t) => (
-          <button key={t} onClick={() => setTab(t)} className={t === tab ? 'active' : ''}>
+      <div className="seg full settings-views">
+        {(['연결', '실행', '내 선호', '파일', '사용량'] as const).map((t) => (
+          <button
+            key={t}
+            aria-pressed={t === tab}
+            onClick={() => setTab(t)}
+            className={t === tab ? 'active' : ''}
+          >
             {t}
           </button>
         ))}
       </div>
+      {tab === '사용량' && <Usage />}
       {tab === '연결' && (
         <div className="form-stack">
           <div className="row">

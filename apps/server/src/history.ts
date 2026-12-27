@@ -1,4 +1,4 @@
-import type { PoolClient } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { overQuota } from './errors.ts'
 
 export const MAX_RESULT_BYTES = 12 * 1024 ** 2
@@ -14,6 +14,15 @@ export async function checkHistory(
   bytes: number,
   replacing?: string,
 ) {
+  const used = await historyUsage(db, user, replacing)
+  if (used + bytes > capacity) {
+    throw overQuota(
+      '프로젝트와 실행 이력의 저장 한도를 초과했습니다. 진행 중인 실행이 끝나면 다시 시도하거나 불필요한 프로젝트를 정리해 주세요.',
+    )
+  }
+}
+
+export async function historyUsage(db: Pool | PoolClient, user: string, replacing?: string) {
   const query = await db.query(
     `SELECT
     (SELECT coalesce(sum(pg_column_size(state)+coalesce(pg_column_size(catalog),0)),0) FROM idk_projects
@@ -25,9 +34,5 @@ export async function checkHistory(
       FROM idk_runs WHERE user_id=$1) AS reserved`,
     [user, replacing ?? null, RUN_RESERVATION],
   )
-  if (Number(query.rows[0].reserved) + bytes > capacity) {
-    throw overQuota(
-      '프로젝트와 실행 이력의 저장 한도를 초과했습니다. 진행 중인 실행이 끝나면 다시 시도하거나 불필요한 프로젝트를 정리해 주세요.',
-    )
-  }
+  return Number(query.rows[0].reserved)
 }

@@ -1,3 +1,4 @@
+export type { UsageReport } from './usage.ts'
 export { applyEdits, editsBetween, allowedKey, type Edit } from './delta.ts'
 import { z } from 'zod'
 
