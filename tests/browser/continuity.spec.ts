@@ -1,3 +1,4 @@
+import { login } from './identity.ts'
 import { test, expect, type Page, type Locator } from '@playwright/test'
 import { join } from 'node:path'
 
@@ -5,13 +6,7 @@ const button = (p: Page | Locator, name: string) => p.getByRole('button', { name
 const card = (p: Page, i = 0) => p.locator('.candidate').nth(i)
 const saved = (p: Page) => expect(p.locator('.save-info')).toHaveText('저장됨')
 async function openExample(p: Page) {
-  await p.goto('/')
-  await button(p, '로그인').click()
-  const modal = p.getByRole('dialog')
-  await modal.getByLabel('이메일').fill('acceptance@example.test')
-  await modal.getByLabel('비밀번호').fill('test-only-local-passphrase')
-  await modal.locator('form.auth .primary').click()
-  await expect(button(p, '실행 설정')).toBeVisible()
+  await login(p)
   await p.goto('/#guest/trip')
   await button(p, '내 공간에 저장').click()
   await expect(p).toHaveURL(/#p\/[a-f\d-]+$/)

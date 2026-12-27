@@ -1,3 +1,4 @@
+import { login } from './identity.ts'
 import { test, expect, type Page, type Locator } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -32,16 +33,6 @@ async function shot(p: Page, name: string) {
   if (!evidence) return
   await p.evaluate(() => document.fonts.ready)
   await p.screenshot({ path: join(evidence, name + '.png'), animations: 'disabled' })
-}
-async function login(p: Page) {
-  await p.goto('/')
-  await button(p, '로그인').click()
-  const auth = dialog(p)
-  await auth.getByLabel('이메일').fill('acceptance@example.test')
-  await auth.getByLabel('비밀번호').fill('test-only-local-passphrase')
-  await auth.locator('form.auth .primary').click()
-  await expect(auth).toBeHidden()
-  await expect(button(p, '실행 설정')).toBeVisible()
 }
 // A workspace also owns a hidden file input while the hash change is being handled.
 // Wait for the destination composer and check the actual upload, not just the local chip.
