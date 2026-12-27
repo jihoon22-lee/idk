@@ -40,6 +40,19 @@ async function login(p: Page) {
   await expect(auth).toBeHidden()
   await expect(button(p, '실행 설정')).toBeVisible()
 }
+// A workspace also owns a hidden file input while the hash change is being handled.
+// Wait for the destination composer and check the actual upload, not just the local chip.
+async function uploadHome(p: Page, file: { name: string; mimeType: string; buffer: Buffer }) {
+  const home = p.locator('main.home .prompt-max')
+  await expect(home.getByLabel('새 탐색 요청')).toBeVisible()
+  const accepted = p.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/uploads',
+  )
+  await home.getByLabel('파일 선택', { exact: true }).setInputFiles(file)
+  expect((await accepted).status()).toBe(201)
+  await expect(home.locator('.attachment-strip')).toContainText(file.name)
+}
 async function prompt(p: Page, goal: string) {
   await p.getByLabel('새 탐색 요청').fill(goal)
   await button(p, '탐색 계획 열기').click()
@@ -144,10 +157,7 @@ test('screenshot to parallel proposals, pin a real element, mix, confirm, reload
 }) => {
   await login(p)
   const image = await p.screenshot()
-  await p
-    .getByLabel('파일 선택')
-    .setInputFiles({ name: 'idk-home.png', mimeType: 'image/png', buffer: image })
-  await expect(p.locator('.attachment-strip')).toContainText('idk-home.png')
+  await uploadHome(p, { name: 'idk-home.png', mimeType: 'image/png', buffer: image })
   await prompt(p, 'CHECK_SCREENSHOT idk 첫 화면을 더 명확하게 바꿔 줘.')
   await start(p)
   await expect(p.locator('.candidate iframe')).toHaveCount(3)
@@ -258,12 +268,11 @@ test('personal writing, research and weighted decisions work independently of co
   await expect(p.locator('.paper')).toContainText('산책길입니다.')
   expect((await getProject(p)).state.rounds).toHaveLength(2)
   await button(p, '작업 공간').click()
-  await p.getByLabel('파일 선택').setInputFiles({
+  await uploadHome(p, {
     name: 'research.md',
     mimeType: 'text/markdown',
     buffer: Buffer.from('원자료 · 2026년 기준 2회 실험.'),
   })
-  await expect(p.locator('.attachment-strip')).toContainText('research.md')
   await prompt(p, '첨부된 원자료를 조사해 줘.')
   await start(p, 1)
   await expect(p.locator('.paper')).toContainText('반복 테스트')
