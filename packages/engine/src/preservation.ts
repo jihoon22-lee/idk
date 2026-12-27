@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { selectAll } from 'css-select'
-import { DomUtils, parseDocument } from 'htmlparser2'
+import { isTag, isText, type Element as Tag } from 'domhandler'
+import { parseDocument } from 'htmlparser2'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import type { Artifact, ElementPin, Generation } from '@idk/contracts'
 
@@ -148,7 +149,6 @@ export function prepareMaterial(
 
 type Root = ReturnType<typeof parseDocument>
 type Node = Root['children'][number]
-type Tag = Parameters<typeof DomUtils.getAttributeValue>[0]
 type Document = { source: string; root: Root }
 type Patch = { start: number; end: number; text: string }
 type Target = { selector: string; snapshot: Document; tag: Tag }
@@ -188,7 +188,7 @@ function parse(source: string): Document {
   })
   const visit = (children: Node[], level: number) => {
     checkSize(level <= 100)
-    for (const node of children) if (DomUtils.isTag(node)) visit(node.children, level + 1)
+    for (const node of children) if (isTag(node)) visit(node.children, level + 1)
   }
   visit(root.children, 0)
   return { source, root }
@@ -206,7 +206,7 @@ function target(pin: ElementPin): Target {
   const [tag] = snapshot.root.children
   if (
     !tag ||
-    !DomUtils.isTag(tag) ||
+    !isTag(tag) ||
     snapshot.root.children.length !== 1 ||
     omitted.has(tag.name) ||
     tag.startIndex !== 0 ||
@@ -235,7 +235,7 @@ function selected(doc: Document, selector: string) {
   for (const step of selector.split(' > ').slice(1)) {
     const part = /^([\w-]+):nth-child\(([1-9]\d*)\)$/.exec(step)
     if (!part) return
-    const entries = scope.children.filter(DomUtils.isTag)
+    const entries = scope.children.filter(isTag)
     let i = 0
     if (implicit) {
       while (entries[i] && /^(?:head|base|link|meta|title|script|style|template)$/.test(entries[i].name)) i++
@@ -252,12 +252,12 @@ function selected(doc: Document, selector: string) {
 // these with a sanitized copy, nor import executable code from a pin.
 function children(tag: Tag) {
   return tag.children.filter((n) =>
-    DomUtils.isTag(n) ? !omitted.has(n.name) : DomUtils.isText(n) && !/^\s*\n\s*$/.test(n.data),
+    isTag(n) ? !omitted.has(n.name) : isText(n) && !/^\s*\n\s*$/.test(n.data),
   )
 }
 const bound = /^(?:id|data-.+|name|for|href|action|formaction|xlink:href)$/i
 function carriesBehavior(node: Node): boolean {
-  if (!DomUtils.isTag(node)) return false
+  if (!isTag(node)) return false
   return (
     omitted.has(node.name) ||
     Object.entries(node.attribs).some(([k, v]) => runtimeAttribute(k, v) || bound.test(k)) ||
@@ -334,7 +334,7 @@ function fix(doc: Document, live: Tag, pin: Document, want: Tag, patches: Patch[
     before.length === after.length &&
     before.every((n, i) => {
       const next = after[i]
-      return DomUtils.isTag(n) ? DomUtils.isTag(next) && n.name === next.name : DomUtils.isText(next)
+      return isTag(n) ? isTag(next) && n.name === next.name : isText(next)
     })
   if (!sameShape) {
     if (live.children.some(carriesBehavior) || want.children.some(carriesBehavior))
@@ -345,8 +345,8 @@ function fix(doc: Document, live: Tag, pin: Document, want: Tag, patches: Patch[
   for (let i = 0; i < before.length; i++) {
     const current = before[i],
       expected = after[i]
-    if (DomUtils.isTag(current) && DomUtils.isTag(expected)) fix(doc, current, pin, expected, patches)
-    else if (DomUtils.isText(current) && DomUtils.isText(expected) && current.data !== expected.data) {
+    if (isTag(current) && isTag(expected)) fix(doc, current, pin, expected, patches)
+    else if (isText(current) && isText(expected) && current.data !== expected.data) {
       patches.push({
         start: current.startIndex!,
         end: current.endIndex! + 1,
@@ -379,7 +379,7 @@ function dynamicOnly(nodes: Tag[]) {
       n.name !== 'title' &&
       n.name !== 'noscript' &&
       (['img', 'input', 'button', 'a', 'video', 'canvas', 'select'].includes(n.name) ||
-        n.children.some((c) => DomUtils.isText(c) && c.data.trim())),
+        n.children.some((c) => isText(c) && c.data.trim())),
   )
 }
 
@@ -464,7 +464,7 @@ export function ensurePins(g: Generation, a: Artifact): { artifact: Artifact; wa
       }
       if (!live) hold('고정한 화면 요소를 찾을 수 없습니다. 선택자를 확인하거나 고정을 해제하세요.')
       for (let node = live.parent; node; node = node.parent) {
-        if (DomUtils.isTag(node) && ['template', 'noscript', 'iframe', 'object'].includes(node.name))
+        if (isTag(node) && ['template', 'noscript', 'iframe', 'object'].includes(node.name))
           hold('고정한 요소를 실제 화면의 HTML에서 확인할 수 없습니다.')
       }
       if (selectAll<Node, Tag>('img,video,audio,canvas', goal.snapshot.root.children).length)

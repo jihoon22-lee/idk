@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { get } from 'node:https'
 import { isIP } from 'node:net'
 import ip from 'ipaddr.js'
-import { parseHTML } from 'linkedom'
+import { parseDocument } from 'htmlparser2'
 import { unzipSync } from 'fflate'
 import type { Citation, RunInput } from '@idk/contracts'
 const maxBytes = 1_500_000
@@ -14,6 +14,65 @@ export function publicAddress(address: string) {
   } catch {
     return false
   }
+}
+const skipArticle = new Set([
+  'script',
+  'style',
+  'noscript',
+  'svg',
+  'footer',
+  'nav',
+  'aside',
+  'form',
+  'template',
+  'iframe',
+  'object',
+])
+const blockArticle =
+  /^(article|main|section|h[1-6]|p|div|br|hr|li|dt|dd|tr|td|th|blockquote|pre|figure|figcaption)$/
+
+export function articleText(source: string) {
+  if (Buffer.byteLength(source) > maxBytes) throw new Error('웹 본문이 너무 깁니다.')
+  const doc = parseDocument(source)
+  const chunks = { title: [] as string[], content: [] as string[], rest: [] as string[] }
+  type Bucket = keyof typeof chunks | 'head'
+  type Node = (typeof doc.children)[number]
+  // Explicit stack keeps deeply nested documents off the JavaScript call stack.
+  type Frame = { nodes: Node[]; position: number; bucket: Bucket; block: boolean }
+  const stack: Frame[] = [{ nodes: doc.children, position: 0, bucket: 'rest', block: false }]
+  while (stack.length) {
+    const frame = stack.at(-1)!
+    const node = frame.nodes[frame.position++]
+    if (!node) {
+      if (frame.block && frame.bucket !== 'head') chunks[frame.bucket].push(' ')
+      stack.pop()
+      continue
+    }
+    if (node.type === 'text') {
+      if (frame.bucket !== 'head') chunks[frame.bucket].push(node.data)
+      continue
+    }
+    if (
+      node.type !== 'tag' ||
+      skipArticle.has(node.name) ||
+      Object.hasOwn(node.attribs, 'hidden') ||
+      node.attribs['aria-hidden'] === 'true'
+    )
+      continue
+    const bucket: Bucket =
+      node.name === 'title'
+        ? 'title'
+        : node.name === 'head'
+          ? 'head'
+          : node.name === 'main' || node.name === 'article'
+            ? 'content'
+            : frame.bucket
+    const block = blockArticle.test(node.name)
+    if (block && bucket !== 'head') chunks[bucket].push(' ')
+    stack.push({ nodes: node.children, position: 0, bucket, block })
+  }
+  const join = (parts: string[]) => parts.join('').replace(/\s+/g, ' ').trim()
+  return { title: join(chunks.title).slice(0, 180), text: join(chunks.content) || join(chunks.rest) }
 }
 // A single DNS resolution is pinned to the actual HTTPS request, also on every redirect.
 export async function site(url: string, signal: AbortSignal, hops = 0): Promise<Citation> {
@@ -79,11 +138,10 @@ export async function site(url: string, signal: AbortSignal, hops = 0): Promise<
   if (result.redirect) return site(new URL(result.redirect, target).href, signal, hops + 1)
   let text = result.text ?? '',
     title = target.hostname
-  if (result.type?.includes('html')) {
-    const { document } = parseHTML(text)
-    title = document.title?.trim().slice(0, 180) || title
-    document.querySelectorAll('script,style,noscript,svg,footer,nav,aside,form').forEach((x) => x.remove())
-    text = (document.querySelector('article,main') ?? document.body)?.textContent ?? ''
+  if (result.type?.toLowerCase().includes('html')) {
+    const article = articleText(text)
+    title = article.title || title
+    text = article.text
   }
   const quote = text.replace(/\s+/g, ' ').trim().slice(0, 12000)
   if (!quote) throw new Error('웹 본문이 비어 있습니다.')

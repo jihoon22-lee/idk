@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { zipSync, strToU8 } from 'fflate'
 import { createRound, defaultSettings, empty } from '../src/index.ts'
 import { createRuntime, ownerId, validateIsolation } from '../src/node.ts'
-import { readAttachment, publicAddress, site } from '../src/material.ts'
+import { articleText, readAttachment, publicAddress, site } from '../src/material.ts'
 import type { Generation, RunInput } from '@idk/contracts'
 
 const generation = () =>
@@ -166,6 +166,14 @@ test('research inputs are limited to public HTTPS addresses', async () => {
     'https://example.org:456/',
   ])
     await assert.rejects(site(u, runOptions.signal), /HTTPS/)
+})
+test('research excerpts prioritize visible article text and preserve sentence boundaries', () => {
+  const doc =
+    '<html><head><title>첫 글 &amp; 요약</title><style>ignored</style></head><body>cover<nav>navigation</nav><main><h1>시작</h1><p>가<b>나</b>다</p><script>ignored()</script><div hidden>hidden</div><form>skip</form><span aria-hidden="true">hidden</span><article>마침</article></main><footer>footer</footer></body></html>'
+  assert.deepEqual(articleText(doc), { title: '첫 글 & 요약', text: '시작 가나다 마침' })
+  assert.equal(articleText('<div>도움말<br>본문</div>').text, '도움말 본문')
+  assert.equal(articleText('<div>'.repeat(10_000) + '깊은 문서' + '</div>'.repeat(10_000)).text, '깊은 문서')
+  assert.throws(() => articleText('글'.repeat(501000)), /너무 깁니다/)
 })
 test('text and Word attachments are extracted without executing their contents', async () => {
   const text = async (name: string, bytes: Uint8Array) =>
