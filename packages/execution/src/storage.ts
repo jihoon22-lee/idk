@@ -1,3 +1,4 @@
+import { publicationFor } from './destinations.ts'
 import { randomUUID } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
 import {
@@ -80,6 +81,10 @@ export function makeDiff(base: Tree, next: Tree) {
 }
 
 interface Manifest {
+  gitSeal?: string
+  gitTree?: string
+  siteSeal?: string
+  page?: string
   version: 1
   canApply: boolean
   source?: Source
@@ -135,13 +140,20 @@ export async function saveBuild(
 ) {
   const root = storagePath(config, { owner, buildId: result.buildId })
   const zipped = archive(tree)
+  const archiveDigest = digest(zipped)
+  const publication = publicationFor(config, result, archiveDigest, tree)
+  if (publication) result.publication = publication
   const manifest: Manifest = {
+    gitSeal: publication?.git?.seal,
+    gitTree: publication?.git ? fingerprint(tree) : undefined,
+    siteSeal: publication?.site?.seal,
+    page: publication?.site ? result.preview : undefined,
     version: 1,
     canApply: result.canApply,
     source,
     sourceDigest: result.sourceDigest,
     changes: result.changedPaths,
-    archiveDigest: digest(zipped),
+    archiveDigest,
   }
   const json = JSON.stringify(manifest)
   await mkdir(dirname(root), { recursive: true, mode: 0o700 })

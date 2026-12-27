@@ -20,3 +20,7 @@ unset IDK_RUNNER_TOKEN
 처음에는 각 작업을 터미널에서 확인한다. 승인할 작업의 종류, 경로와 모델을 보고 판단한다. 원본 반영에는 실제 입력이 필요하다. 웹 설정에서 등록을 해제하면 연결이 끊어진다. 브라우저 검증에는 샌드박스가 가능한 Chromium이 필요하며 `IDK_CHROMIUM_PATH`로 위치를 지정할 수 있다.
 
 자세한 연결과 실행 옵션은 [공급자](https://github.com/jihoon22-lee/idk/blob/main/docs/providers.md)와 [실행 환경](https://github.com/jihoon22-lee/idk/blob/main/docs/execution.md) 문서에 있다. 실행기 패키지에는 공급자와 프로젝트의 인증정보가 들어 있지 않다.
+
+## 선택 사항인 게시 기능
+
+개인 실행기를 시작하기 전에 Git 대상이나 정적 호스팅 폴더를 설정하면 검증한 빌드를 게시할 수 있다. 게시에는 매번 이 터미널에서 별도 확인이 필요하다. 자동 허용은 적용되지 않는다. [게시 대상 설정](https://github.com/jihoon22-lee/idk/blob/main/docs/execution.md#검토한-결과-게시)에서 전송 범위와 운영 조건을 확인하세요.

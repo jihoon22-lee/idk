@@ -152,8 +152,8 @@ export default function RunDialog({ context, previous, close, onRun }: Props) {
           )}
           {via === 'runner' && !unavailable && (
             <p className="bld-note">
-              실행 로그, 변경 내역과 미리보기가 idk 서버로 돌아옵니다. 실행기 터미널에 승인 요청이 표시될 수
-              있습니다.
+              실행 로그, 변경 내역과 미리보기가 idk 서버로 돌아옵니다. 게시 대상을 설정했다면 대상 이름과
+              Git에 보낼 파일 목록도 포함됩니다. 실제 게시에는 별도 승인이 필요합니다.
             </p>
           )}
         </div>

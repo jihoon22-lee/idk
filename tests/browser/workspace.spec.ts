@@ -1,5 +1,8 @@
 import { test, expect, type Page, type Locator } from '@playwright/test'
-import { readFile, stat } from 'node:fs/promises'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { tmpdir } from 'node:os'
+import { readFile, stat, mkdtemp, readdir, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Job, Project } from '../../packages/contracts/src/index.ts'
 
@@ -550,4 +553,126 @@ test('a live preview follows local edits without running a model or a build', as
   await p.setViewportSize({ width: 390, height: 844 })
   await expect(view.locator('h1')).toHaveText('저장 전 내용')
   await noOverflow(p)
+})
+
+test('publishing requires the matching runner terminal before Git or a standalone page is created', async ({
+  page: p,
+}) => {
+  test.setTimeout(220_000)
+  await login(p)
+  const origin = new URL(p.url()).origin
+  const headers = { ...apiHeaders, origin }
+  const pair = await p.request.post('/api/runner/pair', { headers })
+  expect(pair.ok()).toBeTruthy()
+  const { token } = await pair.json()
+  const dir = await mkdtemp(join(tmpdir(), 'idk-test-publication-'))
+  const git = join(dir, 'disposable.git'),
+    site = join(dir, 'site')
+  const gitEnv = {
+    PATH: process.env.PATH,
+    HOME: dir,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+  }
+  await mkdir(site)
+  execFileSync('git', ['init', '--quiet', '--bare', '--template=', '--initial-branch=main', git], {
+    env: gitEnv,
+  })
+  const child = spawn('script', ['-qec', 'node --import tsx apps/runner/src/main.ts', '/dev/null'], {
+    env: {
+      ...gitEnv,
+      IDK_CHROMIUM_PATH: process.env.IDK_CHROMIUM_PATH,
+      IDK_SERVER: origin,
+      IDK_RUNNER_TOKEN: token,
+      IDK_EXECUTION_DIR: join(dir, 'storage'),
+      IDK_RUNNER_ALLOW: 'build,publish',
+      IDK_PUBLISH_GIT: git,
+      IDK_PUBLISH_SITE_DIR: site,
+      IDK_PUBLISH_SITE_URL: 'https://site.example.test/fixture',
+    },
+  })
+  const exited = once(child, 'exit')
+  let terminal = ''
+  child.stdout.on('data', (buf) => {
+    terminal += buf.toString()
+  })
+  child.stderr.resume()
+  try {
+    await expect
+      .poll(async () => (await (await p.request.get('/api/options', { headers })).json()).runner.connected, {
+        timeout: 55000,
+      })
+      .toBe(true)
+    await p.reload()
+    await prompt(p, '새로운 선택 화면을 만들어 줘.')
+    await start(p, 1)
+    await expect(preview(p).locator('h1')).toHaveText(/^탐색/)
+    await button(p, '개발').click()
+    await button(p, '빌드 · 테스트').click()
+    await dialog(p).getByLabel('실행기 선택').selectOption('runner')
+    await button(p, '실행하기').click()
+    await expect(p.locator('.bld-passed').filter({ hasText: '390×844' })).toHaveCount(1, { timeout: 95000 })
+    const run = (await jobs(p)).find((j) => j.payload.kind === 'build')!
+    const output = run.result!.build!
+    expect(output.publication?.git?.paths).toEqual(['index.html'])
+    const phrase = 'publish ' + output.buildId.slice(0, 8)
+    async function ask(title: string) {
+      terminal = ''
+      await button(p, title).click()
+      const send = button(dialog(p), '개인 실행기에 게시 요청')
+      await expect(send).toBeDisabled()
+      await dialog(p).getByRole('checkbox').check()
+      if (title === 'Git 브랜치 게시') await shot(p, 'publication')
+      await send.click()
+      await expect(dialog(p).getByRole('status')).toContainText('개인 실행기에서')
+      await expect.poll(() => terminal.includes(phrase)).toBe(true)
+    }
+    await ask('Git 브랜치 게시')
+    const list = () =>
+      execFileSync('git', ['-C', git, 'for-each-ref', '--format=%(refname)'], { env: gitEnv })
+        .toString()
+        .trim()
+    expect(list()).toBe('')
+    child.stdin.write(phrase + '\n')
+    await expect(dialog(p)).toContainText('원격 커밋 확인')
+    expect(list()).toBe('refs/heads/idk/' + output.buildId)
+    await p.keyboard.press('Escape')
+    await p.setViewportSize({ width: 390, height: 844 })
+    await ask('정적 화면 공개')
+    await noOverflow(p)
+    expect(await readdir(site)).toEqual([])
+    child.stdin.write('yes\n')
+    await expect(dialog(p).getByRole('status')).toContainText('거절')
+    expect(await readdir(site)).toEqual([])
+    await p.keyboard.press('Escape')
+    await ask('정적 화면 공개')
+    child.stdin.write(phrase + '\n')
+    await expect(dialog(p)).toContainText('내용을 확인했습니다')
+    const [file] = await readdir(site)
+    const url = 'https://site.example.test/fixture/' + file
+    const pageLink = dialog(p).getByRole('link', { name: '게시 화면 열기' })
+    await expect(pageLink).toHaveAttribute('href', url)
+    await p
+      .context()
+      .route(url, (route) =>
+        route.fulfill({ contentType: 'text/html; charset=utf-8', path: join(site, file) }),
+      )
+    const opened = p.waitForEvent('popup')
+    await pageLink.click()
+    const published = await opened
+    const frame = published.frameLocator('iframe')
+    await expect(frame.locator('h1')).toHaveText(/^탐색/)
+    await frame.locator('button').click()
+    await expect(frame.locator('button')).toHaveText('123')
+    await published.close()
+    const publishedJobs = (await jobs(p)).filter((j) => j.payload.kind === 'publish')
+    expect(publishedJobs.filter((j) => j.status === 'succeeded')).toHaveLength(2)
+    expect(publishedJobs.filter((j) => j.status === 'failed')).toHaveLength(1)
+    expect(JSON.stringify(publishedJobs)).not.toContain(dir)
+  } finally {
+    await p.request.delete('/api/runner/pair', { headers }).catch(() => {})
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+    await exited
+    await rm(dir, { recursive: true, force: true })
+  }
 })

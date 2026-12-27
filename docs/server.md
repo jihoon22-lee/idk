@@ -54,7 +54,9 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 
 ## 실행 큐와 복구
 
-`payload`는 공통 계약의 `jobSchema`로 검증한다. `version:1`과 `kind`(`generate`, `inspect`, `build`, `apply`), `ticket`, `explorationId`, `via`, `limits`가 공통이다. 같은 사용자와 프로젝트에서 동일한 `idempotencyKey` 또는 `ticket`으로 같은 내용을 다시 전송하면 처음 생성한 실행 기록으로 응답한다. 같은 키에 다른 내용이 들어오면 409 `IDEMPOTENCY_CONFLICT`다. 다른 모델로 자동 전환하지 않는다.
+`payload`는 공통 계약의 `jobSchema`로 검증한다. `version:1`과 `kind`(`generate`, `inspect`, `build`, `apply`, `publish`), `ticket`, `explorationId`, `via`, `limits`가 공통이다. 같은 사용자와 프로젝트에서 동일한 `idempotencyKey` 또는 `ticket`으로 같은 내용을 다시 전송하면 처음 생성한 실행 기록으로 응답한다. 같은 키에 다른 내용이 들어오면 409 `IDEMPOTENCY_CONFLICT`다. 다른 모델로 자동 전환하지 않는다.
+
+`publish`는 `via: runner`만 허용한다. 같은 사용자와 프로젝트의 성공한 `runId`에 속한 `buildId`와 `channel`, 게시 대상과 검증 데이터를 연결하는 `seal`, `confirmed: true`를 확인한다. `seal`은 권한 토큰이 아니다. 실제 게시 직전에 실행기가 저장한 사본과 대상을 확인하고 터미널 승인을 받는다. 성공 응답의 `published`는 해당 빌드, 채널과 확인값을 포함한다. Git 게시에는 원격에서 확인한 커밋 ID가 필요하다.
 
 1. 계정과 프로젝트 행을 잠그고 중복, 한도, 예산을 확인한 뒤 큐에 `queued` 상태로 기록한다. 실패하면 이 트랜잭션의 예약도 취소된다.
 2. 워커가 전체·사용자별 동시 실행 한도를 확인하고 `FOR UPDATE SKIP LOCKED`로 대기 작업을 하나 가져간다. 시작한 작업에는 고유한 실행 권한과 30초 만료 시간을 부여하고 주기적으로 갱신한다.

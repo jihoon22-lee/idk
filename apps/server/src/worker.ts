@@ -31,7 +31,10 @@ function complete(payload: Payload, raw: unknown, logs: string[]): Completion {
     const verified = build.checks.some(
       (c) => c.status === 'passed' && /^(?:build|test|preview|dev|browser(?: .+)?)$/.test(c.name),
     )
-    if (failed || build.error || unknown || !verified) build.canApply = false
+    if (failed || build.error || unknown || !verified) {
+      build.canApply = false
+      delete build.publication
+    }
     if (failed || (build.error && !unknown))
       return {
         status: 'failed',
@@ -184,7 +187,13 @@ export class Worker {
         }
       } catch (error) {
         const aborted = error instanceof Error && error.name === 'AbortError'
-        if (reason === 'cancel' && aborted) {
+        if (lease.payload.kind === 'publish' && (reason || aborted)) {
+          completion = {
+            status: 'unknown',
+            logs,
+            error: '게시 중 연결 또는 실행이 중단되었습니다. 대상에서 게시 여부를 확인하세요.',
+          }
+        } else if (reason === 'cancel' && aborted) {
           completion = { status: 'cancelled', logs }
         } else if (reason) {
           completion = {

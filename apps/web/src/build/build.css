@@ -803,3 +803,29 @@
     padding: 4px 12px;
   }
 }
+
+.bld-publication {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+}
+.bld-release {
+  overflow-wrap: anywhere;
+}
+.bld-release summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.bld-release ul {
+  padding: 8px 14px;
+  list-style: none;
+  max-height: 190px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.8;
+}

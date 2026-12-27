@@ -46,6 +46,19 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
     async run(ctx: RunContext, raw) {
       const payload = jobSchema.parse(raw)
       const input: RunInput = { user: ctx.userId, project: ctx.projectId, payload, uploads: [] }
+      if (payload.kind === 'publish') {
+        const run = await ctx.services.getRun(ctx.userId, payload.runId)
+        const build = (run.result as Outcome | undefined)?.build
+        if (
+          run.projectId !== ctx.projectId ||
+          run.status !== 'succeeded' ||
+          run.payload.kind !== 'build' ||
+          run.payload.via !== 'runner' ||
+          build?.buildId !== payload.buildId ||
+          build.publication?.[payload.channel]?.seal !== payload.seal
+        )
+          throw new Error('개인 실행기에서 검증한 이 프로젝트의 결과만 게시할 수 있습니다.')
+      }
       if (payload.kind === 'generate') {
         validateIsolation(payload)
         let length = 0

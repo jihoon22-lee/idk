@@ -1,13 +1,20 @@
 import { jobSchema } from '@idk/contracts'
 import type { Citation, Generation, Outcome, RunInput } from '@idk/contracts'
 import { configFromEnv as providerConfig, generate, listProviders } from '@idk/providers'
-import { configFromEnv as executionConfig, createExecutor } from '@idk/execution'
+import {
+  configFromEnv as executionConfig,
+  createExecutor,
+  destinationsFromEnv,
+  publishBuild,
+  type PublishApproval,
+} from '@idk/execution'
 import { readAttachment, search, site } from './material.ts'
 import { createPrompt, readOutput, repeatedDirection } from './prompt.ts'
 import { ensurePins, prepareMaterial } from './preservation.ts'
 import { createHash } from 'node:crypto'
 
 type RunOptions = {
+  approvePublish?: PublishApproval
   signal: AbortSignal
   log: (line: string) => void
   openRouterKey?: string
@@ -43,10 +50,11 @@ function quoteEstimate(inputBytes: number, outputTokens: number, price?: { input
   return price ? (price.input * inputBytes + price.output * outputTokens) / 1e6 : undefined
 }
 
-export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal') {
+export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal' | 'paired') {
   const pub = mode === 'public'
   const local = !pub && env.IDK_DISABLE_LOCAL_BUILD !== '1'
   const ec = executionConfig(env)
+  if (mode === 'paired') ec.destinations = destinationsFromEnv(env, ec)
   if (!local) ec.localRoots = []
   const executor = createExecutor(ec)
   const providers = (key?: string) =>
@@ -75,6 +83,17 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
     const { log, signal } = options
     signal.throwIfAborted()
     const ex = { signal, onLog: log }
+    if (p.kind === 'publish') {
+      if (mode !== 'paired' || !options.approvePublish)
+        throw new Error('개인 실행기에서 게시를 확인해 주세요.')
+      const published = await publishBuild(
+        ec,
+        { owner, buildId: p.buildId, channel: p.channel, seal: p.seal },
+        options.approvePublish,
+        ex,
+      )
+      return { published }
+    }
     if (p.kind === 'apply') {
       if (!local) throw new Error('공개 서버에서 로컬 변경을 적용할 수 없습니다.')
       const applied = await executor.apply({ owner, buildId: p.buildId, paths: p.paths }, ex)

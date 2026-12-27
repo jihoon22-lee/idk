@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   ArrowRight,
   Check,
@@ -43,7 +43,9 @@ export function Results({
   onError,
   viewPreview,
   viewDiff,
+  publication,
 }: {
+  publication?: ReactNode
   job?: Job
   openRun: () => void
   repair: (note: string) => void
@@ -158,6 +160,7 @@ export function Results({
           )}
         </div>
       )}
+      {publication}
       {logs && (
         <div>
           <p className="bld-logtitle">실행 로그</p>

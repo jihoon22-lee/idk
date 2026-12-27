@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { proposalSchema } from '@idk/contracts'
+import { proposalSchema, channelSchema, publicationSchema, publicationTarget } from '@idk/contracts'
 import type { Outcome, Payload } from '@idk/contracts'
 import { MAX_RESULT_BYTES } from './history.ts'
 
@@ -47,6 +47,7 @@ const usage = z.object({
 })
 const build = z.object({
   buildId: z.uuid(),
+  publication: publicationSchema.optional(),
   location: z.enum(['local', 'cloud']),
   canApply: z.boolean(),
   diff: text,
@@ -72,6 +73,17 @@ const schemas = {
     sourceDigest: text.optional(),
   }),
   build: z.object({ build }),
+  publish: z.object({
+    published: z.object({
+      channel: channelSchema,
+      buildId: z.uuid(),
+      seal: publicationTarget.shape.seal,
+      revision: z
+        .string()
+        .regex(/^[a-f0-9]{40}$/)
+        .optional(),
+    }),
+  }),
   apply: z.object({ applied: z.object({ applied: strings, digest: text }) }),
   inspect: z.object({ inspect: z.object({ paths: strings, truncated: z.boolean(), digest: text }) }),
 } satisfies Record<Payload['kind'], z.ZodType<Outcome>>
@@ -85,6 +97,17 @@ export function verifiedOutcome(payload: Payload, value: unknown): Outcome {
   const result: Outcome = parsed.data
   if (payload.kind === 'build' && result.build?.location !== payload.location) {
     throw new Error('선택한 실행 위치와 결과가 일치하지 않습니다.')
+  }
+  if (payload.kind === 'publish') {
+    const receipt = result.published
+    if (
+      !receipt ||
+      receipt.buildId !== payload.buildId ||
+      receipt.seal !== payload.seal ||
+      receipt.channel !== payload.channel ||
+      (receipt.channel === 'git') !== !!receipt.revision
+    )
+      throw new Error('게시 요청과 응답이 일치하지 않습니다. 대상의 상태를 확인하세요.')
   }
   if (payload.kind === 'generate') {
     const a = result.artifact!

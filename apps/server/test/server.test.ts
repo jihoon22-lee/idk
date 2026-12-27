@@ -9,7 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { once } from 'node:events'
 import { Pool } from 'pg'
 import type { HTTPMethods } from 'fastify'
-import type { Generation } from '@idk/contracts'
+import { jobSchema, type Generation } from '@idk/contracts'
 import { startPostgres, type TestCluster } from './cluster.ts'
 import { createServer, type ServerOptions } from '../src/app.ts'
 import { serverConfig } from '../src/config.ts'
@@ -916,6 +916,49 @@ test('a runner must return a usable result matching the chosen task', () => {
       { build: { buildId, checks: [], changedPaths: [], diff: '', canApply: true, location: 'cloud' } },
     ),
   )
+})
+
+test('publication receipts bind the exact runner, build, target and proof of a Git ref', () => {
+  const { limits, version, ticket, explorationId } = payload()
+  const buildId = randomUUID(),
+    seal = 'e'.repeat(64)
+  const git = {
+    limits,
+    version,
+    ticket,
+    explorationId,
+    kind: 'publish',
+    via: 'runner',
+    confirmed: true,
+    buildId,
+    runId: randomUUID(),
+    seal,
+    channel: 'git',
+  } as const
+  assert.deepEqual(jobSchema.parse(git), git)
+  for (const change of [
+    { via: 'server' },
+    { confirmed: false },
+    { confirmed: undefined },
+    { channel: 'other' },
+    { remote: 'other' },
+    { buildId: 'not a uuid' },
+  ]) {
+    assert.equal(jobSchema.safeParse({ ...git, ...change }).success, false)
+  }
+  const published = { channel: git.channel, buildId, seal, revision: '4'.repeat(40) }
+  assert.deepEqual(verifiedOutcome(git, { published }), { published })
+  for (const change of [
+    { buildId: randomUUID() },
+    { seal: 'd'.repeat(64) },
+    { channel: 'site' },
+    { revision: undefined },
+    { revision: 'bad' },
+  ]) {
+    assert.throws(() => verifiedOutcome(git, { published: { ...published, ...change } }))
+  }
+  const site = { channel: 'site', buildId, seal }
+  assert.deepEqual(verifiedOutcome({ ...git, channel: 'site' }, { published: site }), { published: site })
 })
 
 test('configured personal owner and public registration limits are applied before any new account', async (t) => {

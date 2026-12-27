@@ -29,7 +29,7 @@ if (!token || !/^idkr_[a-f0-9]{64}$/.test(token))
 const url = endpoint(process.env.IDK_SERVER || 'http://127.0.0.1:4310')
 // Only the socket needs the pairing credential. Keep it out of child environments.
 delete process.env.IDK_RUNNER_TOKEN
-const runtime = createRuntime(process.env, 'personal')
+const runtime = createRuntime(process.env, 'paired')
 const allowed = new Set(
   (process.env.IDK_RUNNER_ALLOW ?? '')
     .split(',')
@@ -101,15 +101,24 @@ const describe = (i: RunInput) => {
         Object.keys(p.files).length +
         '개 파일'
       )
+    case 'publish':
+      return '게시 요청 · ' + p.buildId
     case 'apply':
       return '원본 반영 · ' + p.buildId + ' · ' + (p.paths?.join(', ') || '선택한 빌드 전체')
   }
 }
 
-async function consent(i: RunInput | undefined, signal: AbortSignal, archiveId?: string) {
+async function consent(
+  i: RunInput | undefined,
+  signal: AbortSignal,
+  archiveId?: string,
+  publication?: { summary: string; buildId: string },
+) {
   const p = i?.payload
   const action = p?.kind ?? 'archive'
   if (
+    !publication &&
+    action !== 'publish' &&
     action !== 'apply' &&
     allowed.has(action) &&
     !(p?.kind === 'generate' && p.projectFiles && !allowed.has('source')) &&
@@ -125,9 +134,12 @@ async function consent(i: RunInput | undefined, signal: AbortSignal, archiveId?:
       signal.throwIfAborted()
       const line = createInterface({ input: stdin, output: stdout })
       try {
-        const description = i ? describe(i) : '빌드 압축 파일 전송 · ' + archiveId
-        const answer = await line.question(safeText(description) + ' · 허용하려면 yes 입력 > ', { signal })
-        accepted = answer.trim() === 'yes'
+        const description = publication?.summary ?? (i ? describe(i) : '빌드 압축 파일 전송 · ' + archiveId)
+        const code = publication ? 'publish ' + publication.buildId.slice(0, 8) : 'yes'
+        const answer = await line.question(safeText(description) + ' · 허용하려면 ' + code + ' 입력 > ', {
+          signal,
+        })
+        accepted = answer.trim() === code
       } finally {
         line.close()
       }
@@ -229,10 +241,15 @@ function connect() {
       ])
       const log = (line: string) => send({ id, type: 'log', line: safeText(line).slice(0, 1500) })
       log('개인 실행기 · 로컬 권한 확인 중')
-      await consent(input, signal, download?.buildId)
+      // Publications ask for a build-specific phrase after validating the local archive and destination.
+      if (input?.payload.kind !== 'publish') await consent(input, signal, download?.buildId)
       signal.throwIfAborted()
       const result = input
-        ? await runtime.run(input, { signal, log })
+        ? await runtime.run(input, {
+            signal,
+            log,
+            approvePublish: (summary, buildId) => consent(input, signal, undefined, { summary, buildId }),
+          })
         : Buffer.from(
             await runtime.archive(download!.user, download!.project, download!.buildId, signal),
           ).toString('base64')

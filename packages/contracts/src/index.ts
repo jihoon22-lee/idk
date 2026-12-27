@@ -109,7 +109,19 @@ export type Artifact = {
 export type Usage = { input?: number; output?: number; costUsd?: number }
 export type Check = { name: string; status: 'passed' | 'failed' | 'unknown' | 'skipped'; detail?: string }
 export type Inspect = { paths: string[]; truncated: boolean; digest: string }
+export const channelSchema = z.enum(['git', 'site'])
+export type Channel = z.infer<typeof channelSchema>
+export const publicationTarget = z.object({
+  name: z.string().min(1).max(800),
+  seal: z.string().regex(/^[0-9a-f]{64}$/),
+})
+export const publicationSchema = z.object({
+  git: publicationTarget.extend({ paths: z.array(z.string().min(1).max(500)).min(1).max(4096) }).optional(),
+  site: publicationTarget.extend({ name: z.url({ protocol: /^https$/ }).max(800) }).optional(),
+})
+export type Publication = z.infer<typeof publicationSchema>
 export type Build = {
+  publication?: Publication
   buildId: string
   checks: Check[]
   diff: string
@@ -126,6 +138,7 @@ export type Outcome = {
   artifact?: Artifact
   build?: Build
   inspect?: Inspect
+  published?: { channel: Channel; buildId: string; seal: string; revision?: string }
   applied?: { applied: string[]; digest: string }
   sourceDigest?: string
   warnings?: string[]
@@ -289,6 +302,17 @@ const common = z.object({
 })
 export const jobSchema = z.discriminatedUnion('kind', [
   common.extend({ kind: z.literal('inspect'), source }),
+  common
+    .extend({
+      kind: z.literal('publish'),
+      via: z.literal('runner'),
+      channel: channelSchema,
+      buildId: z.uuid(),
+      runId: z.uuid(),
+      seal: publicationTarget.shape.seal,
+      confirmed: z.literal(true),
+    })
+    .strict(),
   common.extend({ kind: z.literal('apply'), buildId: id, paths: paths.optional() }),
   common.extend({
     kind: z.literal('build'),

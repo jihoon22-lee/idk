@@ -13,7 +13,13 @@ import { isActive, type Job, type Candidate } from '@idk/contracts'
 import { useApp } from './state.tsx'
 import { Busy, Empty, Pill, StatusBadge, relative } from './common.tsx'
 
-const kinds = { generate: '후보 생성', build: '실행 및 검증', inspect: '원본 분석', apply: '원본 반영' }
+const kinds = {
+  generate: '후보 생성',
+  build: '실행 및 검증',
+  inspect: '원본 분석',
+  apply: '원본 반영',
+  publish: '게시',
+}
 export function RunPanel({
   open,
   toggle,
@@ -85,7 +91,17 @@ export function RunPanel({
                   <StatusBadge run={job} />
                   <b>{kinds[job.payload.kind as keyof typeof kinds]}</b>
                   <span>
-                    {reveal ? String(job.result?.model ?? job.payload.angle ?? '') : '블라인드 비교'}
+                    {reveal
+                      ? String(
+                          job.result?.model ??
+                            job.payload.angle ??
+                            (job.payload.kind === 'publish'
+                              ? job.payload.channel === 'git'
+                                ? 'Git 브랜치'
+                                : '정적 화면'
+                              : ''),
+                        )
+                      : '블라인드 비교'}
                   </span>
                   <small>{relative(job.createdAt)}</small>
                 </summary>

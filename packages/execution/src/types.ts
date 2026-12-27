@@ -28,7 +28,16 @@ export type Check = {
   status: 'passed' | 'failed' | 'skipped' | 'unknown'
   detail?: string
 }
+export type Destination = { name: string; seal: string }
+export type Publication = {
+  git?: Destination & { paths: string[] }
+  site?: Destination
+}
+export type Destinations = { git?: string; site?: { root: string; base: string } }
+export type PublishRequest = BuildReference & { channel: 'git' | 'site'; seal: string }
+export type PublishApproval = (summary: string, buildId: string) => Promise<void>
 export type BuildResult = {
+  publication?: Publication
   buildId: string
   checks: Check[]
   diff: string
@@ -50,6 +59,7 @@ export interface Executor {
   archive(request: BuildReference, options: ExecutionOptions): Promise<Uint8Array>
 }
 export type ExecutionConfig = {
+  destinations?: Destinations
   stateDir: string
   localRoots: string[]
   image: string

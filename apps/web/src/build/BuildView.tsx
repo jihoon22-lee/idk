@@ -21,6 +21,7 @@ import DraftPreview from './DraftPreview.tsx'
 import RunDialog from './RunDialog.tsx'
 import DiffPane from './DiffPane.tsx'
 import { ApplyDialog, Results } from './Results.tsx'
+import Publication from './Publication.tsx'
 import SourcePicker from './SourcePicker.tsx'
 import './build.css'
 
@@ -308,6 +309,11 @@ function BuildSession(props: BuildProps) {
           openRun={openRun}
           repair={onRepair}
           onError={onToast}
+          publication={
+            job && (
+              <Publication key={job.id} context={props} job={job} valid={validRun && !changing && !running} />
+            )
+          }
           viewPreview={() => tab('preview')}
           viewDiff={() => tab('diff')}
         />
