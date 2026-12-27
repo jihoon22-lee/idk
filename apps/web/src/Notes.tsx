@@ -139,6 +139,7 @@ export default function Notes({
                                     id,
                                     createdAt: now(),
                                     action: 'discuss',
+                                    followUp: undefined,
                                     pairReview: undefined,
                                     chat: undefined,
                                     change: turn.question,

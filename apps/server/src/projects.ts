@@ -45,6 +45,11 @@ function summarize(state: Record<string, unknown>): ProjectSummary {
   const current = list.find((r) => r?.id === state.active) ?? list.at(-1)
   const count = (v: unknown) => (Array.isArray(v) ? v.length : 0)
   const phrase = [current?.change, current?.goal].find((x) => typeof x === 'string' && x.trim())
+  const todo = Array.isArray(current?.followUp?.items)
+    ? current.followUp.items.find((item: any) => item?.done === false && typeof item?.label === 'string')
+        ?.label
+    : undefined
+  const next = todo ?? current?.followUp?.note
   const format =
     typeof current?.format === 'string' && Object.hasOwn(formats, current.format)
       ? (current.format as Format)
@@ -55,6 +60,7 @@ function summarize(state: Record<string, unknown>): ProjectSummary {
     progress: state.completed ? 'decided' : list.length ? 'exploring' : 'empty',
     format,
     caption: phrase?.trim().slice(0, 180) ?? '',
+    ...(typeof next === 'string' && next.trim() ? { next: next.trim().slice(0, 180) } : {}),
     pins: count(state.pins),
     decisions: count(state.decisions),
   }

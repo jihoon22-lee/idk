@@ -91,6 +91,15 @@ const pairReview = z.strictObject({
     .max(15),
 })
 const round = z.strictObject({
+  followUp: z
+    .strictObject({
+      note: text(4000),
+      items: z
+        .array(z.strictObject({ id, label: text(300), done: z.boolean() }))
+        .max(30)
+        .refine((items) => unique(items.map((v) => v.id))),
+    })
+    .optional(),
   id,
   createdAt: date,
   action: z.enum(Object.keys(actions) as [Action, ...Action[]]),
@@ -252,6 +261,7 @@ export function writeProjectFile(
       excluded,
       decisions,
       candidates,
+      followUp: r.followUp,
       pairReview: pairReview?.ids.every((i) => candidates.some((c) => c.id === i && c.content))
         ? pairReview
         : undefined,

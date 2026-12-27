@@ -48,7 +48,7 @@ const filters = [
   ['trash', '휴지통', Trash2],
 ] as const
 const match = (p: ProjectInfo, q: string) =>
-  [p.title, p.info?.caption, p.info?.format && formats[p.info.format]]
+  [p.title, p.info?.caption, p.info?.next, p.info?.format && formats[p.info.format]]
     .join(' ')
     .toLowerCase()
     .includes(q.trim().toLowerCase())
@@ -260,7 +260,11 @@ export default function Library() {
                     </div>
                     <button className="lib-card-title" disabled={trash} onClick={() => nav('p/' + p.id)}>
                       <strong>{p.title}</strong>
-                      <span>{p.info?.caption || '작업 공간을 열어 탐색을 이어가세요.'}</span>
+                      <span>
+                        {p.info?.next
+                          ? '다음 · ' + p.info.next
+                          : p.info?.caption || '작업 공간을 열어 탐색을 이어가세요.'}
+                      </span>
                     </button>
                     <div className="lib-card-footer">
                       {trash ? (

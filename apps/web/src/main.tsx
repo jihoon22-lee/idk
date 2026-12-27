@@ -12,6 +12,7 @@ import {
   Ellipsis,
   X,
   Layers,
+  NotebookPen,
   FileUp,
   FolderGit2,
   Pencil,
@@ -26,6 +27,7 @@ import { Brand, IconButton, Busy, Modal, Menu, nav, saveFile } from './common.ts
 import { Home } from './Home.tsx'
 const ImportProject = lazy(() => import('./ProjectFile.tsx').then((m) => ({ default: m.ImportProject })))
 const ExportProject = lazy(() => import('./ProjectFile.tsx').then((m) => ({ default: m.ExportProject })))
+const Notebook = lazy(() => import('./Notebook.tsx'))
 const Direct = lazy(() => import('./Direct.tsx'))
 const Library = lazy(() => import('./Library.tsx'))
 const SearchLibrary = lazy(() => import('./Library.tsx').then((m) => ({ default: m.SearchLibrary })))
@@ -235,6 +237,17 @@ function Toolbar() {
             오프라인
           </span>
         )}
+        {!!p?.state.rounds.length && (
+          <button
+            className="ghost small notebook-link"
+            aria-label="작업 노트"
+            title="작업 노트"
+            onClick={() => app.show('notebook')}
+          >
+            <NotebookPen size={16} />
+            {!app.compact && '작업 노트'}
+          </button>
+        )}
         {p?.id.startsWith('guest/') && (
           <button className="secondary small" onClick={() => app.safe(app.saveSample)}>
             {app.signed ? '내 공간에 저장' : '로그인하고 저장'}
@@ -348,7 +361,7 @@ function Shell() {
   const app = useApp()
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (app.overlay) return
+      if (app.overlay || document.querySelector('[role=dialog],[role=menu]')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         app.home()
@@ -424,7 +437,9 @@ function Shell() {
       </div>
       <Suspense fallback={<Busy />}>
         {app.overlay &&
-          (app.overlay === 'import' ? (
+          (app.overlay === 'notebook' && app.project ? (
+            <Notebook />
+          ) : app.overlay === 'import' ? (
             <ImportProject />
           ) : app.overlay === 'export' && app.project ? (
             <ExportProject />

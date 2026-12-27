@@ -181,7 +181,9 @@ export type Exchange = { question: string; at: string; ticket: string; parents: 
 export type PairChoice = 'left' | 'right' | 'both' | 'neither' | 'skip'
 export type PairResponse = { choice: PairChoice; note: string }
 export type PairReview = { ids: string[]; answers: PairResponse[] }
+export type FollowUp = { note: string; items: { id: string; label: string; done: boolean }[] }
 export type Round = {
+  followUp?: FollowUp
   pairReview?: PairReview
   id: string
   createdAt: string
@@ -250,6 +252,7 @@ export type ProjectSummary = {
   progress: 'empty' | 'exploring' | 'decided'
   format?: Format
   caption: string
+  next?: string
   pins: number
   decisions: number
 }

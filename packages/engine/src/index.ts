@@ -562,6 +562,7 @@ export function editVersion(
     id,
     review: undefined,
     chat: undefined,
+    followUp: undefined,
     pairReview: undefined,
     action: 'edit',
     change,

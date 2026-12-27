@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./notebook": "./src/notebook.ts",
     "./portable": "./src/portable.ts",
     "./node": "./src/node.ts"
   },

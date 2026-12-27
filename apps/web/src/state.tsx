@@ -30,6 +30,7 @@ type Overlay =
   | 'import'
   | 'export'
   | 'direct'
+  | 'notebook'
   | 'checkpoints'
   | 'account'
   | 'settings'
