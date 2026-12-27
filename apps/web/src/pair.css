@@ -1,0 +1,424 @@
+.pair-picker {
+  --mint: #087564;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px clamp(14px, 2.5vw, 50px) 0;
+  background: var(--ground);
+}
+.pair-top,
+.pair-progress,
+.pair-intro,
+.pair-card header,
+.pair-vote > div,
+.pair-sizes,
+.pair-next,
+.pair-badge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pair-top,
+.pair-intro {
+  justify-content: space-between;
+  flex: none;
+}
+.pair-top {
+  min-height: 36px;
+}
+.pair-progress {
+  font-weight: 750;
+  font-size: 13px;
+  gap: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.pair-progress progress {
+  height: 6px;
+  width: clamp(96px, 15vw, 200px);
+  accent-color: var(--accent);
+  background: #dedde5;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 0;
+}
+.pair-progress progress::-webkit-progress-bar {
+  background: transparent;
+}
+.pair-progress progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 6px;
+}
+.pair-blind {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-weight: 530;
+}
+.pair-intro {
+  padding: 6px 0 16px;
+}
+.pair-intro > div:first-child {
+  min-width: 0;
+}
+.pair-intro h2,
+.pair-score h2 {
+  font-size: clamp(19px, 1.6vw, 27px);
+  line-height: 1.35;
+  letter-spacing: -0.045em;
+  font-weight: 730;
+  word-break: keep-all;
+}
+.pair-intro p,
+.pair-score p {
+  color: var(--muted);
+  font-size: 14px;
+  margin-top: 3px;
+}
+.pair-sizes {
+  flex: none;
+  gap: 3px;
+  border: 1px solid var(--line);
+  padding: 3px 6px;
+  border-radius: 10px;
+  background: white;
+}
+.pair-stage {
+  display: flex;
+  gap: 16px;
+  flex: 1 0 235px;
+  min-height: 0;
+}
+.pair-card:not([hidden]) {
+  display: flex;
+}
+.pair-card {
+  container-type: inline-size;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid #dcdbe5;
+  box-shadow:
+    0 1px 3px #1c154008,
+    0 8px 18px #1c154004;
+  background: white;
+}
+.pair-card header {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+  font-weight: 680;
+}
+.pair-card header b {
+  border-radius: 8px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  background: var(--soft-accent);
+  color: var(--accent);
+}
+.pair-card:nth-child(2) header b {
+  background: #e1f6ef;
+  color: var(--mint);
+}
+.pair-vote {
+  width: min(100%, 750px);
+  align-self: center;
+  padding: 14px 0 16px;
+  flex: none;
+}
+.pair-vote input {
+  font-size: 14px;
+  border: 1px solid #dedde8;
+  background: white;
+  width: 100%;
+  border-radius: 11px;
+  height: 39px;
+  padding: 6px 14px;
+  margin-bottom: 10px;
+}
+.pair-vote > div {
+  justify-content: space-between;
+}
+.pair-vote button,
+.pair-switch button {
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 14px;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 630;
+  border-radius: 11px;
+}
+.pair-vote button svg {
+  width: 17px;
+  height: 17px;
+}
+.pair-vote button:hover,
+.pair-switch button:hover {
+  background: #ebeaf2;
+}
+.pair-vote .pair-action {
+  flex: 1;
+  color: white;
+}
+.pair-vote .one,
+.pair-switch button:first-child[aria-pressed='true'] {
+  background: var(--accent);
+  color: white;
+}
+.pair-vote .two,
+.pair-switch button:last-child[aria-pressed='true'] {
+  background: var(--mint);
+  color: white;
+}
+.pair-vote .pair-action:hover {
+  background: #22212b;
+}
+.pair-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(5px, 4vh, 42px) 0 32px;
+}
+.pair-score {
+  width: min(660px, 100%);
+  border-radius: 24px;
+  border: 1px solid var(--line);
+  padding: clamp(18px, 3vw, 38px);
+  background: white;
+}
+.pair-badge {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 650;
+  margin-bottom: 12px;
+}
+.pair-ranks {
+  display: grid;
+  gap: 8px;
+  margin: 24px 0 18px;
+}
+.pair-rank {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  border-radius: 14px;
+  border: 1px solid #dedde7;
+  padding: 16px;
+  gap: 14px;
+  min-width: 0;
+  font-size: 15px;
+}
+.pair-rank i {
+  font-weight: 700;
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  background: var(--soft);
+  width: 24px;
+  height: 24px;
+  flex: none;
+  font-style: normal;
+  border-radius: 8px;
+}
+.pair-rank > div {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.pair-rank small {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  color: var(--muted);
+}
+.pair-rank:hover,
+.pair-rank[aria-pressed='true'] {
+  border-color: var(--accent);
+}
+.pair-rank[aria-pressed='true'] {
+  background: #f7f5ff;
+}
+.pair-bar,
+.pair-bar span {
+  display: block;
+  border-radius: 6px;
+  height: 5px;
+  background: #e7e6ee;
+}
+.pair-bar {
+  margin-top: 9px;
+}
+.pair-bar span {
+  background: #9894ab;
+}
+.pair-rank[aria-pressed='true'] .pair-bar span,
+.pair-rank[aria-pressed='true'] i {
+  background: var(--accent);
+  color: white;
+}
+.pair-next {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.pair-records {
+  margin: 22px 0 10px;
+  border-block: 1px solid var(--line);
+  font-size: 13px;
+  padding: 12px 0;
+}
+.pair-records summary {
+  font-weight: 620;
+}
+.pair-records > div {
+  display: grid;
+  grid-template-columns: 52px 72px 1fr;
+  gap: 6px;
+  align-items: baseline;
+  padding: 9px 0 0;
+}
+.pair-records p {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 950px) {
+  .pair-vote button {
+    font-size: 13px;
+    padding: 0 9px;
+  }
+}
+@media (max-width: 780px) {
+  .pair-picker {
+    padding: 4px 12px 0;
+  }
+  .pair-top .inline {
+    gap: 3px;
+  }
+  .pair-intro {
+    padding: 4px 0 10px;
+  }
+  .pair-intro h2 {
+    font-size: 17px;
+  }
+  .pair-intro p {
+    font-size: 12px;
+  }
+  .pair-intro .pair-sizes,
+  .pair-blind {
+    display: none;
+  }
+  .pair-progress {
+    font-size: 12px;
+    gap: 9px;
+  }
+  .pair-progress progress {
+    width: 10vw;
+  }
+  .pair-stage {
+    flex-basis: 180px;
+  }
+  .pair-switch {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 7px;
+  }
+  .pair-switch button {
+    flex: 1;
+    background: #e7e6ed;
+    font-size: 13px;
+    height: 34px;
+    border-radius: 10px;
+  }
+  .pair-card {
+    border-radius: 12px;
+  }
+  .pair-card header {
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+  .pair-card header b {
+    height: 22px;
+    width: 22px;
+  }
+  .pair-vote {
+    padding: 9px 0;
+  }
+  .pair-vote input {
+    height: 36px;
+    font-size: 14px;
+    margin-bottom: 6px;
+  }
+  .pair-vote > div {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .pair-vote button {
+    grid-column: span 2;
+    gap: 4px;
+    padding: 0;
+    font-size: 12px;
+    height: 35px;
+  }
+  .pair-vote .pair-action {
+    grid-row: 1;
+    grid-column: span 3;
+    height: 39px;
+    font-size: 14px;
+  }
+  .pair-vote button svg {
+    width: 15px;
+  }
+  .pair-rank {
+    font-size: 14px;
+    gap: 9px;
+    padding: 12px;
+  }
+  .pair-next .small {
+    padding-inline: 9px;
+  }
+  .pair-wrap {
+    padding-top: 10px;
+  }
+}
+@media (max-height: 710px) {
+  .pair-intro p,
+  .pair-card header {
+    display: none;
+  }
+  .pair-vote {
+    padding: 5px 0;
+  }
+  .pair-intro {
+    padding: 0 0 7px;
+  }
+}
+
+.workspace:has(.pair-picker) .toast {
+  top: 6px;
+  bottom: auto;
+  pointer-events: none;
+}
+.workspace:has(.pair-picker) .toast .icon-btn {
+  pointer-events: auto;
+}
+
+.pair-arrived {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+  font-size: 13px;
+  padding: 6px;
+  background: var(--soft-accent);
+}

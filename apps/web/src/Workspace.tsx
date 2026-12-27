@@ -20,6 +20,7 @@ import {
   Maximize2,
   Minimize2,
   Columns2,
+  Scale,
   Undo2,
   Merge,
   Shuffle,
@@ -87,10 +88,11 @@ import './workspace.css'
 
 const Comparison = lazy(() => import('./Comparison.tsx'))
 const ScreenEditor = lazy(() => import('./ScreenEditor.tsx'))
+const PairPicker = lazy(() => import('./PairPicker.tsx'))
 const Graph = lazy(() => import('./Graph.tsx'))
 const BuildView = lazy(() => import('./build/BuildView.tsx'))
 const SourcePicker = lazy(() => import('./build/SourcePicker.tsx'))
-const viewNames = { compare: '비교', map: '탐색 지도', build: '개발' }
+const viewNames = { compare: '비교', pairs: '둘씩 고르기', map: '탐색 지도', build: '개발' }
 type View = keyof typeof viewNames
 type Pair = { c: Candidate; a: Artifact }
 type Choose = (request: Request) => void
@@ -138,7 +140,8 @@ export default function WorkspacePage() {
   const display = single || list.length === 1
   const show = (v: View) => {
     switchView(v)
-    if (mobile) {
+    if (v === 'pairs') bottom(false)
+    if (mobile || v === 'pairs') {
       right(false)
       left(false)
     }
@@ -159,11 +162,12 @@ export default function WorkspacePage() {
       if (log) bottom(false)
       else if (history) left(false)
       else if (aside) right(false)
+      else if (view === 'pairs') show('compare')
       else if (single) full(false)
     }
     addEventListener('keydown', close)
     return () => removeEventListener('keydown', close)
-  }, [log, history, aside, single])
+  }, [log, history, aside, single, view])
   const jump = useRef(0)
   const [waitingFor, setWaiting] = useState('')
   function handle(roundId: string, id?: string) {
@@ -416,6 +420,7 @@ export default function WorkspacePage() {
             {(
               [
                 ['compare', Columns2],
+                ['pairs', Scale],
                 ['map', Workflow],
                 ['build', CodeXml],
               ] as const
@@ -424,7 +429,11 @@ export default function WorkspacePage() {
                 key={v}
                 aria-label={viewNames[v]}
                 aria-pressed={v === view}
-                disabled={v === 'map' && !round}
+                disabled={
+                  (v === 'map' && !round) ||
+                  (v === 'pairs' && list.filter((c) => !c.rejected && contentOf(c, app.jobs)).length < 2)
+                }
+                title={v === 'pairs' ? '결과가 두 개 이상일 때 모델을 가리고 비교합니다.' : viewNames[v]}
                 onClick={() => {
                   if (view === 'compare' && v === 'compare') full(false)
                   show(v)
@@ -437,8 +446,8 @@ export default function WorkspacePage() {
           </div>
         </div>
         <div className="inline">
-          {!mobile && controls}
-          {blind && (
+          {!mobile && view !== 'pairs' && controls}
+          {blind && view !== 'pairs' && (
             <button className="ghost small" onClick={() => reveal(true)}>
               <Eye size={15} />
               {!mobile && '모델 공개'}
@@ -502,7 +511,15 @@ export default function WorkspacePage() {
             </span>
           )}
           <Suspense fallback={<Busy />}>
-            {view === 'map' ? (
+            {view === 'pairs' && round ? (
+              <PairPicker
+                key={round.id}
+                round={round}
+                close={() => show('compare')}
+                generate={generate}
+                decide={accept}
+              />
+            ) : view === 'map' ? (
               <Graph state={state} jobs={app.jobs} go={handle} />
             ) : view === 'build' && result && current ? (
               <BuildView

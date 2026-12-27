@@ -562,6 +562,7 @@ export function editVersion(
     id,
     review: undefined,
     chat: undefined,
+    pairReview: undefined,
     action: 'edit',
     change,
     createdAt: now(),
@@ -673,3 +674,5 @@ export function confirmCandidate(s: Workspace, c: Candidate, a: Artifact, reason
 export function versionedPayload(p: Payload) {
   return { payload: p, idempotencyKey: p.ticket }
 }
+
+export { pairOrder, answerPair, newReview, reviewScores, stillCurrent, recordReview } from './match.ts'

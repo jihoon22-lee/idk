@@ -178,7 +178,11 @@ export type Candidate = {
   submitError?: string
 }
 export type Exchange = { question: string; at: string; ticket: string; parents: string[] }
+export type PairChoice = 'left' | 'right' | 'both' | 'neither' | 'skip'
+export type PairResponse = { choice: PairChoice; note: string }
+export type PairReview = { ids: string[]; answers: PairResponse[] }
 export type Round = {
+  pairReview?: PairReview
   id: string
   createdAt: string
   action: Action
