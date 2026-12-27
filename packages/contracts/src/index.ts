@@ -187,6 +187,7 @@ export type PairResponse = { choice: PairChoice; note: string }
 export type PairReview = { ids: string[]; answers: PairResponse[] }
 export type FollowUp = { note: string; items: { id: string; label: string; done: boolean }[] }
 export type Round = {
+  nextAlternative?: number
   followUp?: FollowUp
   pairReview?: PairReview
   id: string

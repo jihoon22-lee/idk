@@ -91,6 +91,7 @@ const pairReview = z.strictObject({
     .max(15),
 })
 const round = z.strictObject({
+  nextAlternative: z.number().int().min(0).max(1_000_000).optional(),
   followUp: z
     .strictObject({
       note: text(4000),
@@ -261,6 +262,7 @@ export function writeProjectFile(
       excluded,
       decisions,
       candidates,
+      nextAlternative: r.nextAlternative,
       followUp: r.followUp,
       pairReview: pairReview?.ids.every((i) => candidates.some((c) => c.id === i && c.content))
         ? pairReview

@@ -62,12 +62,7 @@ export default function Plan({
   const [includeSource, consent] = useState(false)
   const [useSearch, setSearch] = useState(false)
   const [keep, keepSet] = useState<string[]>(action === 'keep' ? (state?.pins.map((p) => p.id) ?? []) : [])
-  const ds = directions(
-    prefs,
-    format,
-    action,
-    fresh ? 0 : (state?.rounds.filter((r) => r.action === action).length ?? 0),
-  )
+  const ds = directions(prefs, format, action, fresh ? 0 : (prev?.nextAlternative ?? 0))
   const shown = useRef(false)
   useEffect(() => {
     if (app.overlay) shown.current = true

@@ -152,7 +152,7 @@ export const roleNames: Record<Role, string> = {
   developer: '개발자',
   reviewer: '검토자',
 }
-export function directions(settings: Settings, format: Format, action?: Action, pass = 0) {
+export function directions(settings: Settings, format: Format, action?: Action, offset = 0) {
   const count = settings.strategy === 'single' ? 1 : Math.max(1, Math.min(settings.count, 6))
   const base: Role = format === 'prototype' ? 'designer' : format === 'code' ? 'developer' : 'planner'
   const roles: Role[] = ['planner', 'designer', 'developer', 'reviewer']
@@ -198,10 +198,19 @@ export function directions(settings: Settings, format: Format, action?: Action, 
         '다른 분야에서 검증할 수 있는 구체적인 방법을 옮겨 보기',
         '문제를 해결하려던 단계를 통째로 없애는 대안',
         '자주 생기는 실패 상황을 출발점으로 핵심 경험 재설계',
+        '한꺼번에 끝내던 일을 중단했다 이어서 하기 쉽게 재구성',
+        '필수라고 여겼던 자원을 구할 수 없을 때도 작동하는 대안',
+        '결과물을 먼저 보여주고 필요할 때에만 배경을 제공하는 방식',
+        '기존 도구와 습관을 최대한 유지하며 결과를 바꾸는 방법',
       ]
-      angle =
-        (action === 'rethink' ? '먼저 새로운 문제를 정의하고 ' : '') +
-        approaches[(i + (pass % 4) * 2) % approaches.length]
+      // An offset belongs to the current branch. A different batch size should
+      // never spend the next request on a direction that batch just viewed.
+      const slot = offset + (settings.strategy === 'models' ? 0 : i)
+      const axis = approaches[slot % approaches.length]
+      const lenses = angles[format]
+      const turn = Math.floor(slot / approaches.length)
+      const lens = turn ? ' · ' + lenses[(turn - 1 + (slot % approaches.length)) % lenses.length] : ''
+      angle = (action === 'rethink' ? '먼저 새로운 문제를 정의하고 ' : '') + axis + lens
     }
     const route =
       settings.strategy === 'models'
@@ -282,12 +291,8 @@ export function createRound(
     throw new Error('조합할 후보를 두 개 이상 선택해 주세요.')
   if (['branch', 'implement', 'repair'].includes(action) && !parents.length)
     throw new Error('바탕으로 삼을 후보를 선택해 주세요.')
-  const ds = directions(
-    settings,
-    format,
-    action,
-    clear ? 0 : s.rounds.filter((r) => r.action === action).length,
-  )
+  const offset = prev?.nextAlternative ?? 0
+  const ds = directions(settings, format, action, offset)
   if (args.angles) {
     for (const [index, d] of ds.entries()) {
       const angle = args.angles[index]?.trim()
@@ -315,6 +320,11 @@ export function createRound(
     change,
     format,
     strategy: settings.strategy,
+    ...(action === 'other'
+      ? { nextAlternative: offset + (settings.strategy === 'models' ? 1 : ds.length) }
+      : offset
+        ? { nextAlternative: offset }
+        : {}),
     parents: ancestry,
     candidates: ds.map((d) => ({ id: uid(), ticket: uid(), angle: d.angle, route: d.route })),
     pins,

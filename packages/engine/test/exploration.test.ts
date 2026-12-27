@@ -349,3 +349,55 @@ test('a single recommendation is validated and any manual changes are shown to t
   assert.equal(next.round.candidates[0].angle, '수정한 방향')
   assert.equal(next.payloads[0].angle, '수정한 방향')
 })
+
+test('other rotates without reusing a batch, even when the count changes, and resets are independent', () => {
+  const original = first()
+  const sequence: string[] = []
+  let s = original
+  for (const count of [3, 6, 2, 1, 5, 4]) {
+    const result = createRound(s, {
+      action: 'other',
+      format: 'prototype',
+      text: '다른 거',
+      settings: { ...settings, count },
+      jobs: [],
+    })
+    sequence.push(...result.payloads.map((p) => p.angle))
+    s = result.state
+  }
+  assert.equal(new Set(sequence).size, sequence.length)
+  const resumed = setFocus(s, original.active)
+  const branch = createRound(resumed, {
+    action: 'other',
+    format: 'prototype',
+    text: '다른 거',
+    settings,
+    jobs: [],
+  })
+  assert.deepEqual(
+    branch.payloads.map((p) => p.angle),
+    sequence.slice(0, 3),
+  )
+  for (const action of ['reset', 'rethink', 'keep'] as const) {
+    const cleared = createRound(s, { action, format: 'prototype', text: 'fresh start', settings, jobs: [] })
+    assert.equal(cleared.round.nextAlternative, undefined)
+    const restarted = createRound(cleared.state, {
+      action: 'other',
+      text: '다른 거',
+      format: 'prototype',
+      jobs: [],
+    })
+    assert.deepEqual(
+      restarted.payloads.map((p) => p.angle),
+      sequence.slice(0, 3),
+    )
+  }
+  const routes = directions(
+    { ...settings, strategy: 'models', count: 2, alternatives: [{ ...route, model: 'second' }] },
+    'prototype',
+    'other',
+    5,
+  )
+  assert.equal(routes[0].angle, routes[1].angle)
+  assert.notEqual(routes[0].route?.model, routes[1].route?.model)
+})
