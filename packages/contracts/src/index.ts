@@ -313,6 +313,7 @@ const route = z.object({
 const part = z.object({ label: z.string().max(160), value: z.string().max(16000) })
 const element = z.object({ selector: z.string().max(1200), html: z.string().max(30000), file: safePath })
 const pin = part.extend({ id, candidateId: id.optional(), element: element.optional() })
+export { files as artifactFilesSchema, pin as constraintSchema }
 const paths = z.array(safePath).max(180)
 const check = z.object({ selector: z.string().max(500), text: z.string().max(200).optional() })
 const args = z.array(z.string().max(1024)).min(1).max(48)

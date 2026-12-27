@@ -676,3 +676,68 @@ test('publishing requires the matching runner terminal before Git or a standalon
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('portable project files restore model results, comparison notes and edited versions with no calls', async ({
+  page: p,
+}) => {
+  await login(p)
+  await prompt(p, '산책을 처음 하는 사람을 위한 글')
+  await start(p, 2)
+  await expect(p.locator('.candidate .paper')).toHaveCount(2)
+  await button(p, '둘씩 고르기').click()
+  await p.getByLabel('이번 비교 메모').fill('이 순서로 기억하기')
+  await button(p, '1번 선택').click()
+  await button(p, '선택 적용').click()
+  await button(candidate(p), '문서 편집').click()
+  await dialog(p).getByLabel('본문 · Markdown').fill('## 골목길\n\n산책을 시작합니다.')
+  await button(dialog(p), '새 버전으로 저장').click()
+  await expect(p.locator('.paper')).toContainText('산책을 시작합니다.')
+  await waitProject(p)
+  await p.reload()
+  await waitProject(p)
+  const posted: string[] = [],
+    bodies: string[] = []
+  p.on('request', (r) => {
+    const path = new URL(r.url()).pathname
+    if (r.method() === 'POST' || r.method() === 'PATCH') posted.push(path)
+    if (path.startsWith('/api/runs/')) bodies.push(path)
+  })
+  await p.locator('.crumb-title').click()
+  await item(p, '프로젝트 내보내기').click()
+  const save = p.waitForEvent('download')
+  await button(dialog(p), 'idk 파일 저장').click()
+  const file = await save
+  expect(file.suggestedFilename()).toMatch(/\.idk\.json$/)
+  const data = await readFile(await file.path())
+  const body = JSON.parse(data.toString())
+  expect(body.rounds).toHaveLength(2)
+  expect(body.rounds[0].candidates[0].content.title).toMatch(/^대안/)
+  expect(body.rounds[0].pairReview.answers[0].note).toBe('이 순서로 기억하기')
+  expect(data.toString()).not.toMatch(
+    /"(settings|payload|ticket|projectFiles|unconfirmed|uploads|logs|route)":/,
+  )
+  expect(bodies.every((url) => url.endsWith('/artifact'))).toBe(true)
+  await button(p, '작업 공간').click()
+  await button(p, 'idk 파일 열기').click()
+  const picker = dialog(p).getByLabel('idk 프로젝트 파일')
+  await picker.setInputFiles({
+    name: 'no.idk.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{"version":999}'),
+  })
+  await expect(dialog(p).getByRole('alert')).toBeVisible()
+  await expect(button(dialog(p), '이 탭에서 열기')).toHaveCount(0)
+  await picker.setInputFiles({ name: 'yes.idk.json', mimeType: 'application/json', buffer: data })
+  await expect(dialog(p)).toContainText('탐색 2개 · 결과 3개')
+  await shot(p, 'import')
+  await button(dialog(p), '이 탭에서 열기').click()
+  await expect(p).toHaveURL(/#guest\/local-/)
+  await expect(p.locator('.paper')).toContainText('산책을 시작합니다.')
+  await button(p, '탐색 이력').click()
+  await p.locator('.history>button').last().click()
+  await expect(p.locator('.candidate .paper')).toHaveCount(2)
+  await button(p, '둘씩 고르기').click()
+  await p.locator('.pair-records summary').click()
+  await expect(p.locator('.pair-records')).toContainText('이 순서로 기억하기')
+  expect(posted).toEqual([])
+})

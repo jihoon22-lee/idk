@@ -25,6 +25,8 @@ import { noOptions, nav, failText, selectDefault, useNarrow } from './common.tsx
 import { example, samples, type Sample } from './samples.ts'
 
 type Overlay =
+  | 'import'
+  | 'export'
   | 'direct'
   | 'checkpoints'
   | 'account'
@@ -177,7 +179,7 @@ export function useWorkbench() {
         loadProject(undefined)
         setPage('home')
         history.replaceState(null, '', '#home')
-        notify('이 탭의 임시 비교를 찾을 수 없습니다. 내보낸 파일이 있다면 직접 비교에서 열어 주세요.')
+        notify('이 탭의 임시 비교를 찾을 수 없습니다. 내보낸 파일이 있다면 idk 파일 열기에서 불러오세요.')
       }
       busy(false)
       return

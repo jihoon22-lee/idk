@@ -3,7 +3,7 @@ import type { Pool } from 'pg'
 import type { User, Services, Run } from './ports.ts'
 import type { Jobs } from './jobs.ts'
 import type { Worker } from './worker.ts'
-import { objectId, overQuota } from './errors.ts'
+import { objectId, overQuota, notFound } from './errors.ts'
 
 function active(job: Run) {
   return job.status === 'running' || job.status === 'queued'
@@ -101,6 +101,17 @@ export function runRoutes(app: FastifyInstance, svc: Services, jobs: Jobs, worke
   app.get('/api/projects/:id/runs', async (req) => {
     const user = await svc.requireUser(req)
     return jobs.list(user.id, objectId(req.params), req.query)
+  })
+  app.get('/api/runs/:id/artifact', async (req) => {
+    const user = await svc.requireUser(req)
+    const result = await svc.sql.query(
+      `SELECT j.project_id AS "projectId",j.payload->>'ticket' AS ticket,j.result->'artifact' AS artifact
+      FROM idk_runs j JOIN idk_projects p ON j.user_id=p.user_id AND j.project_id=p.id
+      WHERE j.user_id=$1 AND j.id=$2 AND p.bucket<>'trash' AND j.status='succeeded' AND j.result ? 'artifact'`,
+      [user.id, objectId(req.params)],
+    )
+    if (!result.rowCount) throw notFound()
+    return result.rows[0]
   })
   app.get('/api/runs/:id', async (req) => {
     const user = await svc.requireUser(req)

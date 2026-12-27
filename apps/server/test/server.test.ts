@@ -1058,6 +1058,18 @@ test('run index pages preserve order and accounting without shipping code, searc
   assert.equal((await b.call('GET', path + '?view=index')).statusCode, 404)
   assert.equal((await b.call('GET', '/api/runs/' + seen[0])).statusCode, 404)
   assert.equal((await a.call('GET', path + '?view=unrecognized')).statusCode, 400)
+  const resultPath = '/api/runs/' + seen[0] + '/artifact'
+  assert.equal((await b.call('GET', resultPath)).statusCode, 404)
+  const only = await a.call('GET', resultPath)
+  assert.equal(only.statusCode, 200)
+  assert.deepEqual(only.json(), {
+    projectId: project.id,
+    ticket: full.runs[0].payload.ticket,
+    artifact: full.runs[0].result?.artifact,
+  })
+  assert.doesNotMatch(only.body, /private-log|unlisted-input|payload|model|usage/)
+  await sql.query("UPDATE idk_runs SET status='failed' WHERE id=$1", [seen[0]])
+  assert.equal((await a.call('GET', resultPath)).statusCode, 404)
 })
 
 test('small workspace patches replay the last receipt and never overwrite a newer revision', async (t) => {

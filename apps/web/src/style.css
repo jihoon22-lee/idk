@@ -2047,3 +2047,9 @@ button.list-row:hover {
     display: none;
   }
 }
+
+@media (max-width: 850px) {
+  .top-actions .import-idk {
+    padding-inline: 7px;
+  }
+}

@@ -12,6 +12,7 @@ import {
   Ellipsis,
   X,
   Layers,
+  FileUp,
   FolderGit2,
   Pencil,
   Trash2,
@@ -22,8 +23,9 @@ import {
 } from 'lucide-react'
 import { AppContext, useApp, useWorkbench } from './state.tsx'
 import { Brand, IconButton, Busy, Modal, Menu, nav, saveFile } from './common.tsx'
-import { jobs as fullHistory } from './api.ts'
 import { Home } from './Home.tsx'
+const ImportProject = lazy(() => import('./ProjectFile.tsx').then((m) => ({ default: m.ImportProject })))
+const ExportProject = lazy(() => import('./ProjectFile.tsx').then((m) => ({ default: m.ExportProject })))
 const Direct = lazy(() => import('./Direct.tsx'))
 const Library = lazy(() => import('./Library.tsx'))
 const SearchLibrary = lazy(() => import('./Library.tsx').then((m) => ({ default: m.SearchLibrary })))
@@ -166,16 +168,7 @@ function Toolbar() {
                 {
                   label: '프로젝트 내보내기',
                   icon: <Layers />,
-                  run: () =>
-                    app.safe(async () => {
-                      const runs = p.id.startsWith('guest/') ? [] : await fullHistory(p.id)
-                      if (app.current.current?.id === p.id)
-                        saveFile(
-                          p.title + '.json',
-                          JSON.stringify({ project: p, runs }, null, 2),
-                          'application/json',
-                        )
-                    }),
+                  run: () => app.show('export'),
                 },
                 ...(p.id.startsWith('guest/local-')
                   ? [
@@ -245,6 +238,17 @@ function Toolbar() {
         {p?.id.startsWith('guest/') && (
           <button className="secondary small" onClick={() => app.safe(app.saveSample)}>
             {app.signed ? '내 공간에 저장' : '로그인하고 저장'}
+          </button>
+        )}
+        {!p && (
+          <button
+            className="ghost small import-idk"
+            aria-label="idk 파일 열기"
+            title="idk 파일 열기"
+            onClick={() => app.show('import')}
+          >
+            <FileUp size={16} />
+            {!app.compact && 'idk 파일 열기'}
           </button>
         )}
         {!p && app.page === 'home' && (
@@ -420,7 +424,11 @@ function Shell() {
       </div>
       <Suspense fallback={<Busy />}>
         {app.overlay &&
-          (app.overlay === 'direct' ? (
+          (app.overlay === 'import' ? (
+            <ImportProject />
+          ) : app.overlay === 'export' && app.project ? (
+            <ExportProject />
+          ) : app.overlay === 'direct' ? (
             <Direct />
           ) : app.overlay === 'search' ? (
             <SearchLibrary />
