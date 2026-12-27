@@ -116,6 +116,7 @@ export async function createServer(options: ServerOptions) {
       await app.register(serveStatic, {
         root: web,
         cacheControl: false,
+        preCompressed: true,
         allowedPath: (url) => !url.startsWith('/api/'),
       })
     }

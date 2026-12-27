@@ -99,6 +99,28 @@ const migrations = [
     seconds_reserved bigint NOT NULL CHECK(seconds_reserved>0)
   )`,
   "CREATE INDEX idk_runs_ticket ON idk_runs(project_id,(payload->>'ticket'))",
+  `ALTER TABLE idk_runs ADD COLUMN overview jsonb;
+  CREATE FUNCTION idk_run_overview(p jsonb, r jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+    SELECT jsonb_strip_nulls(jsonb_build_object(
+      'payload',jsonb_build_object(
+        'ticket',p->'ticket','kind',p->'kind','via',p->'via','location',p->'location',
+        'angle',left(p->>'angle',240),'explorationId',p->'explorationId',
+        'runId',p->'runId','buildId',p->'buildId','seal',p->'seal','channel',p->'channel'
+      ),
+      'title', left(r#>>'{artifact,title}',300),
+      'summary',left(r#>>'{artifact,summary}',360),
+      'result',jsonb_build_object('model',left(r->>'model',250),'usage',r->'usage','published',r->'published')
+    ))
+  $$;
+  CREATE FUNCTION idk_stamp_run() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      NEW.overview:=idk_run_overview(NEW.payload,NEW.result);
+      RETURN NEW;
+    END
+  $$;
+  CREATE TRIGGER idk_stamp_run BEFORE INSERT OR UPDATE OF payload,result ON idk_runs
+  FOR EACH ROW EXECUTE FUNCTION idk_stamp_run();
+  CREATE INDEX idk_runs_timeline ON idk_runs(project_id,created_at DESC,id DESC)`,
 ]
 
 export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise<T>): Promise<T> {

@@ -1,7 +1,15 @@
 import { createContext, useContext, useState, useRef, useEffect, type ReactNode } from 'react'
 import type { Job, Project, ProjectInfo, Session, Workspace, Options, Payload } from '@idk/contracts'
 import { isActive, ticketOf } from '@idk/contracts'
-import { empty, now, patchWorkspace, defaultSettings, dispatchFor, acknowledge } from '@idk/engine'
+import {
+  empty,
+  now,
+  visibleTickets,
+  patchWorkspace,
+  defaultSettings,
+  dispatchFor,
+  acknowledge,
+} from '@idk/engine'
 import * as api from './api.ts'
 import { noOptions, nav, failText, selectDefault, useNarrow } from './common.tsx'
 import { example, samples, type Sample } from './samples.ts'
@@ -36,6 +44,8 @@ export function useWorkbench() {
   const knownConnections = useRef<Options>(noOptions)
   const current = useRef<Project | undefined>(undefined)
   const token = useRef(0)
+  const opening = useRef<AbortController | undefined>(undefined)
+  const detailsInFlight = useRef(new Map<string, Promise<void>>())
   const [identity, setIdentity] = useState(0)
   const [sending, record] = useState<string[]>([])
   const activeJobs = useRef<Job[]>([])
@@ -80,6 +90,7 @@ export function useWorkbench() {
     }
   }
   function loadProject(p: Project | undefined, runs: Job[] = []) {
+    detailsInFlight.current.clear()
     watchers.current.forEach((cancel) => cancel())
     watchers.current.clear()
     record([])
@@ -94,6 +105,8 @@ export function useWorkbench() {
     save.current = Promise.resolve()
   }
   async function refresh(s: Session) {
+    opening.current?.abort()
+    const fetchController = (opening.current = new AbortController())
     const pos = ++token.current
     const route = location.hash.slice(1)
     if (!route.startsWith('p/')) {
@@ -134,11 +147,13 @@ export function useWorkbench() {
     }
     busy(true)
     try {
-      const [next, runs] = await Promise.all([api.get(id), api.jobs(id)])
+      const [next, rows] = await Promise.all([api.get(id), api.jobs(id, 'index', fetchController.signal)])
       if (pos !== token.current) return
       if (next.state.version !== 1 || !Array.isArray(next.state.rounds))
         throw new Error('이 프로젝트 형식은 현재 버전에서 열 수 없습니다.')
-      loadProject(next, runs)
+      const records = await api.details(rows, visibleTickets(next.state), fetchController.signal)
+      if (pos !== token.current) return
+      loadProject(next, api.mergeJobs(rows, records))
       setPage('workspace')
     } catch (e) {
       if (pos === token.current) {
@@ -177,6 +192,7 @@ export function useWorkbench() {
   useEffect(() => {
     void bootstrap()
     return () => {
+      opening.current?.abort()
       watchers.current.forEach((f) => f())
       clearTimeout(timeout.current)
     }
@@ -212,13 +228,29 @@ export function useWorkbench() {
   }, [saving, unsaved])
   function receive(job: Job) {
     if (job.projectId !== current.current?.id) return
-    setJobs((list) => {
-      const prev = list.find((j) => j.id === job.id)
-      if (prev && ((!isActive(prev) && isActive(job)) || job.updatedAt < prev.updatedAt)) return list
-      return [job, ...list.filter((j) => j.id !== job.id)].sort((a, b) =>
-        b.createdAt.localeCompare(a.createdAt),
-      )
-    })
+    setJobs((list) => api.mergeJobs(list, [job]))
+  }
+
+  async function hydrate(tickets: Iterable<string | undefined>) {
+    const projectId = current.current?.id
+    if (!projectId) return
+    const map = detailsInFlight.current
+    const needed = new Set(tickets)
+    const missing = jobs.filter((j) => j.deferred && needed.has(ticketOf(j)))
+    const pending = missing.filter((j) => !map.has(j.id))
+    if (pending.length) {
+      const promise = api
+        .details(pending, new Set(pending.map(ticketOf)))
+        .then((full) => {
+          if (projectId === current.current?.id) setJobs((rows) => api.mergeJobs(rows, full))
+        })
+        .finally(() => {
+          for (const j of pending) if (map.get(j.id) === promise) map.delete(j.id)
+        })
+      for (const j of pending) map.set(j.id, promise)
+    }
+    await Promise.all(missing.map((j) => map.get(j.id)))
+    if (projectId !== current.current?.id) throw new Error('프로젝트가 바뀌어 불러오기를 멈췄습니다.')
   }
   useEffect(() => {
     const map = watchers.current
@@ -308,6 +340,7 @@ export function useWorkbench() {
   }
   function clearAccount() {
     token.current++
+    opening.current?.abort()
     loadProject(undefined)
     setDraft('')
     setRequested(undefined)
@@ -434,7 +467,8 @@ export function useWorkbench() {
       if (submitted.some((v) => v.status === 'rejected')) {
         // The server may already have accepted a request whose HTTP response was lost.
         try {
-          const recent = await api.jobs(id)
+          const index = await api.jobs(id, 'index')
+          const recent = await api.details(index, new Set(tickets))
           recent.forEach((j) => {
             receive(j)
             accepted.add(ticketOf(j))
@@ -457,9 +491,18 @@ export function useWorkbench() {
   async function recover(ticket: string) {
     const p = current.current
     if (!p || sending.includes(ticket)) return
-    const list = await api.jobs(p.id)
+    const index = await api.jobs(p.id, 'index')
+    const request = p.state.unconfirmed?.find((d) => d.targets.some((t) => t.ticket === ticket))
+    const wanted = visibleTickets(p.state)
+    for (const id of request?.parentIds ?? []) {
+      const t = p.state.rounds.flatMap((r) => r.candidates).find((c) => c.id === id)?.ticket
+      if (t) wanted.add(t)
+    }
+    wanted.add(ticket)
+    const full = await api.details(index, wanted)
     if (current.current?.id !== p.id) return
-    list.forEach(receive)
+    const list = api.mergeJobs(index, full)
+    setJobs((rows) => api.mergeJobs(rows, list))
     if (list.some((j) => ticketOf(j) === ticket)) {
       await update((s) => acknowledge(s, [ticket]))
       return
@@ -490,6 +533,7 @@ export function useWorkbench() {
     identity,
     sending,
     recover,
+    hydrate,
     session,
     options,
     projects,

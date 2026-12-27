@@ -27,6 +27,7 @@
     "pack:runner": "node scripts/pack-runner.mjs",
     "test:execution": "node --import tsx --test packages/execution/test/probes.ts",
     "test:public": "IDK_BROWSER_PUBLIC=1 playwright test",
+    "benchmark": "node --import tsx scripts/benchmark.ts",
     "test:compose": "node --test tests/deployment/compose.mjs"
   },
   "devDependencies": {

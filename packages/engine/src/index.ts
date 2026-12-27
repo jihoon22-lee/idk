@@ -59,11 +59,47 @@ export function suggestFormat(prompt: string): Format {
   return patterns.find(([, pattern]) => pattern.test(prompt))?.[0] ?? 'idea'
 }
 export const activeRound = (s: Workspace) => s.rounds.find((r) => r.id === s.active) ?? s.rounds.at(-1)
-export const runFor = (jobs: Job[], ticket?: string) =>
-  ticket ? jobs.find((j) => ticketOf(j) === ticket) : undefined
+// Workbench lists are immutable snapshots. Reuse lookups during graph, history and comparison renders.
+const tickets = new WeakMap<Job[], Map<string, Job>>()
+export function runFor(jobs: Job[], ticket?: string) {
+  if (!ticket) return
+  let map = tickets.get(jobs)
+  if (!map || map.size !== jobs.length) {
+    map = new Map()
+    for (const j of jobs) if (!map.has(ticketOf(j))) map.set(ticketOf(j), j)
+    tickets.set(jobs, map)
+  }
+  return map.get(ticket)
+}
 export const contentOf = (c: Candidate, jobs: Job[]) => c.content ?? runFor(jobs, c.ticket)?.result?.artifact
-export const byId = (s: Workspace, id?: string) =>
-  s.rounds.flatMap((r) => r.candidates).find((c) => c.id === id)
+export const titleOf = (c: Candidate, jobs: Job[]) =>
+  contentOf(c, jobs)?.title ?? runFor(jobs, c.ticket)?.caption
+const roundIndex = new WeakMap<Round[], Map<string, Candidate>>()
+export function byId(s: Workspace, id?: string) {
+  if (!id) return
+  let map = roundIndex.get(s.rounds)
+  if (!map) {
+    map = new Map()
+    for (const r of s.rounds) for (const c of r.candidates) map.set(c.id, c)
+    roundIndex.set(s.rounds, map)
+  }
+  return map.get(id)
+}
+export function visibleTickets(s: Workspace, round = activeRound(s)) {
+  const wanted = new Set<string>()
+  const add = (ticket?: string) => {
+    if (ticket) wanted.add(ticket)
+  }
+  if (!round) return wanted
+  for (const c of round.candidates) {
+    add(c.ticket)
+    add(c.buildTicket)
+    add(c.appliedTicket)
+  }
+  for (const m of round.chat ?? []) add(m.ticket)
+  for (const id of new Set([...s.selection, ...round.parents])) add(byId(s, id)?.ticket)
+  return wanted
+}
 export function availableSelections(s: Workspace, jobs: Job[]) {
   return s.selection.flatMap((id) => {
     const c = byId(s, id)

@@ -20,8 +20,10 @@ import {
 } from 'lucide-react'
 import { AppContext, useApp, useWorkbench } from './state.tsx'
 import { Brand, IconButton, LinkRow, Busy, Empty, Modal, Menu, nav, relative, saveFile } from './common.tsx'
+import { jobs as fullHistory } from './api.ts'
 import { Home } from './Home.tsx'
-import SettingsModal, { Login } from './Settings.tsx'
+const SettingsModal = lazy(() => import('./Settings.tsx'))
+const Login = lazy(() => import('./Settings.tsx').then((m) => ({ default: m.Login })))
 import '@fontsource-variable/manrope'
 import '@fontsource-variable/pretendard'
 import './style.css'
@@ -144,11 +146,15 @@ function Toolbar() {
                   label: '프로젝트 내보내기',
                   icon: <Layers />,
                   run: () =>
-                    saveFile(
-                      p.title + '.json',
-                      JSON.stringify({ project: p, runs: app.jobs }, null, 2),
-                      'application/json',
-                    ),
+                    app.safe(async () => {
+                      const runs = p.id.startsWith('guest/') ? [] : await fullHistory(p.id)
+                      if (app.current.current?.id === p.id)
+                        saveFile(
+                          p.title + '.json',
+                          JSON.stringify({ project: p, runs }, null, 2),
+                          'application/json',
+                        )
+                    }),
                 },
                 ...(!p.id.startsWith('guest/')
                   ? [{ label: '삭제', icon: <Trash2 />, run: () => app.show('delete'), danger: true }]
@@ -358,14 +364,16 @@ function Shell() {
           <Home />
         )}
       </div>
-      {app.overlay &&
-        (['settings', 'preferences', 'uploads'].includes(app.overlay) ? (
-          <SettingsModal />
-        ) : app.overlay === 'login' ? (
-          <Login />
-        ) : (
-          <ProjectDialog key={app.overlay} />
-        ))}
+      <Suspense fallback={<Busy />}>
+        {app.overlay &&
+          (['settings', 'preferences', 'uploads'].includes(app.overlay) ? (
+            <SettingsModal />
+          ) : app.overlay === 'login' ? (
+            <Login />
+          ) : (
+            <ProjectDialog key={app.overlay} />
+          ))}
+      </Suspense>
       {app.toast && (
         <div className="toast" role="status">
           {app.toast}

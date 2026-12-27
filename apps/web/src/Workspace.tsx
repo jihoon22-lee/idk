@@ -54,6 +54,7 @@ import {
   editVersion,
   reject,
   setFocus,
+  visibleTickets,
   pin,
   mark,
   patchWorkspace,
@@ -163,12 +164,28 @@ export default function WorkspacePage() {
     addEventListener('keydown', close)
     return () => removeEventListener('keydown', close)
   }, [log, history, aside, single])
+  const jump = useRef(0)
+  const [waitingFor, setWaiting] = useState('')
   function handle(roundId: string, id?: string) {
-    if (roundId !== state.active) app.safe(() => app.update((s) => setFocus(s, roundId)))
-    focusId(id ?? '')
-    full(!!id)
-    show('compare')
-    left(false)
+    const sequence = ++jump.current
+    app.safe(async () => {
+      if (roundId !== state.active) {
+        setWaiting(roundId)
+        try {
+          const target = setFocus(state, roundId)
+          await app.hydrate(visibleTickets(target))
+          if (sequence !== jump.current || app.current.current?.id !== project.id) return
+          await app.update((s) => setFocus(s, roundId))
+        } finally {
+          if (sequence === jump.current) setWaiting('')
+        }
+      } else setWaiting('')
+      if (sequence !== jump.current) return
+      focusId(id ?? '')
+      full(!!id)
+      show('compare')
+      left(false)
+    })
   }
   function move(i: number) {
     const c = list[i]
@@ -470,7 +487,12 @@ export default function WorkspacePage() {
             </aside>
           </>
         )}
-        <main className="studio-body">
+        <main className="studio-body" aria-busy={!!waitingFor}>
+          {waitingFor && (
+            <span className="loading-round" role="status">
+              선택한 탐색을 불러오는 중…
+            </span>
+          )}
           <Suspense fallback={<Busy />}>
             {view === 'map' ? (
               <Graph state={state} jobs={app.jobs} go={handle} />
@@ -701,7 +723,18 @@ export default function WorkspacePage() {
                                         label: '변경 영향',
                                         icon: <Workflow />,
                                         detail: depends.length + '개 하위 탐색과 연결된 파일·검사',
-                                        run: () => trace(c),
+                                        run: () =>
+                                          app.safe(async () => {
+                                            const linked = new Set(pendingImpact(state, c.id))
+                                            await app.hydrate(
+                                              state.rounds
+                                                .filter((r) => linked.has(r.id))
+                                                .flatMap((r) =>
+                                                  r.candidates.flatMap((v) => [v.ticket, v.buildTicket]),
+                                                ),
+                                            )
+                                            trace(c)
+                                          }),
                                       },
                                     ]
                                   : []),

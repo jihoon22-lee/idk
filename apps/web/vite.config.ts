@@ -1,8 +1,34 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+// Compress public bundles at build time rather than using request-time CPU.
+// No HTML, API payloads, user files or sandbox output are processed here.
+function precompress(): Plugin {
+  return {
+    name: 'idk-static-variants',
+    apply: 'build',
+    async writeBundle(options) {
+      if (!options.dir) return
+      const dir = join(options.dir, 'assets')
+      for (const filename of await readdir(dir)) {
+        if (!/\.(js|css)$/.test(filename)) continue
+        const path = join(dir, filename)
+        const bytes = await readFile(path)
+        if (bytes.length < 1600) continue
+        await writeFile(
+          path + '.br',
+          brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }),
+        )
+        await writeFile(path + '.gz', gzipSync(bytes))
+      }
+    },
+  }
+}
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), precompress()],
   server: {
     host: '127.0.0.1',
     port: 5173,

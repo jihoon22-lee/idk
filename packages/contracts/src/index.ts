@@ -145,6 +145,10 @@ export type Outcome = {
   model?: string
 }
 export type Job = {
+  /** Index entries carry no executable payload, attachment, logs or artifact body. */
+  deferred?: boolean
+  caption?: string
+  abstract?: string
   id: string
   projectId: string
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown'

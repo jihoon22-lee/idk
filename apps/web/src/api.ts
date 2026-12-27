@@ -1,5 +1,6 @@
 import {
   isActive,
+  ticketOf,
   type Job,
   type Project,
   type Session,
@@ -68,19 +69,78 @@ export const upload = (file: File) => {
   body.append('file', file)
   return api<Attachment>('uploads', 'POST', body)
 }
-export async function jobs(project: string) {
+export async function jobs(project: string, view: 'all' | 'index' = 'all', signal?: AbortSignal) {
   let cursor = ''
   const acc: Job[] = []
+  const seen = new Set<string>()
+  const path = 'projects/' + encodeURIComponent(project) + '/runs'
   do {
-    const res = await api<{ runs: Job[]; nextCursor?: string }>(
-      `projects/${encodeURIComponent(project)}/runs` +
-        (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
-    )
-    acc.push(...res.runs)
-    cursor = res.nextCursor ?? ''
+    const params = new URLSearchParams({ view, limit: view === 'index' ? '100' : '50' })
+    if (cursor) params.set('cursor', cursor)
+    const res = await api<{ runs: Job[]; nextCursor?: string }>(path + '?' + params, 'GET', undefined, signal)
+    for (const job of res.runs)
+      if (!seen.has(job.id)) {
+        seen.add(job.id)
+        acc.push(job)
+      }
+    if (!res.nextCursor) break
+    if (cursor === res.nextCursor || !seen.has(res.nextCursor))
+      throw new Error('실행 이력을 이어서 읽지 못했습니다.')
+    cursor = res.nextCursor
   } while (cursor)
   return acc
 }
+
+export async function details(rows: Job[], tickets: Set<string>, signal?: AbortSignal) {
+  const requested = rows.filter((j) => j.deferred && tickets.has(ticketOf(j)))
+  const result: Job[] = []
+  // Keep HTTP/1.1 slots free for cancellation and SSE while reading large bodies.
+  for (let start = 0; start < requested.length; start += 2) {
+    const page = await Promise.all(
+      requested.slice(start, start + 2).map(async (j) => {
+        const full = await api<Job>('runs/' + encodeURIComponent(j.id), 'GET', undefined, signal)
+        if (
+          full.projectId !== j.projectId ||
+          full.id !== j.id ||
+          ticketOf(full) !== ticketOf(j) ||
+          full.deferred
+        )
+          throw new Error('선택한 실행과 응답이 일치하지 않습니다.')
+        return full
+      }),
+    )
+    result.push(...page)
+  }
+  return result
+}
+
+export function mergeJobs(existing: Job[], next: Job[]) {
+  const map = new Map(existing.map((j) => [j.id, j]))
+  let changed = false
+  for (const job of next) {
+    const prev = map.get(job.id)
+    if (
+      prev &&
+      ((!isActive(prev) && isActive(job)) ||
+        job.updatedAt < prev.updatedAt ||
+        (!prev.deferred && job.deferred) ||
+        (prev.updatedAt === job.updatedAt &&
+          prev.status === job.status &&
+          prev.cancelRequested === job.cancelRequested &&
+          prev.deferred === job.deferred &&
+          prev.logs.length === job.logs.length))
+    )
+      continue
+    changed = true
+    map.set(job.id, job)
+  }
+  return changed
+    ? Array.from(map.values()).sort(
+        (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
+      )
+    : existing
+}
+
 export const submit = (id: string, payload: Payload) =>
   api<Job>(`projects/${encodeURIComponent(id)}/runs`, 'POST', versionedPayload(payload))
 export const cancel = (id: string) => api<Job>(`runs/${encodeURIComponent(id)}/cancel`, 'POST')
@@ -93,9 +153,15 @@ export function watch(id: string, onRun: (run: Job) => void) {
     events.close()
   }
   events.onmessage = (e) => {
-    const job = JSON.parse(e.data) as Job
-    if (!isActive(job)) close()
-    onRun(job)
+    if (closed) return
+    try {
+      const job = JSON.parse(e.data) as Job
+      if (job.id !== id || !job.payload || !Array.isArray(job.logs)) return
+      if (!isActive(job)) close()
+      onRun(job)
+    } catch {
+      // A truncated event is not a completed request. Ordinary polling can still recover it.
+    }
   }
   events.onerror = () => {
     if (!closed && events.readyState === 2)

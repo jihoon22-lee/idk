@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { lazy, Suspense, useState, useRef, useEffect } from 'react'
 import {
   ArrowUp,
   ChevronDown,
@@ -32,7 +32,7 @@ import { activeRound, forgets, suggestFormat } from '@idk/engine'
 import { useApp } from './state.tsx'
 import { clean, Modal, Menu, routeName, selectDefault } from './common.tsx'
 import * as api from './api.ts'
-import Plan from './Plan.tsx'
+const Plan = lazy(() => import('./Plan.tsx'))
 
 export type Request = {
   action: Action
@@ -345,23 +345,25 @@ export default function Composer({
         </Modal>
       )}
       {plan && (
-        <Plan
-          request={plan}
-          state={state}
-          settings={prefs}
-          files={forgets(plan.action) ? [] : files}
-          urls={forgets(plan.action) ? [] : urls}
-          close={() => showPlan(undefined)}
-          onStarted={() => {
-            set('')
-            setKind(undefined)
-            setFiles([])
-            setUrls([])
-            custom(undefined)
-            showPlan(undefined)
-            if (plan.action !== 'discuss') onStarted?.()
-          }}
-        />
+        <Suspense fallback={<span role="status">탐색 계획을 여는 중…</span>}>
+          <Plan
+            request={plan}
+            state={state}
+            settings={prefs}
+            files={forgets(plan.action) ? [] : files}
+            urls={forgets(plan.action) ? [] : urls}
+            close={() => showPlan(undefined)}
+            onStarted={() => {
+              set('')
+              setKind(undefined)
+              setFiles([])
+              setUrls([])
+              custom(undefined)
+              showPlan(undefined)
+              if (plan.action !== 'discuss') onStarted?.()
+            }}
+          />
+        </Suspense>
       )}
     </>
   )

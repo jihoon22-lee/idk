@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createTwoFilesPatch } from 'diff'
 import { CodeXml, Eye, FileText, Merge, ArrowLeftRight } from 'lucide-react'
 import { type Candidate, type Artifact } from '@idk/contracts'
-import { activeRound, contentOf, markdownFor, pin } from '@idk/engine'
+import { activeRound, contentOf, titleOf, markdownFor, pin } from '@idk/engine'
 import { useApp } from './state.tsx'
-import { Modal, clean } from './common.tsx'
+import { Modal, clean, Busy, failText } from './common.tsx'
 import { PreviewFrame } from './Preview.tsx'
 import DocumentView from './Document.tsx'
 import DiffPane from './build/DiffPane.tsx'
@@ -79,12 +79,13 @@ export default function Comparison({
   const entries = s.rounds.flatMap((r, i) =>
     r.candidates.flatMap((c, j) => {
       const a = contentOf(c, app.jobs)
-      if (!a || c.rejected) return []
+      const caption = titleOf(c, app.jobs)
+      if (caption === undefined || c.rejected) return []
       return [
         {
           c,
           a,
-          label: i + 1 + '차 ' + String.fromCharCode(65 + j) + ' · ' + clean(a.title, 45),
+          label: i + 1 + '차 ' + String.fromCharCode(65 + j) + ' · ' + clean(caption, 45),
           format: r.format,
         },
       ]
@@ -99,8 +100,25 @@ export default function Comparison({
   const [view, show] = useState<'results' | 'diff' | 'docs'>('results')
   const [width, setWidth] = useState(0)
   const [stage, setStage] = useState('default')
-  const before = entries.find((v) => v.c.id === a),
-    after = entries.find((v) => v.c.id === b)
+  const first = entries.find((v) => v.c.id === a)
+  const second = entries.find((v) => v.c.id === b)
+  const before = first?.a ? { ...first, a: first.a } : undefined
+  const after = second?.a ? { ...second, a: second.a } : undefined
+  const [error, fail] = useState('')
+  const [attempt, retry] = useState(0)
+  useEffect(() => {
+    let pending = true
+    fail('')
+    if (first && second && (!first.a || !second.a)) {
+      void app.hydrate([first.c.ticket, second.c.ticket]).catch((err) => {
+        if (pending) fail(failText(err))
+      })
+    }
+    return () => {
+      pending = false
+    }
+  }, [a, b, attempt])
+
   const render = (v: Version, side: string) => {
     const html = v.a.files['index.html']
     return (
@@ -220,6 +238,17 @@ export default function Comparison({
               </div>
             )}
           </>
+        ) : first && second ? (
+          error ? (
+            <div className="notice" role="alert">
+              {error}
+              <button className="textlink" onClick={() => retry((v) => v + 1)}>
+                다시 불러오기
+              </button>
+            </div>
+          ) : (
+            <Busy />
+          )
         ) : (
           <div className="notice">
             비교할 수 있는 다른 후보가 없습니다. 현재 결과를 분기하거나 새 버전을 저장해 보세요.

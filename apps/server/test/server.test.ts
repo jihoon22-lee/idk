@@ -1001,3 +1001,61 @@ test('failed requests do not turn uncertain charges into available budget', asyn
     assert.equal((await jobs.list(user.id, p.id, {})).runs.length, 1)
   }
 })
+
+test('run index pages preserve order and accounting without shipping code, searches, or logs', async (t) => {
+  const { client, sql } = await fixture(t)
+  const a = client(),
+    b = client()
+  await a.signup()
+  await b.signup('outsider@example.test')
+  const project = await a.project()
+  const path = '/api/projects/' + project.id + '/runs'
+  const records = []
+  for (let i = 0; i < 5; i++) {
+    const res = await a.call('POST', path, job({ goal: 'unlisted-input-' + i }))
+    assert.equal(res.statusCode, 202)
+    const run = res.json()
+    records.push(run)
+    await sql.query(
+      "UPDATE idk_runs SET result=$2::jsonb,logs=ARRAY['private-log'],status='succeeded',created_at='2025-01-01' WHERE id=$1",
+      [
+        run.id,
+        JSON.stringify({
+          artifact: {
+            ...generated.artifact,
+            title: '대안 ' + i,
+            summary: '요약',
+            files: { 'test.js': 'unlisted-body'.repeat(7000) },
+          },
+          model: 'chosen',
+          usage: { input: 18, output: 19 },
+        }),
+      ],
+    )
+  }
+  // An older deployment may have created rows before the projection column existed.
+  await sql.query('UPDATE idk_runs SET overview=NULL WHERE id=$1', [records[0].id])
+  const full = (await a.call('GET', path)).json<{ runs: import('@idk/contracts').Job[] }>()
+  const seen: string[] = []
+  let cursor = ''
+  do {
+    const sparse = await a.call('GET', path + '?view=index&limit=2' + (cursor ? '&cursor=' + cursor : ''))
+    assert.equal(sparse.statusCode, 200)
+    assert.ok(sparse.rawPayload.length < 2400)
+    assert.doesNotMatch(sparse.body, /private-log|unlisted-|files|goal/)
+    for (const entry of sparse.json().runs) {
+      const match: import('@idk/contracts').Job = full.runs[seen.length]
+      assert.equal(entry.id, match.id)
+      assert.equal(entry.deferred, true)
+      assert.equal(entry.caption, match.result!.artifact!.title)
+      assert.equal(entry.payload.ticket, match.payload.ticket)
+      assert.deepEqual(entry.result.usage, match.result!.usage)
+      seen.push(entry.id)
+    }
+    cursor = sparse.json().nextCursor
+  } while (cursor)
+  assert.equal(new Set(seen).size, 5)
+  assert.equal((await b.call('GET', path + '?view=index')).statusCode, 404)
+  assert.equal((await b.call('GET', '/api/runs/' + seen[0])).statusCode, 404)
+  assert.equal((await a.call('GET', path + '?view=unrecognized')).statusCode, 400)
+})

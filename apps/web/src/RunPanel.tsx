@@ -9,7 +9,7 @@ import {
   Square,
   LoaderCircle,
 } from 'lucide-react'
-import { isActive, type Job, type Candidate } from '@idk/contracts'
+import { isActive, ticketOf, type Job, type Candidate } from '@idk/contracts'
 import { useApp } from './state.tsx'
 import { Busy, Empty, Pill, StatusBadge, relative } from './common.tsx'
 
@@ -86,7 +86,13 @@ export function RunPanel({
             const u = job.result?.usage
             const reveal = canShow(job)
             return (
-              <details key={job.id}>
+              <details
+                key={job.id}
+                onToggle={(e) => {
+                  if (e.currentTarget.open && job.deferred && reveal)
+                    app.safe(() => app.hydrate([ticketOf(job)]))
+                }}
+              >
                 <summary>
                   <StatusBadge run={job} />
                   <b>{kinds[job.payload.kind as keyof typeof kinds]}</b>
@@ -105,6 +111,11 @@ export function RunPanel({
                   </span>
                   <small>{relative(job.createdAt)}</small>
                 </summary>
+                {job.deferred && reveal && (
+                  <button className="textlink" onClick={() => app.safe(() => app.hydrate([ticketOf(job)]))}>
+                    상세 기록 불러오기
+                  </button>
+                )}
                 {isActive(job) && (
                   <button
                     className="secondary small"

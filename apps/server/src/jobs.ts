@@ -29,6 +29,7 @@ const submit = z
   })
   .strict()
 const listQuery = z.object({
+  view: z.enum(['all', 'index']).default('all'),
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 })
@@ -130,10 +131,29 @@ export class Jobs {
   }
 
   async list(user: string, project: string, params: unknown) {
-    const { cursor, limit } = listQuery.parse(params)
+    const { cursor, limit, view } = listQuery.parse(params)
     if (cursor !== undefined && !isUuid(cursor)) throw notFound()
     const p = await this.db.query('SELECT 1 FROM idk_projects WHERE user_id=$1 AND id=$2', [user, project])
     if (!p.rowCount) throw notFound()
+    if (view === 'index') {
+      // Old rows are projected on demand. New runs have a compact, precomputed description.
+      const page = await this.db.query(
+        `SELECT id,project_id,status,created_at,updated_at,cancel_requested,left(error,400) AS error,
+          coalesce(overview,idk_run_overview(payload,result)) AS summary
+        FROM idk_runs WHERE user_id=$1 AND project_id=$2
+        AND ($3::uuid IS NULL OR (created_at,id) < (
+          SELECT created_at,id FROM idk_runs WHERE user_id=$1 AND project_id=$2 AND id=$3))
+        ORDER BY created_at DESC,id DESC LIMIT $4`,
+        [user, project, cursor ?? null, limit + 1],
+      )
+      const runs = page.rows.slice(0, limit).map(({ summary, ...row }) => ({
+        ...asRun({ ...row, payload: summary.payload, result: summary.result, logs: [] }),
+        deferred: true,
+        caption: summary.title,
+        abstract: summary.summary,
+      }))
+      return { runs, nextCursor: page.rows.length > limit ? runs.at(-1)?.id : undefined }
+    }
     const q = await this.db.query(
       `WITH candidates AS MATERIALIZED (
       SELECT id,created_at,

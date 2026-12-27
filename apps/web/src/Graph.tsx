@@ -1,7 +1,7 @@
 import { Background, Controls, ReactFlow, Position, MarkerType, type Node, type Edge } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { actions, type Job, type Workspace } from '@idk/contracts'
-import { contentOf } from '@idk/engine'
+import { titleOf } from '@idk/engine'
 import { clean } from './common.tsx'
 export default function Graph({
   state,
@@ -22,7 +22,7 @@ export default function Graph({
       const pos = cursors.get(depth) ?? 0
       coords.set(c.id, depth)
       cursors.set(depth, pos + 1)
-      const a = contentOf(c, jobs)
+      const title = titleOf(c, jobs)
       nodes.push({
         id: c.id,
         type: 'default',
@@ -38,7 +38,7 @@ export default function Graph({
                 {c.selected ? ' · 확정' : ''}
                 {r.review ? ' · 검토 필요' : ''}
               </small>
-              <strong>{clean(a?.title ?? c.angle, 24)}</strong>
+              <strong>{clean(title ?? c.angle, 24)}</strong>
             </>
           ),
         },
@@ -59,6 +59,7 @@ export default function Graph({
       <ReactFlow
         nodes={nodes}
         edges={edges}
+        onlyRenderVisibleElements={nodes.length > 70}
         nodesConnectable={false}
         nodesDraggable={false}
         edgesReconnectable={false}
