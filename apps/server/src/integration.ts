@@ -1,4 +1,4 @@
-import { jobSchema, type Options, type RunInput, type Outcome } from '@idk/contracts'
+import { RELEASE, VERSION, jobSchema, type Options, type RunInput, type Outcome } from '@idk/contracts'
 import { createRuntime, validateIsolation } from '@idk/engine/node'
 import type { Integration, RunContext } from './ports.ts'
 import { ApiError, notFound } from './errors.ts'
@@ -17,12 +17,18 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
         const remote = bridge.connected(id)
         const local = runtime.info(await s.getOpenRouterKey(id))
         return {
-          version: 1,
+          version: VERSION,
+          release: RELEASE,
           providers: [
             ...local.providers.map((p) => ({ ...p, via: 'server' as const })),
             ...(remote?.providers ?? []).map((p) => ({ ...p, via: 'runner' as const })),
           ],
-          runner: { connected: !!remote, paired: await bridge.paired(s, id), label: remote?.label },
+          runner: {
+            connected: !!remote,
+            paired: await bridge.paired(s, id),
+            label: remote?.label,
+            release: remote?.release,
+          },
           server: { local: local.local, cloud: local.cloud, search: local.search },
           remote: remote ? { local: remote.local, cloud: remote.cloud, search: remote.search } : undefined,
         } satisfies Options

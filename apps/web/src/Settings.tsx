@@ -12,7 +12,7 @@ import {
   RefreshCw,
   FileText,
 } from 'lucide-react'
-import type { Settings, Connection, Attachment } from '@idk/contracts'
+import { RELEASE, VERSION, type Settings, type Connection, type Attachment } from '@idk/contracts'
 import { Brand, Modal, Pill, IconButton, Empty, selectDefault, failText } from './common.tsx'
 import { useApp } from './state.tsx'
 import * as api from './api.ts'
@@ -182,7 +182,9 @@ export default function SettingsModal() {
               <strong>개인 실행기</strong>
               <p>
                 {app.options.runner.connected
-                  ? app.options.runner.label + ' · 연결됨'
+                  ? app.options.runner.label +
+                    ' · 연결됨' +
+                    (app.options.runner.release ? ' · v' + app.options.runner.release : '')
                   : app.options.runner.paired
                     ? '실행기를 기다리고 있습니다.'
                     : '내 PC의 실행기와 개발 도구를 사용합니다.'}
@@ -394,6 +396,15 @@ export default function SettingsModal() {
           ))}
         </div>
       )}
+      <div className="release-meta">
+        idk v{RELEASE} · 프로토콜 {VERSION}
+        {app.options.release && app.options.release !== RELEASE && (
+          <p>서버 v{app.options.release} · 저장 후 새로고침하세요.</p>
+        )}
+        {app.options.runner.release && app.options.runner.release !== RELEASE && (
+          <p>개인 실행기 v{app.options.runner.release} · 설치 버전이 다릅니다.</p>
+        )}
+      </div>
     </Modal>
   )
 }

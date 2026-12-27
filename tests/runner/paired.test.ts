@@ -1,3 +1,4 @@
+import { RELEASE } from '../../packages/contracts/src/index.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -221,6 +222,8 @@ test(
       if (opts.runner.connected) return opts
     })
     assert.equal(opts.runner.label, 'temporary PC')
+    assert.equal(opts.release, RELEASE)
+    assert.equal(opts.runner.release, RELEASE)
     assert.equal(opts.remote?.local, true)
     assert.equal(opts.server.local, false)
     assert.deepEqual(

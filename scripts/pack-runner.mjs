@@ -68,9 +68,9 @@ try {
       '-e',
       `
     import {createRuntime} from '@idk/engine/node'
-    import {VERSION} from '@idk/contracts'
+    import {RELEASE, VERSION} from '@idk/contracts'
     import {existsSync} from 'node:fs'
-    if(VERSION!==1||!existsSync('src/main.ts')||createRuntime({},'public').info().providers.some(p=>p.available))throw Error('Invalid runner bundle')
+    if(VERSION!==1||RELEASE!==${JSON.stringify(version)}||!existsSync('src/main.ts')||createRuntime({},'public').info().providers.some(p=>p.available))throw Error('Invalid runner bundle')
   `,
     ],
     join(unpack, name),

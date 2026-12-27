@@ -2,7 +2,7 @@
   "name": "idk",
   "private": true,
   "type": "module",
-  "version": "0.1.0-dev",
+  "version": "0.1.0",
   "license": "MIT",
   "packageManager": "pnpm@9.15.9",
   "pnpm": {
@@ -24,6 +24,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test:study": "IDK_BROWSER_STUDY=1 playwright test",
+    "release:check": "node --import tsx scripts/release.ts",
+    "pack:release": "node --import tsx scripts/release.ts --pack",
     "pack:runner": "node scripts/pack-runner.mjs",
     "test:execution": "node --import tsx --test packages/execution/test/probes.ts",
     "test:public": "IDK_BROWSER_PUBLIC=1 playwright test",

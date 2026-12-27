@@ -2,7 +2,7 @@ import { WebSocket } from 'ws'
 import { hostname } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
-import { jobSchema, type RunInput } from '@idk/contracts'
+import { RELEASE, VERSION, jobSchema, type RunInput } from '@idk/contracts'
 import { createRuntime } from '@idk/engine/node'
 import { z } from 'zod'
 
@@ -183,8 +183,8 @@ function connect() {
       safeText(process.env.IDK_RUNNER_NAME || hostname())
         .trim()
         .slice(0, 96) || 'idk'
-    send({ type: 'ready', info: { ...runtime.info(), label } })
-    console.log('idk 개인 실행기가 연결됐습니다. ' + url.origin)
+    send({ type: 'ready', info: { ...runtime.info(), label, release: RELEASE, protocol: VERSION } })
+    console.log('idk v' + RELEASE + ' 개인 실행기가 연결됐습니다. ' + url.origin)
   })
   ws.on('unexpected-response', (_, r) => {
     r.resume()

@@ -2,6 +2,8 @@ export type { UsageReport } from './usage.ts'
 export { applyEdits, editsBetween, allowedKey, type Edit } from './delta.ts'
 import { z } from 'zod'
 
+// A release can change without requiring a new runner wire protocol.
+export const RELEASE = '0.1.0'
 export const VERSION = 1 as const
 export const formats = {
   idea: '아이디어',
@@ -78,9 +80,10 @@ export type Connection = {
   pricing?: Record<string, { input: number; output: number }>
 }
 export interface Options {
+  release?: string
   version: 1
   providers: Connection[]
-  runner: { connected: boolean; label?: string; paired: boolean }
+  runner: { connected: boolean; label?: string; paired: boolean; release?: string }
   server: { local: boolean; cloud: boolean; search: boolean }
   remote?: { local: boolean; cloud: boolean; search: boolean }
 }
@@ -472,6 +475,8 @@ export type RunInput = {
   uploads: { name: string; mimeType: string; data: string }[]
 }
 export type RunnerInfo = {
+  release?: string
+  protocol?: number
   label: string
   providers: Omit<Connection, 'via'>[]
   local: boolean

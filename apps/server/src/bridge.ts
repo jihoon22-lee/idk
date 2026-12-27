@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import type { WebSocket } from 'ws'
-import type { RunnerInfo, RunInput, Outcome } from '@idk/contracts'
+import { VERSION, type RunnerInfo, type RunInput, type Outcome } from '@idk/contracts'
 import { z } from 'zod'
 import type { Services } from './ports.ts'
 import { ApiError } from './errors.ts'
@@ -9,6 +9,12 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex')
 type Connection = { ws: WebSocket; info?: RunnerInfo }
 type Pending = { ws: WebSocket; complete: (err?: Error, result?: unknown) => void; log: (s: string) => void }
 const hello = z.object({
+  protocol: z.literal(VERSION).optional(),
+  release: z
+    .string()
+    .max(48)
+    .regex(/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i)
+    .optional(),
   label: z.string().min(1).max(96),
   local: z.boolean(),
   cloud: z.boolean(),

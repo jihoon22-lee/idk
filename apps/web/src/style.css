@@ -2053,3 +2053,14 @@ button.list-row:hover {
     padding-inline: 7px;
   }
 }
+
+.release-meta {
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+  margin-top: 18px;
+}
+.release-meta p {
+  color: #913c21;
+  margin-top: 5px;
+}

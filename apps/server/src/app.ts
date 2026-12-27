@@ -1,3 +1,4 @@
+import { RELEASE, VERSION } from '@idk/contracts'
 import { usageRoutes } from './usage.ts'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -103,7 +104,7 @@ export async function createServer(options: ServerOptions) {
     await app.register(websocket, { options: { maxPayload: 48 * 1024 * 1024, perMessageDeflate: false } })
     app.get('/api/health', async () => {
       await pool.query('SELECT 1')
-      return { ok: true }
+      return { ok: true, release: RELEASE, protocol: VERSION }
     })
     await auth.routes(app)
     usageRoutes(app, services, cfg.quotas)
