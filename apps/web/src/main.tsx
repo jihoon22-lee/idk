@@ -21,9 +21,11 @@ import {
   Star,
 } from 'lucide-react'
 import { AppContext, useApp, useWorkbench } from './state.tsx'
-import { Brand, IconButton, LinkRow, Busy, Empty, Modal, Menu, nav, relative, saveFile } from './common.tsx'
+import { Brand, IconButton, Busy, Modal, Menu, nav, saveFile } from './common.tsx'
 import { jobs as fullHistory } from './api.ts'
 import { Home } from './Home.tsx'
+const Library = lazy(() => import('./Library.tsx'))
+const SearchLibrary = lazy(() => import('./Library.tsx').then((m) => ({ default: m.SearchLibrary })))
 const Checkpoints = lazy(() => import('./Checkpoints.tsx'))
 const SettingsModal = lazy(() => import('./Settings.tsx'))
 const Login = lazy(() => import('./Settings.tsx').then((m) => ({ default: m.Login })))
@@ -59,7 +61,7 @@ function Sidebar() {
         <nav>
           <button className="nav-item" onClick={() => app.show('search')}>
             <Search />
-            검색
+            검색<kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ P' : 'Ctrl P'}</kbd>
           </button>
           <button
             className={'nav-item' + (app.page === 'projects' ? ' highlighted' : '')}
@@ -238,7 +240,6 @@ function ProjectDialog() {
   const app = useApp()
   const [title, set] = useState(app.overlay === 'rename' ? (app.project?.title ?? '') : '')
   const [busy, wait] = useState(false)
-  const [filter, search] = useState('')
   const close = () => app.show(undefined)
   if (app.overlay === 'delete' && app.project)
     return (
@@ -260,46 +261,6 @@ function ProjectDialog() {
         </div>
       </Modal>
     )
-  if (app.overlay === 'search') {
-    const found = app.projects.filter(
-      (p) =>
-        p.bucket !== 'trash' &&
-        (p.title + ' ' + (p.info?.caption ?? '')).toLowerCase().includes(filter.toLowerCase()),
-    )
-    return (
-      <Modal title="프로젝트 검색" close={close}>
-        <input
-          autoFocus
-          className="input"
-          type="search"
-          placeholder="제목으로 찾기"
-          value={filter}
-          onChange={(e) => search(e.target.value)}
-        />
-        {found.map((p) => (
-          <LinkRow
-            key={p.id}
-            label={p.title}
-            icon={<Folder size={18} />}
-            sub={relative(p.updatedAt)}
-            onClick={() => {
-              close()
-              nav('p/' + p.id)
-            }}
-          />
-        ))}
-        {!found.length && (
-          <Empty
-            title={app.signed ? '검색된 프로젝트가 없습니다.' : '로그인 후 프로젝트를 찾을 수 있습니다.'}
-          >
-            <button className="secondary" onClick={() => (app.signed ? app.home() : app.show('login'))}>
-              {app.signed ? '새 탐색' : '로그인'}
-            </button>
-          </Empty>
-        )}
-      </Modal>
-    )
-  }
   const rename = app.overlay === 'rename'
   return (
     <Modal
@@ -353,6 +314,10 @@ function Shell() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         app.home()
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault()
+        app.show('search')
       }
       if (e.key === 'Escape' && app.sidebar && app.compact) app.toggle(false)
     }
@@ -411,13 +376,19 @@ function Shell() {
           <Suspense fallback={<Busy />}>
             <WorkspacePage key={app.project.id} />
           </Suspense>
+        ) : app.page === 'projects' ? (
+          <Suspense fallback={<Busy />}>
+            <Library />
+          </Suspense>
         ) : (
           <Home />
         )}
       </div>
       <Suspense fallback={<Busy />}>
         {app.overlay &&
-          (app.overlay === 'checkpoints' && app.project ? (
+          (app.overlay === 'search' ? (
+            <SearchLibrary />
+          ) : app.overlay === 'checkpoints' && app.project ? (
             <Checkpoints />
           ) : ['settings', 'preferences', 'uploads'].includes(app.overlay) ? (
             <SettingsModal />

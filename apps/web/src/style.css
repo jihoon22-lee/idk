@@ -373,6 +373,7 @@ small,
 .new > svg {
   color: var(--accent);
 }
+.nav-item kbd,
 .new kbd {
   margin-left: auto;
   color: #6a6877;

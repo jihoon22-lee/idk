@@ -202,6 +202,28 @@ function registerCheckpoints(app: FastifyInstance, s: Services, capacity: number
 
 export function projectRoutes(app: FastifyInstance, s: Services, historyBytes: number) {
   registerCheckpoints(app, s, historyBytes)
+  app.post('/api/find', async (req) => {
+    const { id: user } = await s.requireUser(req)
+    const { q } = z.object({ q: z.string().trim().min(1).max(120) }).parse(req.body)
+    // Only entries still reachable from this project's workspace are searchable.
+    const matches = await s.sql.query(
+      `WITH matches AS (
+      SELECT id,title,updated_at,0 AS pos,title AS label,NULL AS rid,NULL AS cid
+        FROM idk_projects WHERE user_id=$1 AND bucket<>'trash' AND strpos(lower(title),lower($2))>0
+      UNION ALL
+      SELECT p.id,p.title,p.updated_at,entry.ord,
+        concat_ws(' · ',left(coalesce(j.overview->>'title',j.result#>>'{artifact,title}'),180),
+          nullif(entry.e->>'l',''),left(coalesce(j.overview->>'summary',j.result#>>'{artifact,summary}'),200)),entry.e->>'r',entry.e->>'c'
+      FROM idk_projects p
+      CROSS JOIN LATERAL jsonb_array_elements(coalesce(p.catalog,idk_catalog(p.state))) WITH ORDINALITY AS entry(e,ord)
+      LEFT JOIN idk_runs j ON j.project_id=p.id AND j.user_id=p.user_id AND coalesce(j.overview#>>'{payload,ticket}',j.payload->>'ticket')=entry.e->>'t'
+      WHERE p.user_id=$1 AND p.bucket<>'trash'
+    ) SELECT id,title,label,rid AS "roundId",cid AS "candidateId" FROM matches
+      WHERE strpos(lower(label),lower($2))>0 ORDER BY (pos=0) DESC,updated_at DESC,id,pos LIMIT 41`,
+      [user, q],
+    )
+    return { items: matches.rows.slice(0, 40), more: matches.rows.length > 40 }
+  })
   app.get('/api/projects', async (req) => {
     const user = await s.requireUser(req)
     const { bucket } = z

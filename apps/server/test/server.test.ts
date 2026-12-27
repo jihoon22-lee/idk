@@ -1180,3 +1180,47 @@ test('favorites, archive, trash, restore and explicit permanent deletion respect
   assert.equal((await a.call('DELETE', path, { revision: 5 })).statusCode, 204)
   assert.equal((await sql.query('SELECT * FROM idk_checkpoints')).rowCount, 0)
 })
+
+test('workspace search only finds the current owner’s saved rounds and excludes trash and orphaned jobs', async (t) => {
+  const { client, sql } = await fixture(t)
+  const a = client(),
+    b = client()
+  await a.signup()
+  await b.signup('other-search@example.test')
+  const project = await a.project()
+  const base = '/api/projects/' + project.id
+  const jobRecord = (await a.call('POST', base + '/runs', job())).json()
+  await sql.query("UPDATE idk_runs SET status='succeeded',result=$2 WHERE id=$1", [
+    jobRecord.id,
+    JSON.stringify({
+      artifact: { title: '수집한 첫 화면', summary: '브랜드 NorthWind', markdown: '미전송', files: {} },
+    }),
+  ])
+  const query = (q: string) => ({ q })
+  assert.deepEqual((await a.call('POST', '/api/find', query('northwind'))).json().items, [])
+  const state = {
+    version: 1,
+    rounds: [
+      {
+        id: 'old',
+        goal: '제품 기획',
+        decisions: ['플랜 B'],
+        candidates: [
+          { id: 'c', ticket: jobRecord.payload.ticket, notes: '다시 읽기' },
+          { id: 'd', content: { title: '실험 문서', files: { 'private.md': '비밀본문' } } },
+        ],
+      },
+    ],
+  }
+  assert.equal((await a.call('PUT', base, { title: '내 작업', state, revision: 1 })).statusCode, 200)
+  for (const word of ['제품', '플랜', 'northwind', '실험 문서', '다시 읽기', '내 작업']) {
+    const found = await a.call('POST', '/api/find', query(word))
+    assert.equal(found.statusCode, 200, found.body)
+    assert.equal(found.json().items[0].id, project.id)
+    assert.deepEqual((await b.call('POST', '/api/find', query(word))).json().items, [])
+  }
+  assert.equal((await a.call('POST', '/api/find', query('첫 화면'))).json().items[0].candidateId, 'c')
+  assert.equal((await a.call('POST', '/api/find', query('비밀본문'))).json().items.length, 0)
+  await a.call('PATCH', base + '/filing', { bucket: 'trash', revision: 2 })
+  assert.equal((await a.call('POST', '/api/find', query('제품'))).json().items.length, 0)
+})

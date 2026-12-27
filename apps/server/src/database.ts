@@ -141,6 +141,34 @@ const migrations = [
      FOREIGN KEY (user_id,project_id) REFERENCES idk_projects(user_id,id) ON DELETE CASCADE
    );
    CREATE INDEX idk_checkpoint_project ON idk_checkpoints(user_id,project_id,created_at DESC)`,
+  `ALTER TABLE idk_projects ADD COLUMN catalog jsonb;
+   CREATE FUNCTION idk_catalog(s jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+     WITH recent AS MATERIALIZED (
+       SELECT r.item,r.n FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s->'rounds')='array' THEN s->'rounds' ELSE '[]'::jsonb END)
+         WITH ORDINALITY AS r(item,n) ORDER BY r.n DESC LIMIT 150
+     ), items AS (
+       SELECT r.n,0 AS position, r.item->>'id' AS rid, NULL AS cid,NULL AS ticket,
+         left(concat_ws(' · ',left(r.item->>'goal',220),nullif(left(r.item->>'change',200),''),
+           left(r.item#>>'{decisions,-1}',180)),620) AS label FROM recent r
+       UNION ALL
+       SELECT r.n,c.ord, r.item->>'id', c.item->>'id',c.item->>'ticket',
+         concat_ws(' · ',left(c.item#>>'{content,title}',180),left(c.item#>>'{content,summary}',200),
+           left(c.item->>'notes',180),left(c.item->>'decision',180)) FROM recent r
+       CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.item->'candidates')='array' THEN r.item->'candidates' ELSE '[]'::jsonb END)
+         WITH ORDINALITY AS c(item,ord) WHERE c.ord<=6
+     )
+     SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('r',left(rid,100),'c',left(cid,100),
+       't',left(ticket,100),'l',label)) ORDER BY n DESC,position),'[]'::jsonb)
+     FROM items WHERE rid IS NOT NULL
+   $$;
+   CREATE FUNCTION idk_index_project() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN
+       NEW.catalog:=idk_catalog(NEW.state);
+       RETURN NEW;
+     END
+   $$;
+   CREATE TRIGGER idk_index_project BEFORE INSERT OR UPDATE OF state ON idk_projects
+   FOR EACH ROW EXECUTE FUNCTION idk_index_project()`,
 ]
 
 export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise<T>): Promise<T> {

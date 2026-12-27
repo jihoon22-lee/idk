@@ -88,3 +88,52 @@ test('parallel tabs keep their own selection, restore either checkpoint and neve
   expect((await results.json()).runs).toEqual([])
   await other.close()
 })
+
+test('library finds a specific candidate, files projects and restores trash on mobile', async ({
+  page: p,
+}) => {
+  await openExample(p)
+  const id = new URL(p.url()).hash.slice(3)
+  const url = '/api/projects/' + id
+  const original = await (await p.request.get(url)).json()
+  const markedTitle = '실험실 · 플래너'
+  const headers = { 'x-idk-request': '1', origin: new URL(p.url()).origin }
+  const update = await p.request.put(url, { headers, data: { ...original, title: markedTitle } })
+  expect(update.ok()).toBeTruthy()
+  await p.goto('/#projects')
+  await p.reload()
+  const entry = p.locator('.library-entry').filter({ hasText: markedTitle })
+  await button(entry, '즐겨찾기에 추가').click()
+  await expect(button(entry, '즐겨찾기에서 제거')).toBeVisible()
+  await button(p, '즐겨찾기').click()
+  await expect(entry).toBeVisible()
+  await button(p, '진행 목록').click()
+  await button(entry, markedTitle + ' 작업').click()
+  await p.getByRole('menuitem', { name: '보관함으로 이동' }).click()
+  await expect(entry).toHaveCount(0)
+  await button(p, '보관함').click()
+  await expect(entry).toBeVisible()
+  await p.keyboard.press('Control+p')
+  const box = p.getByRole('combobox', { name: '내 작업 검색' })
+  await box.fill('나의 하루 일정')
+  await p.getByRole('option').filter({ hasText: markedTitle }).first().click()
+  await expect(p.locator('.candidate')).toHaveCount(1)
+  await expect(p.locator('.candidate .candidate-name')).toContainText('나의 하루 일정')
+  await p.setViewportSize({ width: 390, height: 844 })
+  await p.goto('/#projects')
+  await button(p, '보관함').click()
+  await expect(entry).toBeVisible()
+  expect(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
+  await button(entry, markedTitle + ' 작업').click()
+  await p.getByRole('menuitem', { name: '휴지통으로 이동' }).click()
+  await button(p, '휴지통').click()
+  await button(entry, '복원').click()
+  await button(p, '진행 목록').click()
+  await expect(entry).toBeVisible()
+  await expect(button(entry, '즐겨찾기에서 제거')).toBeVisible()
+  if (process.env.IDK_SCREENSHOT_DIR) {
+    await p.screenshot({ path: join(process.env.IDK_SCREENSHOT_DIR, 'library-mobile.png') })
+    await p.setViewportSize({ width: 1440, height: 900 })
+    await p.screenshot({ path: join(process.env.IDK_SCREENSHOT_DIR, 'library.png') })
+  }
+})

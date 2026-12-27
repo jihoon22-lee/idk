@@ -1,5 +1,14 @@
 import { createContext, useContext, useState, useRef, useEffect, type ReactNode } from 'react'
-import type { Job, Project, ProjectInfo, Session, Workspace, Options, Payload } from '@idk/contracts'
+import type {
+  ProjectMatch,
+  Job,
+  Project,
+  ProjectInfo,
+  Session,
+  Workspace,
+  Options,
+  Payload,
+} from '@idk/contracts'
 import { isActive, ticketOf } from '@idk/contracts'
 import {
   empty,
@@ -44,6 +53,7 @@ export function useWorkbench() {
   const [unsaved, setUnsaved] = useState('')
   const [saving, setSaving] = useState(0)
   const [draft, setDraft] = useState('')
+  const [target, focusResult] = useState<ProjectMatch>()
   const [requested, setRequested] = useState<string>()
   const [homePulse, pulse] = useState(0)
   const compact = useNarrow()
@@ -489,6 +499,7 @@ export function useWorkbench() {
     loadProject(undefined)
     setDraft('')
     setRequested(undefined)
+    focusResult(undefined)
     setProjects([])
     setPreferences([])
     knownConnections.current = noOptions
@@ -573,6 +584,15 @@ export function useWorkbench() {
       settings: selectDefault(currentSample.state.settings, options),
     })
     notify('내 프로젝트에 사본을 저장했습니다.')
+  }
+  function openMatch(item: ProjectMatch) {
+    if (!item || broken.current) {
+      if (broken.current) notify(broken.current)
+      return
+    }
+    show(undefined)
+    focusResult(item.roundId ? item : undefined)
+    nav('p/' + item.id)
   }
   async function openExample(sample: Sample) {
     nav('guest/' + sample.id)
@@ -712,6 +732,9 @@ export function useWorkbench() {
     safe,
     home,
     openExample,
+    openMatch,
+    target,
+    focusResult,
     update,
     persist,
     submit,

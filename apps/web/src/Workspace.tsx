@@ -187,6 +187,14 @@ export default function WorkspacePage() {
       left(false)
     })
   }
+  useEffect(() => {
+    if (app.target?.id !== project.id || !app.target?.roundId) return
+    const result = app.target
+    app.focusResult(undefined)
+    if (state.rounds.some((r) => r.id === result.roundId))
+      handle(result.roundId!, result.candidateId ?? undefined)
+    else app.notify('이 결과는 현재 작업 공간에 없습니다. 저장 지점을 확인하세요.')
+  }, [app.target, project.id])
   function move(i: number) {
     const c = list[i]
     if (!c) return

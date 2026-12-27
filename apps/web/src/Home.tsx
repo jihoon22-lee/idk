@@ -3,20 +3,17 @@ import {
   ArrowUpRight,
   ChevronRight,
   ChevronLeft,
-  FolderGit2,
-  Search,
   Plus,
   Play,
   BookOpen,
   Asterisk,
   ArrowRight,
   Check,
-  Layers,
 } from 'lucide-react'
 import Composer from './Composer.tsx'
 import { useApp } from './state.tsx'
 import { samples, trend, type Sample } from './samples.ts'
-import { nav, relative, IconButton, Empty } from './common.tsx'
+import { nav, IconButton } from './common.tsx'
 
 function Cover({ id }: { id: Sample['id'] }) {
   if (id === 'trip')
@@ -178,76 +175,21 @@ function Gallery({ all = false }: { all?: boolean }) {
 }
 export function Home() {
   const app = useApp()
-  const [query, search] = useState('')
-  const isBrowse = app.page === 'projects'
-  if (app.page !== 'home') {
-    const projects = app.projects.filter((p) => p.title.toLowerCase().includes(query.toLowerCase()))
+  if (app.page === 'examples')
     return (
       <main className="browse page-max">
         <div className="row title-row">
           <div>
-            <h1>{isBrowse ? '내 프로젝트' : '예시 둘러보기'}</h1>
-            <p>
-              {isBrowse
-                ? '저장한 결과와 결정에서 탐색을 이어가세요.'
-                : '모델을 연결하기 전에 직접 비교하고 조작해 보세요.'}
-            </p>
+            <h1>예시 둘러보기</h1>
+            <p>모델을 연결하기 전에 직접 비교하고 조작해 보세요.</p>
           </div>
           <button className="primary" onClick={() => app.home()}>
             <Plus size={16} />새 탐색
           </button>
         </div>
-        {isBrowse ? (
-          <>
-            {!app.signed ? (
-              <Empty
-                icon={<FolderGit2 />}
-                title="개인 작업 공간"
-                description="로그인하고 저장한 프로젝트를 불러오세요."
-              >
-                <button className="secondary" onClick={() => app.show('login')}>
-                  로그인
-                </button>
-              </Empty>
-            ) : (
-              <>
-                <div className="search-input">
-                  <Search />
-                  <input
-                    type="search"
-                    aria-label="프로젝트 검색"
-                    placeholder="프로젝트 제목으로 검색"
-                    value={query}
-                    onChange={(e) => search(e.target.value)}
-                  />
-                </div>
-                {!projects.length ? (
-                  <Empty
-                    icon={<Layers />}
-                    title={query ? '검색 결과가 없습니다.' : '첫 탐색을 시작해 보세요.'}
-                    description="아이디어 한 줄에서 결과물을 만들 수 있어요."
-                  />
-                ) : (
-                  <div className="project-list">
-                    {projects.map((p) => (
-                      <button className="list-row" key={p.id} onClick={() => nav('p/' + p.id)}>
-                        <Layers size={16} />
-                        <span className="flex-1 truncate">{p.title}</span>
-                        <small>{relative(p.updatedAt)}</small>
-                        <ChevronRight size={16} />
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-          </>
-        ) : (
-          <Gallery all />
-        )}
+        <Gallery all />
       </main>
     )
-  }
   return (
     <main className="home page-max">
       <section className="hero">

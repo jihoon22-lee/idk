@@ -16,10 +16,10 @@ export async function checkHistory(
 ) {
   const query = await db.query(
     `SELECT
-    (SELECT coalesce(sum(pg_column_size(state)),0) FROM idk_projects
+    (SELECT coalesce(sum(pg_column_size(state)+coalesce(pg_column_size(catalog),0)),0) FROM idk_projects
       WHERE user_id=$1 AND id IS DISTINCT FROM $2::uuid) +
     (SELECT coalesce(sum(pg_column_size(state)),0) FROM idk_checkpoints WHERE user_id=$1) +
-    (SELECT coalesce(sum(pg_column_size(payload) +
+    (SELECT coalesce(sum(pg_column_size(payload)+coalesce(pg_column_size(overview),0) +
         CASE WHEN status IN ('queued','running') THEN $3::integer
         ELSE coalesce(pg_column_size(result),0)+pg_column_size(logs)+coalesce(pg_column_size(error),0) END),0)
       FROM idk_runs WHERE user_id=$1) AS reserved`,
