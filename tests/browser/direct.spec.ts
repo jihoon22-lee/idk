@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test'
+import { audit } from './audit.ts'
 import { join } from 'node:path'
 const button = (p: Page | Locator, name: string) => p.getByRole('button', { name, exact: true })
 const modal = (p: Page) => p.getByRole('dialog')
@@ -245,5 +246,84 @@ test('file drops and pasted screenshots fill matching drafts without uploads or 
   await expect(content).toHaveValue('프로토타입.html 원고')
   await button(modal(p), '글·기획').click()
   await expect(content).toHaveValue(sample)
+  expect(sent).toEqual([])
+})
+
+test('a guest mixes paragraphs, keeps the pinned wording and sees both originals in the graph', async ({
+  page: p,
+}) => {
+  const sent: string[] = []
+  p.on('request', (r) => {
+    if (r.method() !== 'GET') sent.push(r.url())
+  })
+  await direct(p)
+  const dialog = modal(p)
+  const phrase = '생각이 정리되지 않아도 괜찮아요.'
+  await dialog.getByLabel('비교할 주제').fill('첫 방문 환영 메시지')
+  await dialog.getByLabel('A 이름').fill('부드러운 초대')
+  await dialog
+    .getByLabel('A 내용')
+    .fill(
+      phrase + '\n\n떠오르는 것부터 한 줄 적어 보세요.\n\n오늘의 아이디어가 내일의 첫 작품이 될 수 있어요.',
+    )
+  await dialog.getByLabel('B 이름').fill('짧고 구체적으로')
+  await dialog
+    .getByLabel('B 내용')
+    .fill(
+      '보고 싶은 결과가 있나요?\n\n두 가지 시안을 나란히 놓고 마음에 드는 부분을 선택하세요.\n\n**첫 비교 시작하기 →**',
+    )
+  await button(dialog, '비교 시작').click()
+  const a = p.locator('.candidate').first()
+  const pinned = a.getByText(phrase, { exact: true })
+  await pinned.selectText()
+  await pinned.dispatchEvent('mouseup')
+  await a.locator('.pin-quote').click()
+  await button(a, '선택').click()
+  await button(p.locator('.candidate').nth(1), '선택').click()
+  await p.locator('.discovery-actions .primary').click()
+  await expect(dialog.getByRole('heading', { name: '문단 조합' })).toBeVisible()
+  await button(dialog, 'B 원문').click()
+  await dialog.getByRole('button', { name: /^B 문단 2 추가/ }).click()
+  const create = button(dialog, '새 문서 만들기')
+  await expect(create).toBeDisabled()
+  await button(dialog, 'A 원문').click()
+  await dialog.getByRole('button', { name: /^A 문단 1 추가/ }).click()
+  await button(dialog, '2번 문단 위로').click()
+  await button(dialog, 'B 원문').click()
+  await dialog.getByRole('button', { name: /^B 문단 3 추가/ }).click()
+  await dialog.getByLabel('새 문서 제목').fill('환영합니다')
+  await dialog.getByLabel('2번 문단 내용').fill('두 시안을 나란히 보고 마음에 드는 문장을 골라 보세요.')
+  await expect(dialog.getByLabel('1번 문단 내용')).toHaveValue(phrase)
+  expect((await dialog.locator('.mix-doc > .field').boundingBox())!.height).toBeLessThan(100)
+  expect((await dialog.locator('.mix-result').boundingBox())!.height).toBeGreaterThan(350)
+  await shot(p, 'mixer')
+  await audit(p, 'mixer')
+  await p.setViewportSize({ width: 360, height: 780 })
+  await button(dialog, '미리보기').click()
+  await expect(dialog.locator('.paper')).toContainText(phrase)
+  await expect(dialog.locator('.paper strong')).toHaveText('첫 비교 시작하기 →')
+  await shot(p, 'mixer-mobile')
+  await audit(p, 'mixer-mobile')
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await button(dialog, '조합 3').click()
+  await dialog.getByLabel('1번 문단 내용').fill('바뀐 문장')
+  await create.click()
+  await expect(dialog.getByRole('alert')).toContainText('고정한 문장')
+  await dialog.getByLabel('1번 문단 내용').fill(phrase)
+  await create.click()
+  await expect(dialog).toHaveCount(0)
+  await expect(p.locator('.candidate')).toHaveCount(1)
+  await expect(p.locator('.paper')).toContainText('문장을 골라 보세요.')
+  await expect(p.locator('.paper')).not.toContainText('내일의 첫 작품')
+  await button(a, '문서 편집').click()
+  await dialog.getByLabel('본문 · Markdown').fill('고정한 첫 문장을 지움')
+  await button(dialog, '새 버전으로 저장').click()
+  await expect(dialog.getByRole('alert')).toContainText(phrase)
+  p.once('dialog', (d) => d.accept())
+  await button(dialog, '닫기').click()
+  await p.setViewportSize({ width: 1366, height: 900 })
+  await button(p, '탐색 지도').click()
+  await expect(p.locator('.react-flow__node')).toHaveCount(3)
+  await expect(p.locator('.react-flow__edge')).toHaveCount(2)
   expect(sent).toEqual([])
 })

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { selectAll } from 'css-select'
 import { isTag, isText, type Element as Tag } from 'domhandler'
 import { parseDocument } from 'htmlparser2'
-import { fromMarkdown } from 'mdast-util-from-markdown'
+import { visibleText } from './markdown.ts'
 import type { Artifact, ElementPin, Generation } from '@idk/contracts'
 
 type Files = Record<string, string>
@@ -383,24 +383,11 @@ function dynamicOnly(nodes: Tag[]) {
   )
 }
 
-// A sentence is selected from rendered Markdown. Link URLs, definitions and
-// comments are not visible text. Parse only once per document in this operation.
-type Fragment = { type: string; children?: Fragment[]; value?: string; alt?: string | null }
-function rendered(node: Fragment): string {
-  if (node.type === 'html' || node.type === 'definition') return ''
-  if (node.type === 'break') return '\n'
-  if (node.children) {
-    const block = ['root', 'list', 'listItem', 'blockquote'].includes(node.type)
-    return node.children.map(rendered).join(block ? '\n' : '')
-  }
-  return node.value ?? node.alt ?? ''
-}
-
 function sentenceCheck(g: Generation, a: Artifact) {
   const cache = new Map<string, string>()
   function plain(text: string) {
     checkSize(text.length <= maxMarkdown)
-    if (!cache.has(text)) cache.set(text, rendered(fromMarkdown(text)))
+    if (!cache.has(text)) cache.set(text, visibleText(text))
     return cache.get(text)!
   }
   return (value: string, owner?: string) => {

@@ -262,6 +262,7 @@ export function EditDocument({
     [summary, s] = useState(a.summary),
     [body, b] = useState(a.markdown)
   const [saving, pending] = useState(false)
+  const [error, warn] = useState('')
   const changed = title !== a.title || summary !== a.summary || body !== a.markdown
   useLeaveWarning(changed)
   const app = useApp()
@@ -280,8 +281,17 @@ export function EditDocument({
           pending(true)
           app.safe(async () => {
             try {
-              await commit({ ...a, title: title.trim(), summary, markdown: body })
+              warn('')
+              const next = { ...a, title: title.trim(), summary, markdown: body }
+              const pins = app.project?.state.pins ?? []
+              if (pins.some((p) => p.label === '문장')) {
+                const { requireSentences } = await import('@idk/engine/composition')
+                requireSentences(pins, next, a)
+              }
+              await commit(next)
               close()
+            } catch (e) {
+              warn(e instanceof Error ? e.message : '문서를 저장하지 못했습니다.')
             } finally {
               pending(false)
             }
@@ -300,6 +310,11 @@ export function EditDocument({
           본문 · Markdown
           <textarea rows={12} maxLength={300000} value={body} onChange={(e) => b(e.target.value)} />
         </label>
+        {error && (
+          <p role="alert" className="notice">
+            {error}
+          </p>
+        )}
         <div className="row">
           <span className="sub">원래 버전도 남습니다.</span>
           <button className="primary" disabled={saving || !title.trim()}>

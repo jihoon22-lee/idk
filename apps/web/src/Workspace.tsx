@@ -81,11 +81,13 @@ import Composer, { type Request } from './Composer.tsx'
 import Preview, { PreviewFrame } from './Preview.tsx'
 import DocumentView, { EditDocument, ExportMenu } from './Document.tsx'
 import { Evaluation, Impact, Remember } from './Feedback.tsx'
+import type { SourceDocument } from './DocumentMixer.tsx'
 import type { SourceProps } from './buildProps.ts'
 import Notes, { letter } from './Notes.tsx'
 import { RunPanel, RunPlaceholder } from './RunPanel.tsx'
 import './workspace.css'
 
+const DocumentMixer = lazy(() => import('./DocumentMixer.tsx'))
 const Comparison = lazy(() => import('./Comparison.tsx'))
 const ScreenEditor = lazy(() => import('./ScreenEditor.tsx'))
 const PairPicker = lazy(() => import('./PairPicker.tsx'))
@@ -114,6 +116,7 @@ export default function WorkspacePage() {
   const [source, showSource] = useState(false)
   const [revealed, reveal] = useState(false)
   const [editing, edit] = useState<Pair>()
+  const [mixer, mix] = useState<{ sources: SourceDocument[]; roundId: string; request: Request }>()
   const [compare, compareWith] = useState<Candidate>()
   const [portion, selectPortion] = useState<Pair & { target: ElementPin }>()
   const [retry, again] = useState<{ job: Job; c: Candidate }>()
@@ -343,7 +346,30 @@ export default function WorkspacePage() {
     if (!sourceProps.signedIn) sourceProps.openLogin()
     else showSource(true)
   }
-  const generate: Choose = (r) => ask({ ...r })
+  const generate: Choose = (r) => {
+    if (r.action === 'mix' && round && !r.text) {
+      const ids = new Set(r.parentIds ?? [...pinned])
+      const sources = list.flatMap((candidate, i) => {
+        if (candidate.rejected || !ids.has(candidate.id)) return []
+        const a = contentOf(candidate, app.jobs)
+        if (
+          !a ||
+          a.table ||
+          a.proposal ||
+          Object.keys(a.files).length ||
+          !(a.markdown.trim() || a.summary.trim())
+        )
+          return []
+        return [{ id: candidate.id, letter: String.fromCharCode(65 + i), artifact: a }]
+      })
+      if (sources.length >= 2 && sources.length === ids.size) {
+        app.notify('')
+        mix({ sources, roundId: round.id, request: r })
+        return
+      }
+    }
+    ask({ ...r })
+  }
   const controls = (
     <div className="discovery-actions">
       {round && (
@@ -1026,6 +1052,24 @@ export default function WorkspacePage() {
               focusId('')
               full(false)
               app.notify('새 시안을 저장했습니다.')
+            }}
+          />
+        </Suspense>
+      )}
+      {mixer && (
+        <Suspense fallback={<Busy />}>
+          <DocumentMixer
+            sources={mixer.sources}
+            roundId={mixer.roundId}
+            close={() => mix(undefined)}
+            review={() => {
+              mix(undefined)
+              ask({ ...mixer.request })
+            }}
+            saved={() => {
+              mix(undefined)
+              start()
+              app.notify('새 문서를 만들었습니다. 사용한 원문은 탐색 지도에서 다시 열 수 있습니다.')
             }}
           />
         </Suspense>
