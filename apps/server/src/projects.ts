@@ -124,12 +124,12 @@ function registerCheckpoints(app: FastifyInstance, s: Services, capacity: number
     )
     if (count.rows[0].count >= 32)
       throw overQuota('프로젝트당 저장 지점은 최대 32개입니다. 필요 없는 지점을 정리하세요.')
-    await checkHistory(db, user, capacity, length)
     const result = await db.query(
       `INSERT INTO idk_checkpoints(id,user_id,project_id,revision,name,kind,title,state,rounds)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${checkpointMeta}`,
       [randomUUID(), user, p.id, p.revision, name, kind, p.title, encoded, summarize(p.state).rounds],
     )
+    await checkHistory(db, user, capacity, { kind: 'checkpoint', id: result.rows[0].id, bytes: length })
     return result.rows[0]
   }
   app.get(endpoint, async (req) => {
@@ -182,12 +182,12 @@ function registerCheckpoints(app: FastifyInstance, s: Services, capacity: number
       // No run is enqueued here. A restore always leaves an explicit return point.
       await insert(db, user, p, '복원 전 · 버전 ' + p.revision, 'automatic')
       const next = serialize(saved.state)
-      await checkHistory(db, user, capacity, next.length, id)
       const result = await db.query(
         `UPDATE idk_projects SET state=$3,title=$4,overview=$5,revision=revision+1,
         updated_at=clock_timestamp(),receipt=NULL,receipt_digest=NULL WHERE user_id=$1 AND id=$2 RETURNING ${shape}`,
         [user, id, next.encoded, saved.title, next.info],
       )
+      await checkHistory(db, user, capacity, { kind: 'project', id, bytes: next.length })
       return result.rows[0]
     })
   })
@@ -275,12 +275,16 @@ export function projectRoutes(app: FastifyInstance, s: Services, historyBytes: n
       }
       const n = await db.query('SELECT count(*)::int AS n FROM idk_projects WHERE user_id=$1', [user.id])
       if (n.rows[0].n >= 1000) throw overQuota('프로젝트는 계정당 최대 1,000개입니다.')
-      await checkHistory(db, user.id, historyBytes, next.length)
       const result = await db.query(
         `INSERT INTO idk_projects (id,user_id,title,state,overview,creation_receipt)
         VALUES ($1,$2,$3,$4,$5,$6) RETURNING ${creationReceipt ? meta : shape}`,
         [randomUUID(), user.id, title, next.encoded, next.info, creationReceipt ?? null],
       )
+      await checkHistory(db, user.id, historyBytes, {
+        kind: 'project',
+        id: result.rows[0].id,
+        bytes: next.length,
+      })
       return result.rows[0]
     })
     reply.code(201)
@@ -294,13 +298,13 @@ export function projectRoutes(app: FastifyInstance, s: Services, historyBytes: n
       const p = await locked(db, user.id, id)
       if (revision !== p.revision) throw conflict()
       const next = serialize(state)
-      await checkHistory(db, user.id, historyBytes, next.length, id)
       const result = await db.query(
         `UPDATE idk_projects SET
         title=$3,state=$4,overview=$5,receipt=NULL,receipt_digest=NULL,revision=revision+1,updated_at=clock_timestamp()
         WHERE user_id=$1 AND id=$2 RETURNING ${shape}`,
         [user.id, id, title, next.encoded, next.info],
       )
+      await checkHistory(db, user.id, historyBytes, { kind: 'project', id, bytes: next.length })
       return result.rows[0]
     })
   })
@@ -324,12 +328,12 @@ export function projectRoutes(app: FastifyInstance, s: Services, historyBytes: n
         throw new ApiError(400, 'INVALID_EDIT', '현재 버전에 적용할 수 없는 변경입니다.')
       }
       const next = serialize(state)
-      await checkHistory(db, user, historyBytes, next.length, id)
       const result = await db.query(
         `UPDATE idk_projects SET title=$3,state=$4,overview=$5,revision=revision+1,updated_at=clock_timestamp(),
         receipt=$6,receipt_digest=$7 WHERE user_id=$1 AND id=$2 RETURNING ${meta}`,
         [user, id, input.title, next.encoded, next.info, input.receipt, fingerprint],
       )
+      await checkHistory(db, user, historyBytes, { kind: 'project', id, bytes: next.length })
       return result.rows[0]
     })
   })

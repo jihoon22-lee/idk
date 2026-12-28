@@ -12,7 +12,7 @@ import {
 import type { ServerConfig } from './config.ts'
 import { MAX_FILE_BYTES } from './uploads.ts'
 import { transaction } from './database.ts'
-import { checkHistory, RUN_RESERVATION } from './history.ts'
+import { checkHistory } from './history.ts'
 import { ApiError, conflict, tooLarge, isUuid, notFound, overQuota } from './errors.ts'
 import type { Run, RunStatus } from './ports.ts'
 
@@ -260,7 +260,6 @@ export class Jobs {
       if (payload.limits.timeoutSec > this.quotas.maxRunSeconds) {
         throw overQuota(`실행 시간은 최대 ${this.quotas.maxRunSeconds}초입니다.`)
       }
-      await checkHistory(db, user, this.quotas.historyBytes, Buffer.byteLength(serialized) + RUN_RESERVATION)
       const active = await db.query(
         "SELECT count(*)::int AS n FROM idk_runs WHERE user_id=$1 AND status IN ('queued','running')",
         [user],
@@ -303,6 +302,11 @@ export class Jobs {
           seconds,
         ],
       )
+      await checkHistory(db, user, this.quotas.historyBytes, {
+        kind: 'run',
+        id: q.rows[0].id,
+        bytes: Buffer.byteLength(serialized),
+      })
       return asRun(q.rows[0])
     })
   }

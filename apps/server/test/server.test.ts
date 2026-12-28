@@ -850,9 +850,37 @@ test('history limits prevent new writes but preserve saved state and allow expli
   assert.equal(result.json().code, 'QUOTA')
   assert.equal((await a.call('GET', path)).json().revision, p.revision)
   assert.equal((await a.call('POST', path + '/runs', job())).statusCode, 429)
+  const usage = (await a.call('GET', '/api/usage')).json()
+  assert.equal(usage.today, 0)
+  assert.equal(usage.active, 0)
   const deleted = await a.call('PATCH', path + '/filing', { bucket: 'trash', revision: p.revision })
   assert.equal(deleted.statusCode, 200)
   assert.equal((await a.call('DELETE', path, { revision: deleted.json().revision })).statusCode, 204)
+})
+
+test('admission includes generated search rows and rolls back a rejected edit and creation', async (t) => {
+  const { client } = await fixture(t, { env: { IDK_HISTORY_MB: '1' } })
+  const a = client()
+  await a.signup()
+  const p = await a.project()
+  const path = '/api/projects/' + p.id
+  const state = {
+    version: 1,
+    rounds: [{ id: 'round', goal: '다음 여행 계획', candidates: [{ id: 'one', notes: '비교 중' }] }],
+    pad: '',
+  }
+  state.pad = 'x'.repeat(1024 * 1024 - 8 - Buffer.byteLength(JSON.stringify(state)))
+  const before = (await a.call('GET', '/api/usage')).json()
+  assert.equal((await a.call('PUT', path, { title: 'edit', state, revision: p.revision })).statusCode, 429)
+  assert.equal((await a.call('POST', '/api/projects', { title: 'create', state })).statusCode, 429)
+  assert.equal((await a.call('GET', path)).json().revision, p.revision)
+  assert.equal((await a.call('GET', '/api/projects')).json().projects.length, 1)
+  assert.equal((await a.call('GET', '/api/usage')).json().history, before.history)
+  state.pad = state.pad.slice(8192)
+  assert.equal(
+    (await a.call('PUT', path, { title: 'within limit', state, revision: p.revision })).statusCode,
+    200,
+  )
 })
 
 test('server shutdown never marks an in-flight task complete or replays its instruction', async (t) => {
