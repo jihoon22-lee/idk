@@ -65,7 +65,12 @@ export interface RunContext {
   signal: AbortSignal
   log(line: string): void
 }
+export interface LogSink {
+  error(obj: Record<string, unknown>, msg: string): void
+  warn(obj: Record<string, unknown>, msg: string): void
+}
 export interface Integration {
   register(app: FastifyInstance, svc: Services): Promise<void>
   run(ctx: RunContext, payload: Record<string, unknown>): Promise<unknown>
+  close?(): void | Promise<void>
 }

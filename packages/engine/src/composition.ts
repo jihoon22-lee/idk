@@ -1,7 +1,7 @@
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import type { Artifact, Constraint, Job, Round, Workspace } from '@idk/contracts'
 import { activeRound, contentOf, now, uid } from './index.ts'
-import { visibleText } from './markdown.ts'
+import { normalizeWhitespace, visibleText } from './markdown.ts'
 
 export type Piece = { candidateId: string; text: string }
 export const bodyLimit = 300_000
@@ -29,15 +29,13 @@ export function paragraphs(document: Artifact): string[] {
 export function requireSentences(pins: Constraint[], document: Artifact, original?: Artifact) {
   const phrases = pins
     .filter((pin) => pin.label === '문장')
-    .map((pin) => pin.value.trim())
+    .map((pin) => normalizeWhitespace(pin.value))
     .filter(Boolean)
   if (!phrases.length) return
-  const otherText = (a: Artifact) => [
-    a.title,
-    a.summary,
-    ...(a.table?.columns ?? []),
-    ...(a.table?.rows.flat() ?? []),
-  ]
+  const otherText = (a: Artifact) =>
+    [a.title, a.summary, ...(a.table?.columns ?? []), ...(a.table?.rows.flat() ?? [])].map(
+      normalizeWhitespace,
+    )
   const before = original && visibleText(original.markdown)
   const after = visibleText(document.markdown)
   for (const phrase of phrases) {

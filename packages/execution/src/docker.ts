@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
+import { hostname } from 'node:os'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
@@ -13,6 +14,69 @@ import type { ExecutionConfig, ExecutionOptions } from './types.ts'
 
 const command = promisify(execFile)
 const MiB = 1024 * 1024
+
+function isPidDead(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+/** Non-fatally removes stale or orphaned Docker containers left behind by expired or dead runner invocations. */
+export async function reapOrphanContainers(dockerBin: string, maxTimeoutMs = 600_000): Promise<string[]> {
+  try {
+    const { stdout } = await command(
+      dockerBin,
+      ['ps', '-a', '--no-trunc', '--filter', 'label=idk.execution', '--format', '{{.ID}}'],
+      { timeout: 5_000, maxBuffer: 256 * 1024 },
+    )
+    const ids = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((id) => /^[a-f0-9]{12,64}$/.test(id))
+    if (!ids.length) return []
+    const { stdout: inspected } = await command(
+      dockerBin,
+      [
+        'container',
+        'inspect',
+        '--format',
+        '{{.Id}}\t{{.Created}}\t{{.State.StartedAt}}\t{{.State.Status}}\t{{index .Config.Labels "idk.execution"}}\t{{index .Config.Labels "idk.runner.pid"}}\t{{index .Config.Labels "idk.runner.host"}}',
+        ...ids,
+      ],
+      { timeout: 10_000, maxBuffer: 512 * 1024 },
+    )
+    const now = Date.now()
+    const currentHost = hostname()
+    const removed: string[] = []
+    for (const line of inspected.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const [id, created, startedAt, , execLabel, pidStr, ownerHost] = line.split('\t')
+      if (!id || !/^[a-f0-9]{64}$/.test(id) || !execLabel) continue
+      const createdMs = Date.parse(created || '')
+      const startedMs = startedAt && !startedAt.startsWith('0001-') ? Date.parse(startedAt) : Number.NaN
+      const referenceMs = Number.isFinite(startedMs) ? startedMs : createdMs
+      const expired = Number.isFinite(referenceMs) && now - referenceMs > maxTimeoutMs
+      const ownerPid = pidStr ? Number(pidStr) : Number.NaN
+      const sameHost = !ownerHost || ownerHost === currentHost
+      const deadOwner =
+        sameHost &&
+        Number.isSafeInteger(ownerPid) &&
+        ownerPid > 0 &&
+        ownerPid !== process.pid &&
+        isPidDead(ownerPid)
+      if (!expired && !deadOwner) continue
+      const res = await command(dockerBin, ['rm', '--force', id], { timeout: 15_000 }).catch(() => undefined)
+      if (res) removed.push(id)
+    }
+    return removed
+  } catch {
+    return []
+  }
+}
 const unpack = [
   "const fs=require('fs'),path=require('path')",
   "const list=JSON.parse(fs.readFileSync(0,'utf8'))",
@@ -97,6 +161,10 @@ export class DockerBox implements Box {
         '--env=PATH=/workspace/.idk-tools/node_modules/.bin:/usr/local/bin:/usr/bin:/bin',
         '--label',
         'idk.execution=' + this.job,
+        '--label',
+        'idk.runner.pid=' + process.pid,
+        '--label',
+        'idk.runner.host=' + hostname(),
         '--name',
         this.name,
         '--log-driver=none',

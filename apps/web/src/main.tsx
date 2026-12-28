@@ -1,6 +1,6 @@
 import Recovery from './Recovery.tsx'
 import Appearance from './Appearance.tsx'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Menu as Bars,
@@ -369,22 +369,25 @@ function ProjectDialog() {
 }
 function Shell() {
   const app = useApp()
+  const appRef = useRef(app)
+  appRef.current = app
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (app.overlay || document.querySelector('[role=dialog],[role=menu]')) return
+      const current = appRef.current
+      if (current.overlay || document.querySelector('[role=dialog],[role=menu]')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        app.home()
+        current.home()
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
         e.preventDefault()
-        app.show('search')
+        current.show('search')
       }
-      if (e.key === 'Escape' && app.sidebar && app.compact) app.toggle(false)
+      if (e.key === 'Escape' && current.sidebar && current.compact) current.toggle(false)
     }
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
-  })
+  }, [])
   return (
     <div className={'shell ' + (app.sidebar ? 'expanded' : 'collapsed') + ' ' + app.page}>
       {app.sidebar && <Sidebar />}

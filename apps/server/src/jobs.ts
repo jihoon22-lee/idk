@@ -29,6 +29,7 @@ export type Completion = {
   result?: unknown
   usage?: Usage
   error?: string
+  notCharged?: boolean
 }
 const submit = z
   .object({
@@ -361,7 +362,11 @@ export class Jobs {
   }
 
   async finish(lease: Lease, completion: Completion) {
-    const { status, logs, error, usage, result } = completion
+    const { status, logs, error, usage, result, notCharged } = completion
+    // Only release reservations when failure occurred strictly before contacting an external provider.
+    const release = Boolean(notCharged && status === 'failed')
+    const tokens = release ? 0 : measuredTokens(usage)
+    const cost = release ? 0 : validUsage(usage?.costUsd) ? usage.costUsd : null
     const q = await this.db.query(
       `UPDATE idk_runs SET status=$3,logs=$4,
       error=$5,result=$6,claimed_by=NULL,lease_until=NULL,updated_at=clock_timestamp(),
@@ -375,8 +380,8 @@ export class Jobs {
         logs,
         error ?? null,
         result === undefined ? null : JSON.stringify(result),
-        measuredTokens(usage),
-        validUsage(usage?.costUsd) ? usage.costUsd : null,
+        tokens,
+        cost,
       ],
     )
     return !!q.rowCount

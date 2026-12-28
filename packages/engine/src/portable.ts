@@ -1,11 +1,18 @@
 import { z } from 'zod'
 import {
+  PORTABLE_VERSION,
   actions,
-  formats,
-  strategies,
-  proposalSchema,
-  artifactFilesSchema,
+  citationSchema,
   constraintSchema,
+  diagramSchema,
+  formats,
+  mediaAssetSchema,
+  proposalSchema,
+  safePathSchema,
+  safeTextSchema,
+  slideSchema,
+  strategies,
+  tableSchema,
 } from '@idk/contracts'
 import type { Action, Artifact, Format, Project, Round, Strategy, Workspace } from '@idk/contracts'
 import { activeRound, empty } from './index.ts'
@@ -13,56 +20,40 @@ import { activeRound, empty } from './index.ts'
 export const fileLimit = 6 * 1024 * 1024 - 64 * 1024
 const id = z.uuid()
 const date = z.iso.datetime({ offset: true })
-const text = (n: number) =>
-  z
-    .string()
-    .max(n)
-    .refine((s) => !s.includes('\0'))
+const text = (n: number) => safeTextSchema.max(n)
 const table = z
-  .strictObject({
-    columns: z.array(text(1000)).min(2).max(24),
-    rows: z.array(z.array(text(1000)).max(24)).max(1000),
-    weights: z.array(z.number().nonnegative().max(1e6)).max(23).optional(),
+  .strictObject(tableSchema.shape)
+  .pipe(tableSchema)
+  .refine((t) => !t.weights || (t.weights.length <= t.columns.length - 1 && t.weights.every((w) => w <= 1e6)))
+const citation = z
+  .strictObject(citationSchema.shape)
+  .pipe(citationSchema)
+  .refine((s) => {
+    try {
+      const u = new URL(s.url)
+      return !u.username && !u.password
+    } catch {
+      return false
+    }
   })
-  .refine(
-    (t) =>
-      t.rows.every((row) => row.length === t.columns.length) &&
-      (!t.weights || t.weights.length <= t.columns.length - 1),
-  )
+const files = z.record(safePathSchema, text(1_500_000)).refine((v) => Object.keys(v).length <= 180)
 const artifact = z.strictObject({
   title: text(300),
   summary: text(12000),
   markdown: text(300000),
-  parts: z.array(z.strictObject({ label: text(160), value: text(16000) })).max(80),
-  files: artifactFilesSchema.refine((files) =>
-    Object.entries(files).every(([path, v]) => !v.includes('\0') && !/^[a-z]:/i.test(path)),
-  ),
-  sources: z
-    .array(
-      z.strictObject({
-        url: z
-          .url({ protocol: /^https$/ })
-          .max(2048)
-          .refine((s) => {
-            try {
-              const u = new URL(s)
-              return !u.username && !u.password
-            } catch {
-              return false
-            }
-          }),
-        title: text(500),
-        quote: text(1200).optional(),
-      }),
-    )
-    .max(60),
+  parts: z.array(z.strictObject({ label: text(160), value: text(16000) })).max(120),
+  files,
+  sources: z.array(citation).max(60),
   table: table.optional(),
-  assumption: text(3000).optional(),
+  assumption: text(12000).optional(),
   proposal: proposalSchema.optional(),
   checks: z
     .array(z.strictObject({ selector: text(500), text: text(200).optional() }))
     .max(24)
     .optional(),
+  media: z.array(z.strictObject(mediaAssetSchema.shape)).max(12).optional(),
+  diagram: z.strictObject(diagramSchema.shape).optional(),
+  slides: z.array(z.strictObject(slideSchema.shape)).max(60).optional(),
 })
 const candidate = z.strictObject({
   id,
@@ -86,9 +77,14 @@ const pairReview = z.strictObject({
       z.strictObject({
         choice: z.enum(['left', 'right', 'both', 'neither', 'skip']),
         note: text(500),
+        leftId: id.optional(),
+        rightId: id.optional(),
+        criterion: text(200).optional(),
       }),
     )
     .max(15),
+  criteria: z.array(text(200)).max(12).optional(),
+  adaptive: z.boolean().optional(),
 })
 const round = z.strictObject({
   nextAlternative: z.number().int().min(0).max(1_000_000).optional(),
@@ -117,7 +113,7 @@ const round = z.strictObject({
 })
 const portable = z.strictObject({
   kind: z.literal('idk.project'),
-  version: z.literal(1),
+  version: z.literal(PORTABLE_VERSION),
   title: text(160).refine((s) => !!s.trim()),
   active: id,
   rounds: z.array(round).min(1).max(500),
@@ -247,7 +243,17 @@ export function writeProjectFile(
       const { id, angle, rejected, reason, notes, selected, decision } = c
       const content = c.content ?? (c.ticket ? results.get(c.ticket) : undefined)
       if (content) filled.add(id)
-      return { id, angle, rejected, reason, notes, selected, decision, content }
+      const invalidSelection = Boolean(selected && (!content || rejected))
+      return {
+        id,
+        angle,
+        rejected,
+        reason,
+        notes,
+        selected: invalidSelection ? undefined : selected,
+        decision: invalidSelection ? undefined : decision,
+        content,
+      }
     })
     return {
       id,
@@ -276,7 +282,7 @@ export function writeProjectFile(
   if (!filled.size) throw new Error('내보낼 수 있는 완성된 후보가 없습니다.')
   const data = validate({
     kind: 'idk.project',
-    version: 1,
+    version: PORTABLE_VERSION,
     title: p.title,
     active: activeRound(s)!.id,
     rounds,
@@ -285,7 +291,7 @@ export function writeProjectFile(
     evaluations: s.evaluations?.filter((e) => filled.has(e.candidateId)),
   })
   const text = JSON.stringify(data)
-  // Reject oversized or incompatible snapshots before offering a download.
-  readProjectFile(text)
+  // Reject oversized snapshots before offering a download.
+  fits(text)
   return text
 }

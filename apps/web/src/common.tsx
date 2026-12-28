@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode, type ButtonHTMLAttributes } from 'react'
+import { useEffect, useId, useState, type ReactNode, type ButtonHTMLAttributes } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import { Check, X, ChevronRight, LoaderCircle } from 'lucide-react'
@@ -54,6 +54,7 @@ export function Modal({
   close,
   wide = false,
   footer,
+  open = true,
 }: {
   title: string
   description?: string
@@ -61,19 +62,27 @@ export function Modal({
   close: () => void
   wide?: boolean
   footer?: ReactNode
+  open?: boolean
 }) {
+  const descId = useId()
   return (
     <Dialog.Root
-      open
-      onOpenChange={(open) => {
-        if (!open) close()
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && open) close()
       }}
     >
-      <Dialog.Portal>
-        <Dialog.Overlay className="modal-overlay" />
+      <Dialog.Portal forceMount>
+        {open && <Dialog.Overlay className="modal-overlay" />}
         <Dialog.Content
+          forceMount
+          hidden={!open}
+          style={open ? undefined : { display: 'none' }}
           className={'modal' + (wide ? ' wide' : '')}
-          aria-describedby={description ? 'desc' : undefined}
+          aria-describedby={description ? descId : undefined}
+          onEscapeKeyDown={!open ? (e) => e.preventDefault() : undefined}
+          onPointerDownOutside={!open ? (e) => e.preventDefault() : undefined}
+          onInteractOutside={!open ? (e) => e.preventDefault() : undefined}
         >
           <div className="modal-head">
             <Dialog.Title>{title}</Dialog.Title>
@@ -82,7 +91,7 @@ export function Modal({
             </Dialog.Close>
           </div>
           {description && (
-            <Dialog.Description id="desc" className="muted modal-desc">
+            <Dialog.Description id={descId} className="muted modal-desc">
               {description}
             </Dialog.Description>
           )}

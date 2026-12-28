@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { useDark } from '../Appearance.tsx'
 import { loader, Editor } from '@monaco-editor/react'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
@@ -48,22 +49,41 @@ monaco.editor.defineTheme('idk-light', {
     'editor.selectionBackground': '#e6e0ff',
   },
 })
+monaco.editor.defineTheme('idk-dark', {
+  base: 'vs-dark',
+  inherit: true,
+  rules: [
+    { token: 'key', foreground: 'B6A3FF' },
+    { token: 'string', foreground: '7DE0C8' },
+  ],
+  colors: {
+    'editor.background': '#191920',
+    'editor.foreground': '#f2f1f8',
+    'editor.lineHighlightBackground': '#22222c',
+    'editorLineNumber.foreground': '#7b798c',
+    'editorLineNumber.activeForeground': '#b6a3ff',
+    'editor.selectionBackground': '#32294f',
+  },
+})
 
 export default function MonacoPane({
   file,
   value,
   change,
   identity,
+  onSave,
 }: {
   file: string
   value: string
   change: (v: string) => void
   identity: string
+  onSave?: () => void
 }) {
   const dark = useDark()
+  const onSaveRef = useRef(onSave)
+  onSaveRef.current = onSave
   return (
     <Editor
-      key={identity + file}
       path={
         'file:///idk/' +
         encodeURIComponent(identity) +
@@ -72,8 +92,13 @@ export default function MonacoPane({
       }
       language={language(file)}
       value={value}
-      theme={dark ? 'vs-dark' : 'idk-light'}
+      theme={dark ? 'idk-dark' : 'idk-light'}
       onChange={(next) => change(next ?? '')}
+      onMount={(editor) => {
+        editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+          onSaveRef.current?.()
+        })
+      }}
       loading={<div className="bld-empty">편집기를 여는 중…</div>}
       options={{
         ariaLabel: file + ' 코드 편집기',
@@ -97,9 +122,9 @@ export default function MonacoPane({
         fixedOverflowWidgets: true,
         quickSuggestions: false,
         accessibilitySupport: 'auto',
-        tabFocusMode: true,
+        tabFocusMode: false,
       }}
-      saveViewState={false}
+      saveViewState={true}
     />
   )
 }

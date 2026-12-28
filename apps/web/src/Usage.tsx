@@ -92,7 +92,7 @@ export default function Usage() {
     )
   const dates = Array.from({ length: period }, (_, i) => utcDate(data.date, i - period + 1))
   const records = data.recent.filter((v) => v.date >= dates[0])
-  const sum = (key: Exclude<keyof Day, 'date'>) => records.reduce((n, v) => n + v[key], 0)
+  const sum = (key: Exclude<keyof Day, 'date'>) => records.reduce((n, v) => n + (v[key] ?? 0), 0)
   const high = Math.max(1, ...records.map((v) => v.total))
   const selected = records.find((v) => v.date === chosen) ?? records.at(-1)
   const { limits } = data

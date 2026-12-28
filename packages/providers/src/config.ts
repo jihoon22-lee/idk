@@ -121,6 +121,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ProviderCon
         baseURL: url.href.replace(/\/+$/, ''),
         models: models.length ? models : [defaultModel],
         ...(apiKey ? { apiKey } : {}),
+        ...(id === 'compatible' && env.IDK_COMPATIBLE_STREAM_OPTIONS === '0' ? { streamOptions: false } : {}),
       }
       continue
     }
@@ -192,16 +193,32 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ProviderCon
     if (pricing) connection.pricing = pricing
   }
   const timeout = Number(env.IDK_PROVIDER_TIMEOUT_MS)
+  const timeoutMs = Number.isSafeInteger(timeout) && timeout > 0 ? Math.min(timeout, 3_600_000) : 180_000
+  const rawTtfb = Number(env.IDK_PROVIDER_TTFB_TIMEOUT_MS)
+  const rawIdle = Number(env.IDK_PROVIDER_IDLE_TIMEOUT_MS)
+  const ttfbTimeoutMs = Math.min(
+    timeoutMs,
+    Number.isSafeInteger(rawTtfb) && rawTtfb > 0 ? rawTtfb : DEFAULT_TTFB_TIMEOUT_MS,
+  )
+  const idleTimeoutMs = Math.min(
+    timeoutMs,
+    Number.isSafeInteger(rawIdle) && rawIdle > 0 ? rawIdle : DEFAULT_IDLE_TIMEOUT_MS,
+  )
   return {
     connections,
-    timeoutMs: Number.isSafeInteger(timeout) && timeout > 0 ? Math.min(timeout, 3_600_000) : 180_000,
+    timeoutMs,
+    ttfbTimeoutMs,
+    idleTimeoutMs,
   }
 }
+
+export const DEFAULT_TTFB_TIMEOUT_MS = 30_000
+export const DEFAULT_IDLE_TIMEOUT_MS = 45_000
 
 export function capabilitiesFor(id: ProviderId): Capabilities {
   // Capabilities of the adapter, distinct from a specific model's modalities.
   return {
-    images: id !== 'acp',
+    images: true,
     files: false,
     tools: false,
     streaming: true,
@@ -220,6 +237,10 @@ export function capabilitiesFor(id: ProviderId): Capabilities {
       'openrouter',
     ].includes(id),
     tokenLimit: id in apis,
+    structuredOutput: ['openai', 'anthropic', 'gemini', 'openrouter'].includes(id),
+    promptCaching: ['openai', 'anthropic', 'gemini', 'openrouter', 'claude', 'claude_sdk', 'pi'].includes(id),
+    webSearch: false,
+    imageGeneration: false,
   }
 }
 

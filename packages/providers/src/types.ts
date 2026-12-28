@@ -1,3 +1,5 @@
+import type { CoreCapability, ExtendedCapability } from '@idk/contracts'
+
 export const ids = [
   'codex',
   'claude',
@@ -14,20 +16,9 @@ export const ids = [
 ] as const
 
 export type ProviderId = (typeof ids)[number]
-export type Capabilities = {
-  images: boolean
-  files: boolean
-  tools: boolean
-  streaming: boolean
-  cancel: boolean
-  resume: boolean
-  usage: boolean
-  cost: boolean
-  reasoning: boolean
-  tokenLimit: boolean
-}
+export type Capabilities = Record<CoreCapability, boolean> & Record<ExtendedCapability, boolean>
 
-export type Pricing = Record<string, { input: number; output: number }>
+export type Pricing = Record<string, { input: number; output: number; cachedInput?: number }>
 
 export interface ProviderInfo {
   id: ProviderId
@@ -48,17 +39,22 @@ export interface GenerationRequest {
   images?: Array<{ data: string; mimeType: string }>
   maxTokens?: number
   reasoning?: string
+  onReasoningDelta?: (text: string) => void
 }
 
 export interface GenerationOptions {
   signal: AbortSignal
   onDelta?: (text: string) => void
+  onReasoningDelta?: (text: string) => void
 }
 
 export interface Usage {
   input?: number
   output?: number
   costUsd?: number
+  cachedInput?: number
+  reasoningTokens?: number
+  durationMs?: number
 }
 
 export interface Generation {
@@ -88,8 +84,11 @@ export interface ProviderConfig {
         baseURL?: string
         apiKey?: string
         env?: NodeJS.ProcessEnv
+        streamOptions?: boolean
       }
     >
   >
   timeoutMs: number
+  ttfbTimeoutMs?: number
+  idleTimeoutMs?: number
 }

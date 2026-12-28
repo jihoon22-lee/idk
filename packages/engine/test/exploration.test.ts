@@ -13,13 +13,17 @@ import {
   empty,
   handoff,
   mark,
+  now,
   patchWorkspace,
   pendingImpact,
   pin,
   reject,
+  runFor,
   setFocus,
   suggestFormat,
+  uid,
 } from '../src/index.ts'
+import type { Job } from '@idk/contracts'
 import { createPrompt, readOutput, repeatedDirection } from '../src/prompt.ts'
 
 const route: Route = { provider: 'compatible', model: 'local-fixture', via: 'server' }
@@ -400,4 +404,143 @@ test('other rotates without reusing a batch, even when the count changes, and re
   )
   assert.equal(routes[0].angle, routes[1].angle)
   assert.notEqual(routes[0].route?.model, routes[1].route?.model)
+})
+
+test('suggestFormat avoids false positives on substrings like linux/tmux/redux/flux/gui and 구글/싱글/토글', () => {
+  for (const word of ['linux', 'tmux', 'redux', 'flux', 'gui', '구글', '싱글', '토글', '글로벌']) {
+    assert.equal(suggestFormat(word), 'idea', word)
+  }
+  assert.equal(suggestFormat('UI 개선'), 'prototype')
+  assert.equal(suggestFormat('UX 흐름 정리'), 'prototype')
+  assert.equal(suggestFormat('linux 스크립트'), 'code')
+  assert.equal(suggestFormat('짧은 글을 써줘'), 'document')
+  assert.equal(suggestFormat('글쓰기 연습'), 'document')
+  assert.equal(suggestFormat('문서 초안'), 'document')
+})
+
+test('rethink never tells the model to inspect stripped prior results', () => {
+  const { s } = setup()
+  const ds = directions(settings, 'prototype', 'rethink', 0)
+  for (const d of ds) {
+    assert.doesNotMatch(d.angle, /이미 본 결과|이전 후보|이전 결과/)
+    assert.match(d.angle, /먼저 새로운 문제를 정의하고/)
+  }
+  const fresh = createRound(s, { action: 'rethink', format: 'prototype', text: '새 문제', jobs: [] })
+  for (const p of fresh.payloads) {
+    const { prompt } = createPrompt(p, material)
+    assert.doesNotMatch(prompt, /이미 본 결과/)
+    assert.deepEqual(p.parents, [])
+    assert.deepEqual(p.excluded, [])
+  }
+})
+
+test('other preserves team, opposing and converge strategy framing alongside rotated approaches', () => {
+  const team = directions({ ...settings, strategy: 'team', count: 4 }, 'idea', 'other', 0)
+  assert.match(team[0].angle, /^기획자 관점에서 /)
+  assert.match(team[1].angle, /^디자이너 관점에서 /)
+  assert.match(team[2].angle, /^개발자 관점에서 /)
+  assert.match(team[3].angle, /^검토자 관점에서 /)
+  assert.equal(new Set(team.map((d) => d.angle)).size, 4)
+
+  const opposing = directions({ ...settings, strategy: 'opposing', count: 3 }, 'idea', 'other', 0)
+  assert.match(opposing[0].angle, /^사용자의 전제를 채택한 최선의 방향 · /)
+  assert.match(opposing[1].angle, /^가장 강한 반론에 근거한 정반대의 대안 · /)
+  assert.match(opposing[2].angle, /^다른 문제 정의 · /)
+
+  const converge = directions({ ...settings, strategy: 'converge', count: 3 }, 'idea', 'other', 0)
+  assert.match(converge[0].angle, /^정보량만 변경하고 동작·스타일 유지 · /)
+  assert.match(converge[1].angle, /^조작 단계만 변경하고 정보량 유지 · /)
+  assert.match(converge[2].angle, /^어조만 변경하고 내용·구성 유지 · /)
+})
+
+test('excluded is capped to the 80 most recent items in Generation payloads while preserving workspace history', () => {
+  const base = first()
+  const many = Array.from({ length: 90 }, (_, i) => `오래된 제외 방향 ${i}`)
+  const s = patchWorkspace(base, { excluded: many })
+  const next = createRound(s, { action: 'other', format: 'prototype', text: '다른 거', jobs: [] })
+  assert.equal(next.round.excluded.length, 93)
+  assert.equal(next.state.excluded.length, 93)
+  assert.equal(next.payloads[0].excluded.length, 80)
+  assert.equal(next.payloads[0].excluded[0], '오래된 제외 방향 13')
+  assert.ok(next.payloads[0].excluded.at(-1)?.includes('PAST_CANDIDATE_2'))
+})
+
+test('reset drops all pins even when keepIds is passed, while keep and rethink respect explicit keepIds', () => {
+  const { s } = setup()
+  const keepId = s.pins[0].id
+  const reset = createRound(s, {
+    action: 'reset',
+    format: 'document',
+    text: '완전 새 시작',
+    keepIds: [keepId],
+    jobs: [],
+  })
+  assert.deepEqual(reset.round.pins, [])
+  assert.deepEqual(reset.payloads[0].pins, [])
+
+  const rethink = createRound(s, {
+    action: 'rethink',
+    format: 'document',
+    text: '전제 변경',
+    keepIds: [keepId],
+    jobs: [],
+  })
+  assert.deepEqual(
+    rethink.payloads[0].pins.map((p) => p.id),
+    [keepId],
+  )
+})
+
+test('runFor caches lookups without thrashing when jobs contain empty or duplicate tickets', () => {
+  let payloadReads = 0
+  const makeJob = (ticket?: string): Job => {
+    const payload = ticket === undefined ? {} : { ticket }
+    return {
+      id: uid(),
+      projectId: uid(),
+      status: 'succeeded',
+      logs: [],
+      createdAt: now(),
+      updatedAt: now(),
+      cancelRequested: false,
+      get payload() {
+        payloadReads++
+        return payload
+      },
+    }
+  }
+  const jobs = [makeJob('t1'), makeJob('t1'), makeJob(undefined), makeJob('t2')]
+  assert.equal(runFor(jobs, 't1'), jobs[0])
+  assert.equal(runFor(jobs, 't2'), jobs[3])
+  assert.equal(runFor(jobs, 't1'), jobs[0])
+  assert.equal(runFor(jobs, 'missing'), undefined)
+  assert.equal(payloadReads, 4)
+})
+
+test('research strips trailing punctuation from URLs before checking against supplied sources', () => {
+  const good = 'https://example.org/report'
+  const text = [
+    `문장 끝 ${good}.`,
+    `쉼표 ${good}, 세미콜론 ${good}; 콜론 ${good}:`,
+    `느낌표 ${good}! 물음표 ${good}?`,
+    `큰따옴표 "${good}" 작은따옴표 '${good}'`,
+    `둥근따옴표 “${good}” ‘${good}’`,
+    `미확인 https://unknown.invalid/miss.`,
+  ].join(' ')
+  const parsed = readOutput(
+    JSON.stringify({
+      title: '조사',
+      markdown: text,
+      sources: [{ url: good, title: '원문' }],
+    }),
+    'research',
+    [{ url: good, title: '확인한 제목' }],
+  )
+  assert.equal(parsed.artifact.markdown.match(/\[미확인 링크\]/g)?.length, 1)
+  assert.match(parsed.artifact.markdown, /미확인 \[미확인 링크\]\./)
+  assert.ok(parsed.artifact.markdown.includes(`문장 끝 ${good}.`))
+  assert.ok(parsed.artifact.markdown.includes(`쉼표 ${good}, 세미콜론 ${good}; 콜론 ${good}:`))
+  assert.ok(parsed.artifact.markdown.includes(`느낌표 ${good}! 물음표 ${good}?`))
+  assert.ok(parsed.artifact.markdown.includes(`큰따옴표 "${good}" 작은따옴표 '${good}'`))
+  assert.ok(parsed.artifact.markdown.includes(`둥근따옴표 “${good}” ‘${good}’`))
 })

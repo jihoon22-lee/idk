@@ -128,7 +128,11 @@ test('a matching pin leaves all surrounding source bytes, input values and event
   const html = '<!doctype html>\n<input  id=name value="existing" class="original" oninput="save(this)">\n'
   const a = artifact(html)
   const result = ensurePins(request([pin('#name', '<input class="original" id="name">')]), a)
-  assert.deepEqual(result, { artifact: a, warnings: [] })
+  assert.deepEqual(result, {
+    artifact: a,
+    warnings: [],
+    pinStatuses: [{ id: '#name', label: '화면 요소', status: 'verified' }],
+  })
 })
 
 test('only changed text ranges are restored while inline behavior and scripts survive', () => {
@@ -274,7 +278,142 @@ test('document checks accept rendered links and entity text but ignore invisible
   const pins = [{ id: 'pin', label: '문장', value: 'A & B를 열기.' }]
   const g = request(pins, { format: 'document' })
   const text = artifact(undefined, { markdown: 'A &amp; *B*를 [열기](https://example.com).' })
-  assert.deepEqual(ensurePins(g, text), { artifact: text, warnings: [] })
+  assert.deepEqual(ensurePins(g, text), {
+    artifact: text,
+    warnings: [],
+    pinStatuses: [{ id: 'pin', label: '문장', status: 'verified' }],
+  })
   const uri = request([{ ...pins[0], value: 'https://example.com' }], { format: 'document' })
   assert.throws(() => ensurePins(uri, text), /문장/)
+})
+
+test('restore expands idk-asset aliases inside summary, parts and table alongside markdown and files', () => {
+  const input = request([], {
+    parents: [
+      {
+        ...parent({ 'index.html': file }, '![](' + png + ')'),
+        summary: '요약 ' + png,
+        table: { columns: ['컬럼 ' + svg, '값'], rows: [['셀 ' + png, '1']] },
+      },
+    ],
+  })
+  const { generation, restore } = prepareMaterial(input, {})
+  const pngMarker = generation.parents[0].summary.match(/idk-asset:[\w-]+/)?.[0]
+  const svgMarker = generation.parents[0].table?.columns[0].match(/idk-asset:[\w-]+/)?.[0]
+  assert.ok(pngMarker && svgMarker)
+  const restored = restore(
+    artifact(undefined, {
+      summary: '요약 ' + pngMarker,
+      markdown: '본문',
+      parts: [{ label: '라벨 ' + svgMarker, value: '값 ' + pngMarker }],
+      table: { columns: ['컬럼 ' + svgMarker, '값'], rows: [['셀 ' + pngMarker, '1']] },
+    }),
+  )
+  assert.equal(restored.summary, '요약 ' + png)
+  assert.equal(restored.parts[0].label, '라벨 ' + svg)
+  assert.equal(restored.parts[0].value, '값 ' + png)
+  assert.equal(restored.table?.columns[0], '컬럼 ' + svg)
+  assert.equal(restored.table?.rows[0][0], '셀 ' + png)
+  assert.throws(() => restore(artifact(undefined, { summary: 'idk-asset:unknown' })), /식별자/)
+  assert.throws(
+    () => restore(artifact(undefined, { parts: [{ label: 'idk-asset:unknown', value: 'x' }] })),
+    /식별자/,
+  )
+  assert.throws(
+    () =>
+      restore(artifact(undefined, { table: { columns: ['A', 'B'], rows: [['idk-asset:unknown', '1']] } })),
+    /식별자/,
+  )
+})
+
+test('img[src="idk-asset:..."] is enforced and repaired instead of ignored as a runtime attribute', () => {
+  const assetRef = 'idk-asset:abc123def456'
+  const imgPin = pin('#logo', `<img id="logo" src="${assetRef}" alt="로고">`)
+  const okHtml = `<header><img id="logo" src="${assetRef}" alt="로고"></header>`
+  const ok = ensurePins(request([imgPin]), artifact(okHtml))
+  assert.equal(ok.warnings.length, 0)
+  assert.deepEqual(ok.pinStatuses, [{ id: '#logo', label: '화면 요소', status: 'verified' }])
+
+  const tampered = `<header><img id="logo" src="https://evil.invalid/other.png" alt="로고"></header>`
+  const repaired = ensurePins(request([imgPin]), artifact(tampered))
+  assert.match(repaired.artifact.files['index.html'], new RegExp(`src="${assetRef}"`))
+  assert.doesNotMatch(repaired.artifact.files['index.html'], /evil\.invalid/)
+  assert.equal(repaired.pinStatuses[0].status, 'repaired')
+
+  const stripped = `<header><img id="logo" alt="로고"></header>`
+  const restored = ensurePins(request([imgPin]), artifact(stripped))
+  assert.match(restored.artifact.files['index.html'], new RegExp(`src="${assetRef}"`))
+  assert.equal(restored.pinStatuses[0].status, 'repaired')
+})
+
+test('sentence pins normalize line wraps and tolerate GFM strikethrough and tables while hiding comments and URLs', () => {
+  const wrapped = artifact(undefined, { markdown: '이 문장은 길어서\n  다음 줄로   이어집니다.' })
+  const wrappedResult = ensurePins(
+    request([{ id: 's1', label: '문장', value: '이 문장은 길어서 다음 줄로 이어집니다.' }], {
+      format: 'document',
+    }),
+    wrapped,
+  )
+  assert.deepEqual(wrappedResult.pinStatuses, [{ id: 's1', label: '문장', status: 'verified' }])
+
+  const strike = artifact(undefined, {
+    markdown: '~~**첫 문장** 그대로.~~ 그리고 ~~보조~~ `~~코드~~` 1~5점',
+  })
+  const strikeResult = ensurePins(
+    request([{ id: 's2', label: '문장', value: '첫 문장 그대로. 그리고 보조 ~~코드~~ 1~5점' }], {
+      format: 'document',
+    }),
+    strike,
+  )
+  assert.equal(strikeResult.pinStatuses[0].status, 'verified')
+
+  const tableDoc = artifact(undefined, {
+    markdown: [
+      '| 항목 | 설명 |',
+      '| --- | :---: |',
+      '| **사과** | ~~예전~~ [신선한 과일](https://hidden.example) <!-- 숨김 --> |',
+    ].join('\n'),
+  })
+  const tableOk = ensurePins(
+    request([{ id: 's3', label: '문장', value: '사과 예전 신선한 과일' }], { format: 'document' }),
+    tableDoc,
+  )
+  assert.equal(tableOk.pinStatuses[0].status, 'verified')
+  assert.throws(
+    () =>
+      ensurePins(
+        request([{ id: 's4', label: '문장', value: 'https://hidden.example' }], { format: 'document' }),
+        tableDoc,
+      ),
+    /문장/,
+  )
+  assert.throws(
+    () => ensurePins(request([{ id: 's5', label: '문장', value: '숨김' }], { format: 'document' }), tableDoc),
+    /문장/,
+  )
+})
+
+test('ensurePins reports structured pinStatuses for verified, repaired and unverified pins', () => {
+  const req = request(
+    [
+      pin('#ok', '<span id="ok">그대로</span>'),
+      pin('#fix', '<span id="fix">원래 문구</span>'),
+      { id: 'free', label: '요구사항', value: '간결하게 작성' },
+    ],
+    { format: 'prototype' },
+  )
+  const res = ensurePins(req, artifact('<span id="ok">그대로</span><span id="fix">바뀐 문구</span>'))
+  assert.deepEqual(
+    res.pinStatuses.map((s) => [s.id, s.status]),
+    [
+      ['#ok', 'verified'],
+      ['#fix', 'repaired'],
+      ['free', 'unverified'],
+    ],
+  )
+  const formatMismatch = ensurePins(
+    request([{ id: 'sent', label: '문장', value: '없는 문장' }], { format: 'code' }),
+    artifact(),
+  )
+  assert.equal(formatMismatch.pinStatuses[0].status, 'unverified')
 })

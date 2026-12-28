@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 import { selectAll } from 'css-select'
 import { isTag, isText, type Element as Tag } from 'domhandler'
 import { parseDocument } from 'htmlparser2'
-import { visibleText } from './markdown.ts'
-import type { Artifact, ElementPin, Generation } from '@idk/contracts'
+import { normalizeWhitespace, visibleText } from './markdown.ts'
+import type { Artifact, ElementPin, Generation, PinStatus } from '@idk/contracts'
 
 type Files = Record<string, string>
 const maxFile = 1_500_000
@@ -140,7 +140,22 @@ export function prepareMaterial(
     }
     return {
       ...a,
+      summary: recover(a.summary, maxMarkdown),
       markdown: recover(a.markdown, maxMarkdown),
+      parts: a.parts.map((part) => ({
+        ...part,
+        label: recover(part.label, maxMarkdown),
+        value: recover(part.value, maxMarkdown),
+      })),
+      ...(a.table
+        ? {
+            table: {
+              ...a.table,
+              columns: a.table.columns.map((col) => recover(col, maxMarkdown)),
+              rows: a.table.rows.map((row) => row.map((cell) => recover(cell, maxMarkdown))),
+            },
+          }
+        : {}),
       files: mapFiles(a.files, (v) => recover(v, maxFile)),
     }
   }
@@ -169,7 +184,11 @@ const standalone = new Set([
   'track',
   'wbr',
 ])
-const runtimeAttribute = (key: string, value: string) => /^on|^value$|^src/i.test(key) || value.length > 1024
+const isAssetRef = (value: string) => /^idk-asset:[\w-]+$/.test(value)
+const runtimeAttribute = (key: string, value: string, tagName?: string) =>
+  /^on|^value$/i.test(key) ||
+  (/^src/i.test(key) && !(tagName === 'img' && /^src$/i.test(key) && isAssetRef(value))) ||
+  value.length > 1024
 
 function hold(reason: string): never {
   throw new Error('고정한 항목을 확인하지 못해 결과를 보류했습니다. ' + reason)
@@ -260,7 +279,7 @@ function carriesBehavior(node: Node): boolean {
   if (!isTag(node)) return false
   return (
     omitted.has(node.name) ||
-    Object.entries(node.attribs).some(([k, v]) => runtimeAttribute(k, v) || bound.test(k)) ||
+    Object.entries(node.attribs).some(([k, v]) => runtimeAttribute(k, v, node.name) || bound.test(k)) ||
     node.children.some(carriesBehavior)
   )
 }
@@ -295,10 +314,10 @@ function fix(doc: Document, live: Tag, pin: Document, want: Tag, patches: Patch[
   if (live.name !== want.name) hold('요소 종류가 바뀌었습니다. 원본과 새 화면을 비교해 주세요.')
   const here = bounds(doc.source, live),
     there = bounds(pin.source, want)
-  const attrs = Object.entries(want.attribs).filter(([k, v]) => !runtimeAttribute(k, v))
+  const attrs = Object.entries(want.attribs).filter(([k, v]) => !runtimeAttribute(k, v, want.name))
   const current = Object.entries(live.attribs)
   const keep = (k: string, v: string) =>
-    runtimeAttribute(k, v) || (bound.test(k) && !Object.hasOwn(want.attribs, k))
+    runtimeAttribute(k, v, live.name) || (bound.test(k) && !Object.hasOwn(want.attribs, k))
   const changed =
     attrs.some(([k, v]) => live.attribs[k] !== v) ||
     current.some(([k, v]) => !keep(k, v) && !Object.hasOwn(want.attribs, k))
@@ -391,30 +410,49 @@ function sentenceCheck(g: Generation, a: Artifact) {
     return cache.get(text)!
   }
   return (value: string, owner?: string) => {
-    const phrase = value.trim()
+    const phrase = normalizeWhitespace(value)
     if (!phrase) hold('고정할 문장을 다시 선택하세요.')
     if (plain(a.markdown).includes(phrase)) return true
     const parent =
       g.parents.find((p) => p.id === owner) ?? (!owner && g.parents.length === 1 ? g.parents[0] : undefined)
     if (parent && plain(parent.markdown).includes(phrase)) return false
     return [a.title, a.summary, ...(a.table?.columns ?? []), ...(a.table?.rows.flat() ?? [])].some((s) =>
-      s.includes(phrase),
+      normalizeWhitespace(s).includes(phrase),
     )
   }
 }
 
 /** Verify fixed content, without mutating the recorded candidate or the incoming artifact. */
-export function ensurePins(g: Generation, a: Artifact): { artifact: Artifact; warnings: string[] } {
+export function ensurePins(
+  g: Generation,
+  a: Artifact,
+): { artifact: Artifact; warnings: string[]; pinStatuses: PinStatus[] } {
   checkSize(g.pins.length <= 50)
   const files = mapFiles(a.files, (v) => v)
   const sentence = sentenceCheck(g, a)
   const warnings = new Set<string>()
-  const byFile = new Map<string, ElementPin[]>()
-  for (const p of g.pins) {
-    if (p.label === '문장' && !sentence(p.value, p.candidateId)) {
-      if (g.format === 'code' || g.format === 'prototype')
+  const pinStatuses: PinStatus[] = g.pins.map((p) => ({
+    id: p.id,
+    label: p.label,
+    status: 'unverified',
+    detail: '자동 검증 대상이 아닌 고정 조건입니다.',
+  }))
+  const byFile = new Map<string, { index: number; element: ElementPin }[]>()
+  for (const [index, p] of g.pins.entries()) {
+    if (p.label === '문장') {
+      if (sentence(p.value, p.candidateId)) {
+        pinStatuses[index] = { id: p.id, label: p.label, status: 'verified' }
+      } else if (g.format === 'code' || g.format === 'prototype') {
         warnings.add('출력 형식이 달라 고정한 문장을 확인할 수 없습니다. 결과를 직접 확인하세요.')
-      else hold('고정한 문장이 본문에서 변경되거나 누락되었습니다. 문장을 유지하거나 고정을 해제하세요.')
+        pinStatuses[index] = {
+          id: p.id,
+          label: p.label,
+          status: 'unverified',
+          detail: '출력 형식이 달라 고정한 문장을 확인할 수 없습니다.',
+        }
+      } else {
+        hold('고정한 문장이 본문에서 변경되거나 누락되었습니다. 문장을 유지하거나 고정을 해제하세요.')
+      }
     }
     if (!p.element) continue
     const { file } = p.element
@@ -426,11 +464,17 @@ export function ensurePins(g: Generation, a: Artifact): { artifact: Artifact; wa
         !Object.keys(files).some((n) => /\.html?$/i.test(n)))
     ) {
       warnings.add('출력 형식이 달라 고정한 화면 요소의 HTML을 확인할 수 없습니다. 결과를 직접 확인하세요.')
+      pinStatuses[index] = {
+        id: p.id,
+        label: p.label,
+        status: 'unverified',
+        detail: '출력 형식이 달라 고정한 화면 요소의 HTML을 확인할 수 없습니다.',
+      }
       continue
     }
     if (!Object.hasOwn(files, file)) hold('고정한 요소가 있는 HTML 파일을 찾을 수 없습니다.')
     const group = byFile.get(file) ?? []
-    group.push(p.element)
+    group.push({ index, element: p.element })
     byFile.set(file, group)
   }
   for (const [file, group] of byFile) {
@@ -438,15 +482,21 @@ export function ensurePins(g: Generation, a: Artifact): { artifact: Artifact; wa
     const nodes = selectAll<Node, Tag>('*', doc.root.children)
     const scripted = nodes.some((n) => n.name === 'script')
     const shell = scripted && dynamicOnly(nodes)
-    const checked: Target[] = []
+    const checked: { index: number; goal: Target; repaired: boolean }[] = []
     const patches: Patch[] = []
-    for (const pin of group) {
-      const goal = target(pin)
+    for (const entry of group) {
+      const goal = target(entry.element)
       const live = selected(doc, goal.selector)
       if (shell) {
         warnings.add(
           '스크립트가 만드는 화면에서 고정한 요소를 확인할 수 없습니다. 실행 화면을 직접 확인하세요.',
         )
+        pinStatuses[entry.index] = {
+          id: g.pins[entry.index].id,
+          label: g.pins[entry.index].label,
+          status: 'unverified',
+          detail: '스크립트가 만드는 화면에서 고정한 요소를 확인할 수 없습니다.',
+        }
         continue
       }
       if (!live) hold('고정한 화면 요소를 찾을 수 없습니다. 선택자를 확인하거나 고정을 해제하세요.')
@@ -454,30 +504,53 @@ export function ensurePins(g: Generation, a: Artifact): { artifact: Artifact; wa
         if (isTag(node) && ['template', 'noscript', 'iframe', 'object'].includes(node.name))
           hold('고정한 요소를 실제 화면의 HTML에서 확인할 수 없습니다.')
       }
-      if (selectAll<Node, Tag>('img,video,audio,canvas', goal.snapshot.root.children).length)
+      const media = selectAll<Node, Tag>('img,video,audio,canvas', goal.snapshot.root.children)
+      if (media.some((node) => node.name !== 'img' || !isAssetRef(node.attribs.src ?? '')))
         warnings.add(
           '화면 요소에 포함된 미디어는 원본과 같은지 확인할 수 없습니다. 실행 화면을 직접 확인하세요.',
         )
+      const beforePatches = patches.length
       fix(doc, live, goal.snapshot, goal.tag, patches)
-      checked.push(goal)
+      checked.push({ index: entry.index, goal, repaired: patches.length > beforePatches })
     }
     if (!patches.length) {
+      for (const item of checked) {
+        pinStatuses[item.index] = {
+          id: g.pins[item.index].id,
+          label: g.pins[item.index].label,
+          status: 'verified',
+        }
+      }
       if (scripted && checked.length)
         warnings.add('고정한 요소의 정적 HTML만 확인했습니다. 스크립트 실행 후의 화면과 동작도 확인하세요.')
       continue
     }
     const updated = parse(apply(doc.source, patches))
-    for (const goal of checked) {
-      const result = selected(updated, goal.selector)
+    for (const item of checked) {
+      const result = selected(updated, item.goal.selector)
       if (!result) hold('복원 후 요소를 찾을 수 없습니다.')
       const remaining: Patch[] = []
-      fix(updated, result, goal.snapshot, goal.tag, remaining)
+      fix(updated, result, item.goal.snapshot, item.goal.tag, remaining)
       if (remaining.length) hold('고정한 요소의 내용이 서로 충돌합니다. 유지할 항목을 확인하세요.')
+    }
+    for (const item of checked) {
+      pinStatuses[item.index] = item.repaired
+        ? {
+            id: g.pins[item.index].id,
+            label: g.pins[item.index].label,
+            status: 'repaired',
+            detail: (file + '에서 변경된 고정 요소를 복원했습니다.').slice(0, 400),
+          }
+        : {
+            id: g.pins[item.index].id,
+            label: g.pins[item.index].label,
+            status: 'verified',
+          }
     }
     files[file] = updated.source
     warnings.add(
       file + '에서 변경된 고정 요소의 원래 문구 또는 마크업을 복원했습니다. 실행 화면에서 동작도 확인하세요.',
     )
   }
-  return { artifact: { ...a, files }, warnings: [...warnings] }
+  return { artifact: { ...a, files }, warnings: [...warnings], pinStatuses }
 }

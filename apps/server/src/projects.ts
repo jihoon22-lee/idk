@@ -25,6 +25,15 @@ const patchSchema = z
         z.discriminatedUnion('op', [
           z.object({ op: z.literal('set'), path, value: z.unknown() }).strict(),
           z.object({ op: z.literal('remove'), path }).strict(),
+          z
+            .object({
+              op: z.literal('splice'),
+              path,
+              index: z.number().int().nonnegative(),
+              deleteCount: z.number().int().nonnegative(),
+              items: z.array(z.unknown()).max(192).optional(),
+            })
+            .strict(),
         ]),
       )
       .max(192),
@@ -116,14 +125,35 @@ function registerCheckpoints(app: FastifyInstance, s: Services, capacity: number
     p: Project,
     name: string,
     kind: 'manual' | 'recovery' | 'automatic',
+    options?: { excludeFromEviction?: string },
   ) {
     const { encoded, length } = serialize(p.state)
     const count = await db.query(
       'SELECT count(*)::integer AS count FROM idk_checkpoints WHERE user_id=$1 AND project_id=$2',
       [user, p.id],
     )
-    if (count.rows[0].count >= 32)
+    const current = count.rows[0].count as number
+    if (kind === 'automatic') {
+      if (current >= 32) {
+        // Evict oldest automatic checkpoint(s) (excluding the restore target) so restore never deadlocks at 32.
+        const evicted = await db.query(
+          `DELETE FROM idk_checkpoints WHERE id IN (
+            SELECT id FROM idk_checkpoints
+            WHERE user_id=$1 AND project_id=$2 AND kind='automatic' AND ($3::uuid IS NULL OR id<>$3)
+            ORDER BY created_at ASC, id ASC LIMIT $4
+          )`,
+          [user, p.id, options?.excludeFromEviction ?? null, Math.max(1, current - 31)],
+        )
+        const remaining = current - (evicted.rowCount ?? 0)
+        // If all 32 existing checkpoints are non-automatic (or only the target is automatic),
+        // allow a single pre-restore automatic backup up to 33.
+        if (remaining >= 33) {
+          throw overQuota('프로젝트당 저장 지점은 최대 32개입니다. 필요 없는 지점을 정리하세요.')
+        }
+      }
+    } else if (current >= 32) {
       throw overQuota('프로젝트당 저장 지점은 최대 32개입니다. 필요 없는 지점을 정리하세요.')
+    }
     const result = await db.query(
       `INSERT INTO idk_checkpoints(id,user_id,project_id,revision,name,kind,title,state,rounds)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${checkpointMeta}`,
@@ -180,7 +210,7 @@ function registerCheckpoints(app: FastifyInstance, s: Services, capacity: number
       if (saved.state.version !== 1 || !Array.isArray(saved.state.rounds))
         throw new ApiError(409, 'INVALID_STATE', '이 저장 지점의 형식을 확인할 수 없습니다.')
       // No run is enqueued here. A restore always leaves an explicit return point.
-      await insert(db, user, p, '복원 전 · 버전 ' + p.revision, 'automatic')
+      await insert(db, user, p, '복원 전 · 버전 ' + p.revision, 'automatic', { excludeFromEviction: point })
       const next = serialize(saved.state)
       const result = await db.query(
         `UPDATE idk_projects SET state=$3,title=$4,overview=$5,revision=revision+1,
@@ -223,7 +253,7 @@ export function projectRoutes(app: FastifyInstance, s: Services, historyBytes: n
           nullif(entry.e->>'l',''),left(coalesce(j.overview->>'summary',j.result#>>'{artifact,summary}'),200)),entry.e->>'r',entry.e->>'c'
       FROM idk_projects p
       CROSS JOIN LATERAL jsonb_array_elements(coalesce(p.catalog,idk_catalog(p.state))) WITH ORDINALITY AS entry(e,ord)
-      LEFT JOIN idk_runs j ON j.project_id=p.id AND j.user_id=p.user_id AND coalesce(j.overview#>>'{payload,ticket}',j.payload->>'ticket')=entry.e->>'t'
+      LEFT JOIN idk_runs j ON j.project_id=p.id AND j.user_id=p.user_id AND j.payload->>'ticket'=entry.e->>'t'
       WHERE p.user_id=$1 AND p.bucket<>'trash'
     ) SELECT id,title,label,rid AS "roundId",cid AS "candidateId" FROM matches
       WHERE strpos(lower(label),lower($2))>0 ORDER BY (pos=0) DESC,updated_at DESC,id,pos LIMIT 41`,

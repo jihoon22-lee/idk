@@ -1,5 +1,5 @@
 import type { Artifact, Citation, Generation, Chart } from '@idk/contracts'
-import { actions, formats, proposalSchema } from '@idk/contracts'
+import { actions, formats, proposalSchema, safePathSchema } from '@idk/contracts'
 import { roleNames } from './index.ts'
 
 const guidance: Record<Generation['format'], string> = {
@@ -123,7 +123,7 @@ export function readOutput(
   format: Generation['format'],
   supplied: Citation[],
   action?: Generation['action'],
-): { artifact: Artifact; warnings: string[] } {
+): { artifact: Artifact; warnings: string[]; deletePaths: string[] } {
   if (!content.trim() || content.length > 2_400_000) throw new Error('모델 응답이 비어 있거나 너무 큽니다.')
   let data: Record<string, unknown>
   const cleaned = content
@@ -148,16 +148,17 @@ export function readOutput(
   const files: Record<string, string> = Object.create(null)
   if (data.files && typeof data.files === 'object' && !Array.isArray(data.files)) {
     for (const [path, value] of Object.entries(data.files)) {
-      if (
-        path.length > 500 ||
-        path
-          .split('/')
-          .some((k) => ['', '..', '.', '.git', '__proto__', 'constructor', 'prototype'].includes(k)) ||
-        /[\\\0\r\n]/.test(path) ||
-        typeof value !== 'string'
-      )
+      if (!safePathSchema.safeParse(path).success || typeof value !== 'string')
         throw new Error('모델이 지원하지 않는 경로 또는 파일 형식을 반환했습니다.')
       files[path] = value
+    }
+  }
+  const deletePaths: string[] = []
+  if (Array.isArray(data.deletePaths)) {
+    for (const entry of data.deletePaths.slice(0, 180)) {
+      if (typeof entry !== 'string' || !safePathSchema.safeParse(entry).success)
+        throw new Error('모델이 지원하지 않는 경로 또는 파일 형식을 반환했습니다.')
+      if (!deletePaths.includes(entry)) deletePaths.push(entry)
     }
   }
   if (
@@ -204,9 +205,12 @@ export function readOutput(
     throw new Error('사용할 수 있는 본문이 생성되지 않았습니다.')
   if (format === 'research') {
     if (!sources.length) warnings.push('웹 근거 없음 · 모델의 내용은 별도 확인이 필요합니다.')
-    markdown = markdown.replace(/https?:\/\/[^\s)>\]]+/g, (u) =>
-      supplied.some((s) => s.url === u) ? u : '[미확인 링크]',
-    )
+    markdown = markdown.replace(/https?:\/\/[^\s)>\]]+/g, (match) => {
+      if (supplied.some((s) => s.url === match)) return match
+      const trailing = match.match(/[.,;:!?"'”’]+$/)?.[0] ?? ''
+      const url = trailing ? match.slice(0, -trailing.length) : match
+      return (supplied.some((s) => s.url === url) ? url : '[미확인 링크]') + trailing
+    })
   }
   let proposal
   if (action === 'propose') {
@@ -237,6 +241,7 @@ export function readOutput(
       assumption: str(data.assumption, 400),
     },
     warnings,
+    deletePaths,
   }
 }
 

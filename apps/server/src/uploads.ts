@@ -8,8 +8,8 @@ import type { Pool } from 'pg'
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { ServerConfig } from './config.ts'
 import { transaction } from './database.ts'
-import { ApiError, isUuid, notFound, objectId, overQuota, tooLarge } from './errors.ts'
-import type { Services, UploadInfo } from './ports.ts'
+import { ApiError, errorDetails, isUuid, notFound, objectId, overQuota, tooLarge } from './errors.ts'
+import type { LogSink, Services, UploadInfo } from './ports.ts'
 
 export const MAX_FILE_BYTES = 6 * 1024 * 1024
 const checksum = (data: Uint8Array | string) => createHash('sha256').update(data).digest('hex')
@@ -118,14 +118,22 @@ function unavailable() {
   return new ApiError(503, 'BLOB_UNAVAILABLE', '첨부 파일을 확인할 수 없습니다. 저장소 설정을 확인하세요.')
 }
 
+const fallbackLog: Pick<LogSink, 'error'> = {
+  error(obj, msg) {
+    console.error(msg, JSON.stringify(obj))
+  },
+}
+
 export class Uploads {
   private db: Pool
   private store: BlobStore
   private capacity: number
-  constructor(db: Pool, cfg: ServerConfig, store?: BlobStore) {
+  private log: Pick<LogSink, 'error'>
+  constructor(db: Pool, cfg: ServerConfig, store?: BlobStore, logger?: Pick<LogSink, 'error'>) {
     this.db = db
     this.store = store ?? (cfg.s3 ? s3Backend(cfg.s3) : filesystem(join(cfg.dataDir, 'blobs')))
     this.capacity = cfg.quotas.attachmentBytes
+    this.log = logger ?? fallbackLog
   }
 
   async get(userId: string, id: string) {
@@ -210,7 +218,13 @@ export class Uploads {
        RETURNING id,user_id`,
       [this.store.backend],
     )
-    for (const row of stale.rows) await this.purge(row.user_id, row.id)
+    for (const row of stale.rows) {
+      try {
+        await this.purge(row.user_id, row.id)
+      } catch (err) {
+        this.log.error({ err: errorDetails(err), uploadId: row.id }, 'idk: upload purge failed during sweep')
+      }
+    }
   }
 
   close() {

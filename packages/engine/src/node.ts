@@ -41,10 +41,25 @@ export function validateIsolation(g: Generation) {
       g.conversation?.length)
   )
     throw new Error('새 탐색에 이전 맥락이 포함됐습니다.')
+  if (g.action === 'reset' && g.pins.length) throw new Error('새 탐색에 이전 맥락이 포함됐습니다.')
   if (g.action !== 'discuss' && g.conversation?.length) throw new Error('대화는 질문에만 포함됩니다.')
   if (g.action === 'other' && g.parents.length) throw new Error('새 방향에 기존 결과가 포함됐습니다.')
   if (g.projectFiles && (!g.sourceConsent || g.projectFiles.paths.length === 0))
     throw new Error('소스 전송 범위를 먼저 검토하세요.')
+}
+
+export function mergeParentCodeFiles(
+  parents: Generation['parents'],
+  generated: Record<string, string>,
+  deletePaths: string[] = [],
+): Record<string, string> {
+  const merged: Record<string, string> = Object.create(null)
+  for (const parent of parents) {
+    for (const [path, value] of Object.entries(parent.files)) merged[path] = value
+  }
+  for (const path of deletePaths) delete merged[path]
+  for (const [path, value] of Object.entries(generated)) merged[path] = value
+  return merged
 }
 function quoteEstimate(inputBytes: number, outputTokens: number, price?: { input: number; output: number }) {
   return price ? (price.input * inputBytes + price.output * outputTokens) / 1e6 : undefined
@@ -249,11 +264,11 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
     signal.throwIfAborted()
     const parsed = readOutput(response.text, p.format, verified, p.action)
     parsed.artifact = material.restore(parsed.artifact)
-    if (p.format === 'code' && Object.keys(p.parents[0]?.files ?? {}).length)
-      parsed.artifact.files = { ...p.parents[0].files, ...parsed.artifact.files }
+    if (p.format === 'code' && p.parents.some((parent) => Object.keys(parent.files).length > 0))
+      parsed.artifact.files = mergeParentCodeFiles(p.parents, parsed.artifact.files, parsed.deletePaths)
     const checked =
       p.action === 'discuss' || p.action === 'propose'
-        ? { artifact: { ...parsed.artifact, files: {} }, warnings: [] }
+        ? { artifact: { ...parsed.artifact, files: {} }, warnings: [], pinStatuses: [] }
         : ensurePins(p, parsed.artifact)
     const duplicate = p.action !== 'discuss' && repeatedDirection(p, checked.artifact)
     if (duplicate)
@@ -266,6 +281,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       model: response.model ?? p.route.model,
       usage: response.usage,
       warnings: [...warnings, ...parsed.warnings, ...checked.warnings],
+      pinStatuses: checked.pinStatuses,
       sourceDigest: p.projectFiles?.digest,
     }
   }

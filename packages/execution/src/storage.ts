@@ -14,8 +14,10 @@ import {
   rm,
   rmdir,
   unlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises'
+import { hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createTwoFilesPatch } from 'diff'
@@ -99,34 +101,197 @@ function storagePath(config: ExecutionConfig, ref: BuildReference) {
   return join(config.stateDir, 'builds', digest(ref.owner), ref.buildId)
 }
 
-async function reserve(directory: string, bytes: number, max: number) {
-  const lock = join(directory, '.saving')
+const LOCK_STALE_MS = 5 * 60 * 1000
+const DEFAULT_MAX_BUILDS = 2048
+const recoveringLocks = new Map<string, Promise<boolean>>()
+const inUseBuilds = new Map<string, number>()
+
+function isPidDead(pid: unknown): boolean {
+  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+async function isLockStale(lock: string, nowMs = Date.now()): Promise<boolean> {
+  const stat = await metadata(lock)
+  if (!stat) return false
+  const ownerFile = stat.isDirectory() ? join(lock, 'owner.json') : lock
+  try {
+    const raw = await readFile(ownerFile, 'utf8')
+    const owner = JSON.parse(raw) as { pid?: unknown; startedAt?: unknown; host?: unknown }
+    if (owner && typeof owner === 'object') {
+      const startedAt =
+        typeof owner.startedAt === 'number' && Number.isFinite(owner.startedAt)
+          ? owner.startedAt
+          : stat.mtimeMs
+      if (nowMs - startedAt > LOCK_STALE_MS) return true
+      const sameHost = owner.host === undefined || owner.host === hostname()
+      if (sameHost && isPidDead(owner.pid)) return true
+      return false
+    }
+  } catch (err) {
+    if (!isMissing(err) && !(err instanceof SyntaxError)) throw err
+  }
+  return nowMs - stat.mtimeMs > LOCK_STALE_MS
+}
+
+function recoverStaleLock(lock: string): Promise<boolean> {
+  const existing = recoveringLocks.get(lock)
+  if (existing) return existing
+  const run = (async () => {
+    if (!(await isLockStale(lock))) return false
+    const stale = lock + '.stale-' + randomUUID()
+    try {
+      await rename(lock, stale)
+    } catch (err) {
+      return isMissing(err)
+    }
+    await rm(stale, { recursive: true, force: true })
+    return true
+  })().finally(() => {
+    recoveringLocks.delete(lock)
+  })
+  recoveringLocks.set(lock, run)
+  return run
+}
+
+async function acquireLock(
+  lock: string,
+  options: {
+    maxAttempts: number
+    retryDelayMs: number
+    busyMessage: string
+    extra?: Record<string, unknown>
+  },
+) {
+  let recovered = false
   for (let attempt = 0; ; attempt++) {
     try {
       await mkdir(lock, { mode: 0o700 })
-      break
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 100)
-        throw new Error('Build storage is busy or its lock needs review')
-      await delay(50)
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(options.busyMessage)
+      if (!recovered && (await recoverStaleLock(lock))) {
+        recovered = true
+        continue
+      }
+      if (attempt >= options.maxAttempts) throw new Error(options.busyMessage)
+      await delay(options.retryDelayMs)
+      continue
+    }
+    try {
+      await writeFile(
+        join(lock, 'owner.json'),
+        JSON.stringify({ pid: process.pid, startedAt: Date.now(), host: hostname(), ...options.extra }),
+        { flag: 'wx', mode: 0o600 },
+      )
+    } catch (err) {
+      await rm(lock, { recursive: true, force: true }).catch(() => {})
+      throw err
+    }
+    return async () => {
+      await unlink(join(lock, 'owner.json')).catch(() => {})
+      await rmdir(lock).catch((err) => {
+        if (!isMissing(err)) throw err
+      })
     }
   }
+}
+
+async function activeApplyingBuildIds(stateDir: string): Promise<Set<string>> {
+  const active = new Set<string>()
+  let dir
   try {
-    let count = 1
-    for await (const entry of await opendir(directory)) {
-      if (entry.name === '.saving' || !entry.isDirectory()) continue
-      count++
-      for (const file of ['source.zip', 'build.json']) {
-        const stat = await metadata(join(directory, entry.name, file))
-        bytes += stat?.size ?? 0
+    dir = await opendir(stateDir)
+  } catch (err) {
+    if (isMissing(err)) return active
+    throw err
+  }
+  for await (const entry of dir) {
+    if (!entry.name.startsWith('applying-') || !entry.isDirectory()) continue
+    const lockPath = join(stateDir, entry.name)
+    if (await isLockStale(lockPath)) continue
+    try {
+      const owner = JSON.parse(await readFile(join(lockPath, 'owner.json'), 'utf8')) as {
+        buildId?: unknown
       }
-      if (count > 2048 || bytes > max) break
+      if (typeof owner?.buildId === 'string') active.add(owner.buildId)
+    } catch (err) {
+      if (!isMissing(err) && !(err instanceof SyntaxError)) throw err
     }
-    if (count > 2048 || bytes > max)
+  }
+  return active
+}
+
+async function metadataBigInt(path: string) {
+  try {
+    return await lstat(path, { bigint: true })
+  } catch (err) {
+    if (!isMissing(err)) throw err
+  }
+}
+
+async function reserve(
+  directory: string,
+  stateDir: string,
+  incomingBytes: number,
+  maxBytes: number,
+  maxBuilds = DEFAULT_MAX_BUILDS,
+) {
+  const lock = join(directory, '.saving')
+  const release = await acquireLock(lock, {
+    maxAttempts: 100,
+    retryDelayMs: 50,
+    busyMessage: 'Build storage is busy or its lock needs review',
+  })
+  try {
+    const limit = Math.max(1, maxBuilds)
+    if (incomingBytes > maxBytes)
       throw new Error('Project build archive limit reached. Review stored builds on the runner.')
-    return () => rmdir(lock)
+    const applying = await activeApplyingBuildIds(stateDir)
+    const entries: { name: string; path: string; bytes: number; mtimeNs: bigint; locked: boolean }[] = []
+    let totalBytes = 0
+    for await (const entry of await opendir(directory)) {
+      if (entry.name.startsWith('.') || !entry.isDirectory()) continue
+      const entryPath = join(directory, entry.name)
+      const dirStat = await metadataBigInt(entryPath)
+      if (!dirStat) continue
+      let entryBytes = 0
+      for (const file of ['source.zip', 'build.json']) {
+        const stat = await metadata(join(entryPath, file))
+        entryBytes += stat?.size ?? 0
+      }
+      const lockMarker = join(entryPath, '.lock')
+      const locked =
+        (inUseBuilds.get(entryPath) ?? 0) > 0 ||
+        applying.has(entry.name) ||
+        (!!(await metadata(lockMarker)) && !(await isLockStale(lockMarker)))
+      entries.push({ name: entry.name, path: entryPath, bytes: entryBytes, mtimeNs: dirStat.mtimeNs, locked })
+      totalBytes += entryBytes
+    }
+    let count = entries.length
+    if (count + 1 > limit || totalBytes + incomingBytes > maxBytes) {
+      const targetExistingCount = Math.max(0, Math.min(2047, limit) - 1)
+      const targetBytes = Math.floor(maxBytes * 0.9)
+      entries.sort((a, b) =>
+        a.mtimeNs < b.mtimeNs ? -1 : a.mtimeNs > b.mtimeNs ? 1 : a.name.localeCompare(b.name),
+      )
+      for (const entry of entries) {
+        if (count <= targetExistingCount && totalBytes + incomingBytes <= targetBytes) break
+        if (entry.locked) continue
+        await rm(entry.path, { recursive: true, force: true })
+        count--
+        totalBytes -= entry.bytes
+      }
+    }
+    if (count + 1 > limit || totalBytes + incomingBytes > maxBytes)
+      throw new Error('Project build archive limit reached. Review stored builds on the runner.')
+    return release
   } catch (error) {
-    await rmdir(lock)
+    await release()
     throw error
   }
 }
@@ -159,8 +324,10 @@ export async function saveBuild(
   await mkdir(dirname(root), { recursive: true, mode: 0o700 })
   const release = await reserve(
     dirname(root),
+    config.stateDir,
     zipped.length + Buffer.byteLength(json),
     (config.storageMiB ?? 512) * 1024 * 1024,
+    config.maxBuilds,
   )
   try {
     await mkdir(root, { mode: 0o700 })
@@ -180,14 +347,24 @@ export async function saveBuild(
 export async function loadBuild(config: ExecutionConfig, ref: BuildReference, signal: AbortSignal) {
   const root = storagePath(config, ref)
   signal.throwIfAborted()
+  inUseBuilds.set(root, (inUseBuilds.get(root) ?? 0) + 1)
   try {
     const manifest: Manifest = JSON.parse(await readFile(join(root, 'build.json'), 'utf8'))
     const bytes = await readFile(join(root, 'source.zip'), { signal })
     if (manifest.version !== 1 || digest(bytes) !== manifest.archiveDigest) throw new Error('Corrupted build')
+    const stat = await metadataBigInt(root)
+    const nowSec = (performance.timeOrigin + performance.now()) / 1000
+    if (stat && BigInt(Math.floor(nowSec * 1e9)) > stat.mtimeNs) {
+      await utimes(root, nowSec, nowSec).catch(() => {})
+    }
     return { manifest, bytes }
   } catch {
     signal.throwIfAborted()
     throw new Error('Build unavailable or integrity check failed')
+  } finally {
+    const next = (inUseBuilds.get(root) ?? 1) - 1
+    if (next <= 0) inUseBuilds.delete(root)
+    else inUseBuilds.set(root, next)
   }
 }
 
@@ -323,11 +500,12 @@ export async function apply(
     throw new Error('Choose changed files from this build')
   const root = await localRoot(config, manifest.source.ref)
   const lock = join(config.stateDir, 'applying-' + digest(root))
-  try {
-    await mkdir(lock, { mode: 0o700 })
-  } catch {
-    throw new Error('Another application is in progress or the application lock needs review')
-  }
+  const releaseLock = await acquireLock(lock, {
+    maxAttempts: 0,
+    retryDelayMs: 0,
+    busyMessage: 'Another application is in progress or the application lock needs review',
+    extra: { buildId: req.buildId },
+  })
   const targets: Target[] = []
   const dirs = new Set<string>()
   let committed = false
@@ -370,6 +548,6 @@ export async function apply(
       await target.root.close()
     }
     if (!committed) for (const dir of [...dirs].reverse()) await rmdir(dir).catch(() => {})
-    await rmdir(lock)
+    await releaseLock()
   }
 }

@@ -11,7 +11,7 @@ import { Pool } from 'pg'
 import { Auth } from './auth.ts'
 import type { ServerConfig } from './config.ts'
 import { migrate } from './database.ts'
-import { notFound, publicError } from './errors.ts'
+import { errorDetails, notFound, publicError } from './errors.ts'
 import { guard } from './guard.ts'
 import { Jobs } from './jobs.ts'
 import { KeyStore } from './oauth.ts'
@@ -30,8 +30,49 @@ export interface ServerOptions {
   exchangeOpenRouter?: Parameters<KeyStore['routes']>[2]
 }
 
+const VALID_LOG_LEVELS = new Set(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+function resolveLogLevel(env: NodeJS.ProcessEnv = process.env) {
+  const requested = env.IDK_LOG_LEVEL?.trim().toLowerCase()
+  if (requested && VALID_LOG_LEVELS.has(requested)) return requested
+  if (env.NODE_ENV === 'test' || env.NODE_TEST_CONTEXT) return 'warn'
+  return 'info'
+}
+
 export async function createServer(options: ServerOptions) {
   const { config: cfg, integration } = options
+  const trustProxy =
+    typeof cfg.trustProxy === 'number'
+      ? (_address: string, hop: number) => hop < (cfg.trustProxy as number)
+      : (cfg.trustProxy ?? false)
+  const app = Fastify({
+    logger: {
+      level: resolveLogLevel(),
+      redact: {
+        paths: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'],
+        censor: '[Redacted]',
+      },
+      serializers: {
+        err(err) {
+          const details = errorDetails(err)
+          return { ...details, stack: details.stack ?? '' }
+        },
+        req(req) {
+          const rawUrl = req.url ?? ''
+          return {
+            method: req.method,
+            url: rawUrl.startsWith('/api/oauth/openrouter/callback') ? rawUrl.split('?', 1)[0] : rawUrl,
+            host: req.host,
+            remoteAddress: req.ip,
+            remotePort: req.socket?.remotePort,
+          }
+        },
+      },
+    },
+    bodyLimit: MAX_FILE_BYTES,
+    requestTimeout: 60_000,
+    connectionTimeout: 0,
+    trustProxy,
+  })
   const pool =
     options.pool ??
     new Pool({
@@ -42,17 +83,12 @@ export async function createServer(options: ServerOptions) {
       statement_timeout: 15_000,
       application_name: 'idk',
     })
-  if (!options.pool) pool.on('error', () => console.error('idk: lost idle database connection'))
-  const app = Fastify({
-    logger: false,
-    bodyLimit: MAX_FILE_BYTES,
-    requestTimeout: 60_000,
-    connectionTimeout: 0,
-    trustProxy: cfg.trustProxy ?? false,
-  })
+  if (!options.pool) {
+    pool.on('error', (err) => app.log.error({ err: errorDetails(err) }, 'idk: lost idle database connection'))
+  }
   const jobs = new Jobs(pool, cfg.quotas)
   const auth = new Auth(pool, cfg)
-  const uploads = new Uploads(pool, cfg, options.blobs)
+  const uploads = new Uploads(pool, cfg, options.blobs, app.log)
   const credentials = new KeyStore(pool, cfg.secret)
   const services: Services = {
     mode: cfg.mode,
@@ -65,28 +101,45 @@ export async function createServer(options: ServerOptions) {
     getRun: (u, id) => jobs.get(u, id),
   }
   const worker =
-    options.startWorker === false ? undefined : new Worker(jobs, services, integration, cfg.quotas.parallel)
+    options.startWorker === false
+      ? undefined
+      : new Worker(jobs, services, integration, cfg.quotas.parallel, app.log)
   let cleanup: NodeJS.Timeout | undefined
-  let sweeping = false
-  const sweep = async () => {
-    if (sweeping) return
-    sweeping = true
-    try {
-      await pool.query('DELETE FROM idk_sessions WHERE expires_at<=now()')
-      await pool.query('DELETE FROM idk_openrouter_authorizations WHERE expires_at<=now()')
-      await pool.query('DELETE FROM idk_auth_attempts WHERE expires_at<=now()')
-      await pool.query("DELETE FROM idk_daily_jobs WHERE day<(now() AT TIME ZONE 'UTC')::date-1")
-      await pool.query("DELETE FROM idk_cloud_usage WHERE day<(now() AT TIME ZONE 'UTC')::date-1")
-      await uploads.sweep()
-    } catch {
-      console.error('idk: expiry cleanup did not complete')
-    } finally {
-      sweeping = false
-    }
+  let sweepPromise: Promise<void> | undefined
+  let draining = false
+  let drained: Promise<void> | undefined
+  const sweep = () => {
+    if (sweepPromise || draining) return sweepPromise
+    sweepPromise = (async () => {
+      try {
+        await pool.query('DELETE FROM idk_sessions WHERE expires_at<=now()')
+        await pool.query('DELETE FROM idk_openrouter_authorizations WHERE expires_at<=now()')
+        await pool.query('DELETE FROM idk_auth_attempts WHERE expires_at<=now()')
+        await pool.query("DELETE FROM idk_daily_jobs WHERE day<(now() AT TIME ZONE 'UTC')::date-1")
+        await pool.query("DELETE FROM idk_cloud_usage WHERE day<(now() AT TIME ZONE 'UTC')::date-1")
+        await uploads.sweep()
+      } catch (err) {
+        app.log.error({ err: errorDetails(err) }, 'idk: expiry cleanup did not complete')
+      } finally {
+        sweepPromise = undefined
+      }
+    })()
+    return sweepPromise
+  }
+  // Ordered drain: fail readiness, finish any active sweep, stop the worker while runner
+  // WebSockets are still open so in-flight jobs receive cancel frames, then close sockets.
+  const drain = () => {
+    draining = true
+    drained ??= (async () => {
+      clearInterval(cleanup)
+      await sweepPromise
+      await worker?.stop()
+      await integration.close?.()
+    })()
+    return drained
   }
   app.addHook('onClose', async () => {
-    clearInterval(cleanup)
-    await worker?.stop()
+    await drain()
     uploads.close()
     if (!options.pool) await pool.end()
   })
@@ -95,15 +148,48 @@ export async function createServer(options: ServerOptions) {
     guard(app, cfg)
     app.setErrorHandler((err, req, reply) => {
       const safe = publicError(err)
-      if (safe.code === 'INTERNAL_ERROR')
-        console.error('idk: internal failure', req.method, req.routeOptions.url, req.id)
+      if (safe.code === 'INTERNAL_ERROR') {
+        req.log.error(
+          {
+            err: errorDetails(err),
+            method: req.method,
+            route: req.routeOptions.url,
+            reqId: req.id,
+          },
+          'idk: internal failure',
+        )
+      }
+      if (safe.retryAfterSec !== undefined) {
+        reply.header('Retry-After', String(safe.retryAfterSec))
+      }
       reply.code(safe.statusCode).send({ error: safe.message, code: safe.code })
     })
     await app.register(cookie)
     await app.register(multipart, { limits: { files: 1, fields: 0, parts: 2, fileSize: MAX_FILE_BYTES + 1 } })
-    await app.register(websocket, { options: { maxPayload: 48 * 1024 * 1024, perMessageDeflate: false } })
+    await app.register(websocket, {
+      options: { maxPayload: 48 * 1024 * 1024, perMessageDeflate: false },
+      preClose: async () => {
+        await drain()
+        for (const client of app.websocketServer.clients) {
+          client.terminate()
+        }
+        await new Promise<void>((resolve) => app.websocketServer.close(() => resolve()))
+      },
+    })
     app.get('/api/health', async () => {
       await pool.query('SELECT 1')
+      return { ok: true, release: RELEASE, protocol: VERSION }
+    })
+    app.get('/api/ready', async (_req, reply) => {
+      if (draining) {
+        return reply.code(503).send({ ok: false, error: 'draining' })
+      }
+      try {
+        await pool.query('SELECT 1')
+      } catch (err) {
+        app.log.warn({ err: errorDetails(err) }, 'idk: readiness check failed')
+        return reply.code(503).send({ ok: false, error: 'unavailable' })
+      }
       return { ok: true, release: RELEASE, protocol: VERSION }
     })
     await auth.routes(app)

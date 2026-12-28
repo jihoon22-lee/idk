@@ -47,29 +47,36 @@ export function suggestFormat(prompt: string): Format {
   const patterns: [Format, RegExp][] = [
     [
       'prototype',
-      /디자인|프로토타입|랜딩|화면|레이아웃|대시보드|목업|앱\s*만들|ui\b|ux\b|prototype|design|landing page|dashboard/i,
+      /디자인|프로토타입|랜딩|화면|레이아웃|대시보드|목업|앱\s*만들|\b(?:ui|ux)\b|prototype|design|landing page|dashboard/i,
     ],
     ['research', /조사|출처|근거|검색|research|source|뉴스|근황|동향/i],
     ['code', /코드|스크립트|구현|함수|파이썬|개발|리팩터|program|coding|function|python|bug|typescript/i],
     ['decision', /비교|결정|추천|대안|고르|선택|어느|장단점|비용|compare|decid|versus|\bvs\b/i],
     ['data', /시각화|표로|차트|통계|데이터|그래프|추세|분석|csv|chart|visualiz/i],
-    ['document', /글|문구|카피|소개|메일|편지|블로그|기사|보고서|초안|write|essay|email|draft/i],
-    ['plan', /제품|서비스|기획|로드맵|계획|명세|시나리오|기능|계획|plan|specification|prd/i],
+    [
+      'document',
+      /(?<![가-힣])글(?:쓰기|감|귀|자|을|은|이|도|\s|$)|문서|문구|카피|소개문|소개|이메일|메일|편지|블로그|칼럼|기사|에세이|보고서|초안|공지|write|essay|email|draft/i,
+    ],
+    ['plan', /제품|서비스|기획|로드맵|계획|명세|시나리오|기능|plan|specification|prd/i],
   ]
   return patterns.find(([, pattern]) => pattern.test(prompt))?.[0] ?? 'idea'
 }
 export const activeRound = (s: Workspace) => s.rounds.find((r) => r.id === s.active) ?? s.rounds.at(-1)
 // Workbench lists are immutable snapshots. Reuse lookups during graph, history and comparison renders.
-const tickets = new WeakMap<Job[], Map<string, Job>>()
+const tickets = new WeakMap<Job[], { length: number; map: Map<string, Job> }>()
 export function runFor(jobs: Job[], ticket?: string) {
   if (!ticket) return
-  let map = tickets.get(jobs)
-  if (!map || map.size !== jobs.length) {
-    map = new Map()
-    for (const j of jobs) if (!map.has(ticketOf(j))) map.set(ticketOf(j), j)
-    tickets.set(jobs, map)
+  let entry = tickets.get(jobs)
+  if (!entry || entry.length !== jobs.length) {
+    const map = new Map<string, Job>()
+    for (const j of jobs) {
+      const id = ticketOf(j)
+      if (id && !map.has(id)) map.set(id, j)
+    }
+    entry = { length: jobs.length, map }
+    tickets.set(jobs, entry)
   }
-  return map.get(ticket)
+  return entry.map.get(ticket)
 }
 export const contentOf = (c: Candidate, jobs: Job[]) => c.content ?? runFor(jobs, c.ticket)?.result?.artifact
 export const titleOf = (c: Candidate, jobs: Job[]) =>
@@ -189,20 +196,36 @@ export function directions(settings: Settings, format: Format, action?: Action, 
         '한 요소만 섬세하게 개선',
       ][i]
     if (action === 'other' || action === 'rethink') {
-      const approaches = [
-        '이미 본 결과의 공통 전제를 하나 찾아 없애고 다시 설계',
-        '가장 마지막에 이뤄지는 행동부터 거꾸로 구성',
-        '사용자가 직접 결정하는 일과 자동으로 처리하는 일을 반대로 배치',
-        '사용자의 시간이나 입력을 절반으로 줄이는 가장 작은 대안',
-        '주요 사용자가 아닌 처음 온 사람의 관점에서 방법을 다시 정의',
-        '다른 분야에서 검증할 수 있는 구체적인 방법을 옮겨 보기',
-        '문제를 해결하려던 단계를 통째로 없애는 대안',
-        '자주 생기는 실패 상황을 출발점으로 핵심 경험 재설계',
-        '한꺼번에 끝내던 일을 중단했다 이어서 하기 쉽게 재구성',
-        '필수라고 여겼던 자원을 구할 수 없을 때도 작동하는 대안',
-        '결과물을 먼저 보여주고 필요할 때에만 배경을 제공하는 방식',
-        '기존 도구와 습관을 최대한 유지하며 결과를 바꾸는 방법',
-      ]
+      const approaches =
+        action === 'rethink'
+          ? [
+              '이 문제에서 당연하게 여기는 기본 전제를 하나 뒤집어 처음부터 다시 설계',
+              '가장 마지막에 이뤄지는 행동부터 거꾸로 문제 구조를 재정의',
+              '사용자가 직접 결정하는 일과 자동으로 처리하는 일의 경계를 반대로 설정',
+              '사용자의 시간이나 입력을 절반 이하로 줄이는 최소 구조로 재정의',
+              '주요 대상이 아닌 처음 접하는 사람의 관점에서 문제 자체를 다시 정의',
+              '전혀 다른 분야에서 검증된 원리를 가져와 문제를 새롭게 해석',
+              '당연하다고 여겼던 중간 단계를 통째로 없애는 방식으로 재구성',
+              '가장 자주 발생하는 실패 상황을 출발점으로 핵심 구조를 설계',
+              '한꺼번에 끝내야 한다는 전제를 깨고 중단·재개가 자연스러운 구조로 재설계',
+              '필수라고 여겼던 자원이 전혀 없을 때도 성립하는 방식으로 재정의',
+              '결과물을 먼저 제시하고 배경과 절차를 뒤로 미루는 구조로 전환',
+              '기존 도구와 습관을 바꾸지 않고 문제의 목표만 다르게 설정',
+            ]
+          : [
+              '이미 본 결과의 공통 전제를 하나 찾아 없애고 다시 설계',
+              '가장 마지막에 이뤄지는 행동부터 거꾸로 구성',
+              '사용자가 직접 결정하는 일과 자동으로 처리하는 일을 반대로 배치',
+              '사용자의 시간이나 입력을 절반으로 줄이는 가장 작은 대안',
+              '주요 사용자가 아닌 처음 온 사람의 관점에서 방법을 다시 정의',
+              '다른 분야에서 검증할 수 있는 구체적인 방법을 옮겨 보기',
+              '문제를 해결하려던 단계를 통째로 없애는 대안',
+              '자주 생기는 실패 상황을 출발점으로 핵심 경험 재설계',
+              '한꺼번에 끝내던 일을 중단했다 이어서 하기 쉽게 재구성',
+              '필수라고 여겼던 자원을 구할 수 없을 때도 작동하는 대안',
+              '결과물을 먼저 보여주고 필요할 때에만 배경을 제공하는 방식',
+              '기존 도구와 습관을 최대한 유지하며 결과를 바꾸는 방법',
+            ]
       // An offset belongs to the current branch. A different batch size should
       // never spend the next request on a direction that batch just viewed.
       const slot = offset + (settings.strategy === 'models' ? 0 : i)
@@ -210,7 +233,17 @@ export function directions(settings: Settings, format: Format, action?: Action, 
       const lenses = angles[format]
       const turn = Math.floor(slot / approaches.length)
       const lens = turn ? ' · ' + lenses[(turn - 1 + (slot % approaches.length)) % lenses.length] : ''
-      angle = (action === 'rethink' ? '먼저 새로운 문제를 정의하고 ' : '') + axis + lens
+      const alt = (action === 'rethink' ? '먼저 새로운 문제를 정의하고 ' : '') + axis + lens
+      if (settings.strategy === 'team') angle = roleNames[role] + ' 관점에서 ' + alt
+      else if (settings.strategy === 'opposing')
+        angle =
+          i === 0
+            ? '사용자의 전제를 채택한 최선의 방향 · ' + alt
+            : i === 1
+              ? '가장 강한 반론에 근거한 정반대의 대안 · ' + alt
+              : '다른 문제 정의 · ' + alt
+      else if (settings.strategy === 'converge') angle = angle + ' · ' + alt
+      else angle = alt
     }
     const route =
       settings.strategy === 'models'
@@ -251,7 +284,7 @@ export function createRound(
   if (discussion && (!prev || !args.text.trim())) throw new Error('질문과 탐색 주제를 확인하세요.')
   const goal = prev?.goal ?? args.text.trim()
   const change = prev ? args.text.trim() : ''
-  const pins = clear ? s.pins.filter((p) => args.keepIds?.includes(p.id)) : s.pins
+  const pins = action === 'reset' ? [] : clear ? s.pins.filter((p) => args.keepIds?.includes(p.id)) : s.pins
   if (!goal && !pins.length) throw new Error('새로 시작할 요청을 입력하거나 남길 요소를 선택해 주세요.')
   const candidates = prev?.candidates ?? []
   const excludeCurrent =
@@ -261,7 +294,10 @@ export function createRound(
           return a ? [a.title + ' — ' + a.summary.slice(0, 500)] : []
         })
       : []
-  const excluded = clear ? [] : Array.from(new Set([...s.excluded, ...excludeCurrent]))
+  const excluded = clear
+    ? []
+    : Array.from(new Set([...s.excluded.filter((item) => !excludeCurrent.includes(item)), ...excludeCurrent]))
+  const payloadExcluded = excluded.slice(-80)
   const decisions = clear ? [] : s.decisions
   const context = clear || !settings.autoPersonalize ? [] : Array.from(new Set(args.preferences ?? []))
   const projectFiles = !clear && args.sourceConsent ? s.sourceContext : undefined
@@ -359,7 +395,7 @@ export function createRound(
       role,
       count: ds.length,
       pins,
-      excluded,
+      excluded: payloadExcluded,
       decisions,
       context,
       parents,

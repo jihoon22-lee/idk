@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { zipSync, strToU8 } from 'fflate'
 import { createRound, defaultSettings, empty } from '../src/index.ts'
-import { createRuntime, ownerId, validateIsolation } from '../src/node.ts'
+import { createRuntime, mergeParentCodeFiles, ownerId, validateIsolation } from '../src/node.ts'
 import { articleText, readAttachment, publicAddress, site } from '../src/material.ts'
 import type { Generation, RunInput } from '@idk/contracts'
 
@@ -45,10 +45,14 @@ test('source consent, runner selection and fresh context are checked before exec
     { excluded: ['old'] },
     { uploads: ['old'] },
     { urls: ['https://example.org'] },
+    { pins: [{ id: 'p1', label: '요구사항', value: 'old' }] },
     { projectFiles },
   ]) {
     assert.throws(() => validateIsolation({ ...g, ...mismatch, action: 'reset' }), /이전 맥락/)
   }
+  const keptPin = { id: 'p1', label: '요구사항', value: 'KEEP_ME' }
+  assert.doesNotThrow(() => validateIsolation({ ...g, action: 'keep', pins: [keptPin] }))
+  assert.doesNotThrow(() => validateIsolation({ ...g, action: 'rethink', pins: [keptPin] }))
 })
 test('the public server cannot use operator AI connections or local files, including when BYOK expires', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'idk-mode-'))
@@ -227,4 +231,110 @@ test('a PDF is extracted with the server-side PDF reader and no outside font or 
   assert.equal(result.text.trim(), 'idk text fixture')
   assert.equal(result.coverage, '텍스트 추출본')
   assert.equal(sent.mock.callCount(), 0)
+})
+
+test('multi-parent code mix merges files from all parents in order, honors deletePaths, and returns pinStatuses', async (t) => {
+  const merged = mergeParentCodeFiles(
+    [
+      {
+        id: 'p1',
+        title: 'A',
+        summary: 'a',
+        markdown: '',
+        files: { 'a.ts': 'from-p1', 'shared.ts': 'from-p1', 'remove.ts': 'obsolete' },
+      },
+      {
+        id: 'p2',
+        title: 'B',
+        summary: 'b',
+        markdown: '',
+        files: { 'b.ts': 'from-p2', 'shared.ts': 'from-p2' },
+      },
+    ],
+    { 'c.ts': 'from-model', 'b.ts': 'override-by-model' },
+    ['remove.ts'],
+  )
+  assert.deepEqual(
+    { ...merged },
+    {
+      'a.ts': 'from-p1',
+      'b.ts': 'override-by-model',
+      'c.ts': 'from-model',
+      'shared.ts': 'from-p2',
+    },
+  )
+
+  const root = await mkdtemp(join(tmpdir(), 'idk-mix-code-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const runtime = createRuntime(
+    {
+      HOME: root,
+      IDK_EXECUTION_DIR: join(root, 'jobs'),
+      IDK_COMPATIBLE_MODELS: 'fixture',
+      IDK_COMPATIBLE_BASE_URL: 'http://127.0.0.1:1/v1',
+    },
+    'personal',
+  )
+  t.mock.method(globalThis, 'fetch', async () => {
+    const modelPayload = {
+      title: '조합 구현',
+      summary: '두 부모 파일 병합',
+      markdown: '완료',
+      parts: [{ label: '모듈', value: '병합' }],
+      files: {
+        'index.html': '<h1 id="hdr">바뀜</h1>',
+        'c.ts': 'export const c = 3',
+      },
+      deletePaths: ['drop.ts'],
+    }
+    return new Response(
+      JSON.stringify({
+        model: 'fixture',
+        choices: [{ message: { content: JSON.stringify(modelPayload) }, finish_reason: 'stop' }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  })
+  const base = generation()
+  const mixGen: Generation = {
+    ...base,
+    action: 'mix',
+    format: 'code',
+    parents: [
+      { id: 'p0', title: '문서 부모', summary: '문서', markdown: '요약', files: {} },
+      {
+        id: 'p1',
+        title: '코드 부모 1',
+        summary: '코드 1',
+        markdown: '',
+        files: { 'a.ts': 'export const a = 1', 'shared.ts': 'v1', 'drop.ts': 'old' },
+      },
+      {
+        id: 'p2',
+        title: '코드 부모 2',
+        summary: '코드 2',
+        markdown: '',
+        files: { 'b.ts': 'export const b = 2', 'shared.ts': 'v2' },
+      },
+    ],
+    pins: [
+      {
+        id: 'pin-hdr',
+        label: '화면 요소',
+        value: '#hdr',
+        element: { selector: '#hdr', html: '<h1 id="hdr">고정 제목</h1>', file: 'index.html' },
+      },
+    ],
+  }
+  const outcome = await runtime.run(input(mixGen), runOptions)
+  assert.equal(outcome.artifact?.files['a.ts'], 'export const a = 1')
+  assert.equal(outcome.artifact?.files['b.ts'], 'export const b = 2')
+  assert.equal(outcome.artifact?.files['shared.ts'], 'v2')
+  assert.equal(outcome.artifact?.files['c.ts'], 'export const c = 3')
+  assert.equal(outcome.artifact?.files['drop.ts'], undefined)
+  assert.equal(outcome.artifact?.files['index.html'], '<h1 id="hdr">고정 제목</h1>')
+  assert.ok(outcome.warnings?.some((w) => w.includes('복원')))
+  assert.equal(outcome.pinStatuses?.length, 1)
+  assert.equal(outcome.pinStatuses?.[0].id, 'pin-hdr')
+  assert.equal(outcome.pinStatuses?.[0].status, 'repaired')
 })

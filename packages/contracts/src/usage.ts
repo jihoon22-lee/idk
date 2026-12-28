@@ -1,3 +1,13 @@
+export type UsageBreakdownItem = {
+  key: string
+  label?: string
+  runs: number
+  input: number
+  output: number
+  cachedInput?: number
+  costUsd: number
+}
+
 export type UsageReport = {
   date: string
   active: number
@@ -23,10 +33,13 @@ export type UsageReport = {
     reportedCost: number
     input: number
     output: number
+    cachedInput?: number
     reportedTokens: number
     succeeded: number
     failed: number
     cancelled: number
     unknown: number
   }[]
+  byModel?: UsageBreakdownItem[]
+  byProject?: UsageBreakdownItem[]
 }

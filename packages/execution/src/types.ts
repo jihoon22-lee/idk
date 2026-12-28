@@ -66,6 +66,7 @@ export type ExecutionConfig = {
   dockerBin: string
   memoryMiB?: number
   storageMiB?: number
+  maxBuilds?: number
   timeoutMs: number
   maxParallel: number
   browserBin?: string

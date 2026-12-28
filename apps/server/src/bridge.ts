@@ -43,9 +43,6 @@ export class Bridge {
     return this.sockets.get(id)?.info
   }
   async attach(app: FastifyInstance, s: Services) {
-    await s.sql.query(
-      'CREATE TABLE IF NOT EXISTS idk_runners (user_id uuid PRIMARY KEY REFERENCES idk_users(id) ON DELETE CASCADE, digest text NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now())',
-    )
     app.post('/api/runner/pair', async (req, reply) => {
       const { id } = await s.requireUser(req)
       const token = 'idkr_' + randomBytes(32).toString('hex')
@@ -120,9 +117,10 @@ export class Bridge {
         })
       },
     )
-    app.addHook('preClose', async () => {
-      for (const { ws } of this.sockets.values()) ws.terminate()
-    })
+  }
+  close() {
+    for (const { ws } of this.sockets.values()) ws.terminate()
+    this.sockets.clear()
   }
   async paired(s: Services, id: string) {
     return !!(await s.sql.query('SELECT 1 FROM idk_runners WHERE user_id=$1', [id])).rowCount
@@ -134,17 +132,26 @@ export class Bridge {
       id = randomUUID()
     signal.throwIfAborted()
     return new Promise((resolve, reject) => {
-      let timer: NodeJS.Timeout
-      const cancel = () => {
-        ws.send(JSON.stringify({ type: 'cancel', id }))
-        timer = setTimeout(() => complete(new Error('실행기의 종료를 확인할 수 없습니다.')), 6000)
-      }
+      let settled = false
+      let timer: NodeJS.Timeout | undefined
       const complete = (err?: Error, r?: unknown) => {
+        if (settled) return
+        settled = true
         clearTimeout(timer)
         signal.removeEventListener('abort', cancel)
         this.pending.delete(id)
         if (err) reject(err)
         else resolve(r)
+      }
+      const cancel = () => {
+        if (ws.readyState !== 1) {
+          complete(unavailable())
+          return
+        }
+        timer = setTimeout(() => complete(new Error('실행기의 종료를 확인할 수 없습니다.')), 6000)
+        ws.send(JSON.stringify({ type: 'cancel', id }), (err) => {
+          if (err) complete(unavailable())
+        })
       }
       signal.addEventListener('abort', cancel, { once: true })
       this.pending.set(id, { ws, log, complete })

@@ -1,7 +1,7 @@
 import { acp, ompArgs } from './acp.ts'
 import { claude, claudeArgs, codex, codexArgs, pi, piArgs } from './chat-harnesses.ts'
 import { withChild } from './child.ts'
-import { capabilitiesFor } from './config.ts'
+import { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_TTFB_TIMEOUT_MS, capabilitiesFor } from './config.ts'
 import { generateHttp } from './http.ts'
 import { openCode } from './opencode.ts'
 import { ProviderError, type Connection, type Input } from './protocol.ts'
@@ -15,8 +15,8 @@ import {
   type ProviderId,
 } from './types.ts'
 
-export { configFromEnv, listProviders } from './config.ts'
-export { ProviderError } from './protocol.ts'
+export { capabilitiesFor, configFromEnv, listProviders } from './config.ts'
+export { ProviderError, httpError, parseRetryAfter, type ProviderErrorCode } from './protocol.ts'
 export type * from './types.ts'
 
 function resolve(config: ProviderConfig, provider: string) {
@@ -120,12 +120,35 @@ export async function generate(
   const { id, connection } = resolve(config, input.provider)
   const req = validate(id, connection, input)
   const timeout = AbortSignal.timeout(config.timeoutMs)
-  const opts = { ...options, signal: AbortSignal.any([timeout, options.signal]) }
+  const onReasoningDelta =
+    options.onReasoningDelta && input.onReasoningDelta && options.onReasoningDelta !== input.onReasoningDelta
+      ? (text: string) => {
+          options.onReasoningDelta?.(text)
+          input.onReasoningDelta?.(text)
+        }
+      : (options.onReasoningDelta ?? input.onReasoningDelta)
+  const opts: GenerationOptions = {
+    ...options,
+    ...(onReasoningDelta ? { onReasoningDelta } : {}),
+    signal: AbortSignal.any([timeout, options.signal]),
+  }
+  const ttfbTimeoutMs = Math.min(
+    config.timeoutMs,
+    Number.isSafeInteger(config.ttfbTimeoutMs) && config.ttfbTimeoutMs! > 0
+      ? config.ttfbTimeoutMs!
+      : DEFAULT_TTFB_TIMEOUT_MS,
+  )
+  const idleTimeoutMs = Math.min(
+    config.timeoutMs,
+    Number.isSafeInteger(config.idleTimeoutMs) && config.idleTimeoutMs! > 0
+      ? config.idleTimeoutMs!
+      : DEFAULT_IDLE_TIMEOUT_MS,
+  )
   try {
     opts.signal.throwIfAborted()
     const result = connection.binary
       ? await native(id, connection, opts, req)
-      : await generateHttp(connection, req, opts)
+      : await generateHttp(connection, req, opts, { ttfbTimeoutMs, idleTimeoutMs })
     opts.signal.throwIfAborted()
     if ('text' in result) return result
     throw new ProviderError('incomplete')

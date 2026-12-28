@@ -348,21 +348,29 @@ export default function WorkspacePage() {
   }
   const generate: Choose = (r) => {
     if (r.action === 'mix' && round && !r.text) {
-      const ids = new Set(r.parentIds ?? [...pinned])
-      const sources = list.flatMap((candidate, i) => {
-        if (candidate.rejected || !ids.has(candidate.id)) return []
-        const a = contentOf(candidate, app.jobs)
-        if (
-          !a ||
-          a.table ||
-          a.proposal ||
-          Object.keys(a.files).length ||
-          !(a.markdown.trim() || a.summary.trim())
-        )
-          return []
-        return [{ id: candidate.id, letter: String.fromCharCode(65 + i), artifact: a }]
-      })
-      if (sources.length >= 2 && sources.length === ids.size) {
+      const activeIds = new Set(list.filter((c) => !c.rejected).map((c) => c.id))
+      const hasMultiRoundSelection = !r.parentIds && selected.some((p) => !activeIds.has(p.id))
+      const ids = r.parentIds
+        ? new Set(r.parentIds)
+        : hasMultiRoundSelection
+          ? undefined
+          : new Set([...pinned].filter((id): id is string => !!id && activeIds.has(id)))
+      const sources = ids
+        ? list.flatMap((candidate, i) => {
+            if (candidate.rejected || !ids.has(candidate.id)) return []
+            const a = contentOf(candidate, app.jobs)
+            if (
+              !a ||
+              a.table ||
+              a.proposal ||
+              Object.keys(a.files).length ||
+              !(a.markdown.trim() || a.summary.trim())
+            )
+              return []
+            return [{ id: candidate.id, letter: String.fromCharCode(65 + i), artifact: a }]
+          })
+        : []
+      if (ids && sources.length >= 2 && sources.length === ids.size) {
         app.notify('')
         mix({ sources, roundId: round.id, request: r })
         return
@@ -1081,8 +1089,8 @@ export default function WorkspacePage() {
           commit={(a) => saveVersion(editing.c, a)}
         />
       )}
-      {source && !app.overlay && (
-        <Modal title="프로젝트 연결" wide close={() => showSource(false)}>
+      {source && (
+        <Modal title="프로젝트 연결" wide open={!app.overlay} close={() => showSource(false)}>
           <Suspense fallback={<Busy />}>
             <SourcePicker
               {...sourceProps}

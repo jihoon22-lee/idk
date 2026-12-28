@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { RELEASE } from '@idk/contracts'
 import {
   configFromEnv,
   generate,
@@ -230,4 +231,67 @@ test('optional Claude SDK uses the chosen CLI with its dedicated key and a dispo
   )
   assert.equal(answer, '답변')
   assert.deepEqual(result, { text: '답변', model: 'sdk-fixture', usage: { input: 5, output: 2 } })
+})
+
+test('ACP negotiates image capability during initialize handshake and sends RELEASE client version', async () => {
+  const imageCapableAgent = `
+const { createInterface } = require('node:readline')
+const send = r => console.log(JSON.stringify({jsonrpc:'2.0', ...r}))
+const line = createInterface({input:process.stdin})
+const sessionId='img-session'
+line.on('line',raw=>{
+  const {id,method,params}=JSON.parse(raw)
+  const reply=result=>send({id,result})
+  if(method==='initialize'){
+    if(params.clientInfo?.version!==${JSON.stringify(RELEASE)})process.exit(2)
+    reply({protocolVersion:1,agentInfo:{version:'0.2.0'},agentCapabilities:{promptCapabilities:{image:true}}})
+  }
+  if(method==='session/new')reply({sessionId,configOptions:[{id:'model',category:'model',type:'select',currentValue:'m',options:[{value:'m'}]}]})
+  if(method==='session/prompt'){
+    const imgBlock=params.prompt.find(p=>p.type==='image')
+    if(!imgBlock||imgBlock.mimeType!=='image/png'||imgBlock.data!=='aGVsbG8=')process.exit(3)
+    send({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'이미지 분석'}}}})
+    send({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'이미지 확인'}}}})
+    reply({stopReason:'end_turn',usage:{inputTokens:3,outputTokens:4}})
+  }
+})
+`
+  let thought = ''
+  const ok = await generate(
+    fixture(process.execPath, 'acp', ['-e', imageCapableAgent]),
+    {
+      provider: 'acp',
+      model: 'm',
+      prompt: '설명해줘',
+      images: [{ mimeType: 'image/png', data: 'aGVsbG8=' }],
+    },
+    { signal: AbortSignal.timeout(6000), onReasoningDelta: (d) => (thought += d) },
+  )
+  assert.equal(thought, '이미지 분석')
+  assert.deepEqual(ok, { text: '이미지 확인', model: 'm', usage: { input: 3, output: 4 } })
+
+  // Server without promptCapabilities.image: true fails cleanly with unsupported before session/new
+  const noImageAgent = `
+const { createInterface } = require('node:readline')
+const send = r => console.log(JSON.stringify({jsonrpc:'2.0', ...r}))
+const line = createInterface({input:process.stdin})
+line.on('line',raw=>{
+  const {id,method}=JSON.parse(raw)
+  if(method==='initialize')send({id,result:{protocolVersion:1,agentInfo:{version:'0.2.0'},agentCapabilities:{promptCapabilities:{image:false}}}})
+  else process.exit(4)
+})
+`
+  await assert.rejects(
+    generate(
+      fixture(process.execPath, 'acp', ['-e', noImageAgent]),
+      {
+        provider: 'acp',
+        model: 'm',
+        prompt: '설명해줘',
+        images: [{ mimeType: 'image/png', data: 'aGVsbG8=' }],
+      },
+      { signal: AbortSignal.timeout(6000) },
+    ),
+    { code: 'unsupported' },
+  )
 })

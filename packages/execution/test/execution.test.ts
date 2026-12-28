@@ -3,7 +3,18 @@ import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { zipSync } from 'fflate'
 import type { Sandbox } from '@vercel/sandbox'
 import { configFromEnv, createExecutor, type BuildRequest } from '../src/index.ts'
@@ -22,7 +33,7 @@ import {
 } from '../src/files.ts'
 import { makeDiff, saveBuild } from '../src/storage.ts'
 import { decodeCapture, toPreview } from '../src/preview.ts'
-import { registryFetch } from '../src/docker.ts'
+import { reapOrphanContainers, registryFetch } from '../src/docker.ts'
 import { validateExecution } from '../src/run.ts'
 import { executionFailure } from '../src/executor.ts'
 import { prepareDependencies, installCommands } from '../src/dependencies.ts'
@@ -325,7 +336,7 @@ test('parallel archive writes honor per-project capacity while different owners 
   const { config, run } = await setup(t)
   config.storageMiB = 1
   const payload: Tree = new Map([['image.png', randomBytes(650_000)]])
-  const save = async (who: string) => {
+  const save = async (who: string): Promise<string> => {
     const buildId = randomUUID()
     await saveBuild(
       config,
@@ -334,13 +345,271 @@ test('parallel archive writes honor per-project capacity while different owners 
       undefined,
       payload,
     )
-    return run.archive({ owner: who, buildId }, opts())
+    return buildId
   }
-  const results = await Promise.allSettled([save(owner), save(owner)])
-  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
-  const issue = results.find((r) => r.status === 'rejected')
-  assert.match(String(issue?.reason), /archive limit/)
-  assert.ok((await save('other-project')).length >= 650_000)
+  const saved = await Promise.all([save(owner), save(owner)])
+  const stored = (await readdir(join(config.stateDir, 'builds', digest(owner)))).filter(
+    (name) => !name.startsWith('.'),
+  )
+  assert.equal(stored.length, 1)
+  assert.ok(saved.includes(stored[0]))
+  assert.ok((await run.archive({ owner, buildId: stored[0] }, opts())).length >= 650_000)
+
+  const oversized: Tree = new Map([['huge.png', randomBytes(1_150_000)]])
+  await assert.rejects(
+    saveBuild(
+      config,
+      owner,
+      {
+        buildId: randomUUID(),
+        location: 'local',
+        checks: [],
+        changedPaths: ['huge.png'],
+        diff: '',
+        canApply: false,
+      },
+      undefined,
+      oversized,
+    ),
+    /archive limit/,
+  )
+  // Oversized rejection must not wipe existing valid builds.
+  assert.ok((await run.archive({ owner, buildId: stored[0] }, opts())).length >= 650_000)
+
+  const otherId = await save('other-project')
+  assert.ok((await run.archive({ owner: 'other-project', buildId: otherId }, opts())).length >= 650_000)
+})
+
+function findDeadPid(): number {
+  for (const candidate of [999_999_999, 2_000_000_000, 500_000_000]) {
+    try {
+      process.kill(candidate, 0)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ESRCH') return candidate
+    }
+  }
+  throw new Error('Could not find an unused PID for testing')
+}
+
+test('stale lock recovery reclaims dead-PID and expired locks for saving and apply while preserving live locks', async (t) => {
+  const { config, source, run } = await setup(t)
+  const deadPid = findDeadPid()
+  const ownerDir = join(config.stateDir, 'builds', digest(owner))
+  await mkdir(ownerDir, { recursive: true })
+
+  // 1) Dead-PID .saving lock is recovered automatically
+  const saveLock = join(ownerDir, '.saving')
+  await mkdir(saveLock, { mode: 0o700 })
+  await writeFile(join(saveLock, 'owner.json'), JSON.stringify({ pid: deadPid, startedAt: Date.now() }))
+  const firstId = randomUUID()
+  await saveBuild(
+    config,
+    owner,
+    { buildId: firstId, location: 'local', checks: [], changedPaths: ['a.txt'], diff: '', canApply: false },
+    undefined,
+    tree({ 'a.txt': 'hello' }),
+  )
+  assert.ok((await run.archive({ owner, buildId: firstId }, opts())).length > 0)
+
+  // 2) Expired .saving lock (>5m, even without owner.json) is recovered automatically
+  await mkdir(saveLock, { mode: 0o700 })
+  const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000)
+  await utimes(saveLock, tenMinAgo, tenMinAgo)
+  const secondId = randomUUID()
+  await saveBuild(
+    config,
+    owner,
+    { buildId: secondId, location: 'local', checks: [], changedPaths: ['b.txt'], diff: '', canApply: false },
+    undefined,
+    tree({ 'b.txt': 'world' }),
+  )
+  assert.ok((await run.archive({ owner, buildId: secondId }, opts())).length > 0)
+
+  // 3) applying-<hash> stale lock recovery vs live lock protection
+  const file = join(source.ref, 'note.md')
+  await writeFile(file, 'old')
+  const base = await snapshot(config, source, opts().signal)
+  const next = tree({ 'note.md': 'updated' })
+  const applyRef = { owner, buildId: randomUUID() }
+  await saveBuild(
+    config,
+    owner,
+    {
+      ...applyRef,
+      ...makeDiff(base, next),
+      location: 'local',
+      canApply: true,
+      sourceDigest: fingerprint(base),
+      checks: [],
+    },
+    source,
+    next,
+  )
+  const applyLock = join(config.stateDir, 'applying-' + digest(source.ref))
+
+  // Live lock (current PID + fresh startedAt) must NOT be stolen
+  await mkdir(applyLock, { mode: 0o700 })
+  await writeFile(join(applyLock, 'owner.json'), JSON.stringify({ pid: process.pid, startedAt: Date.now() }))
+  await assert.rejects(run.apply(applyRef, opts()), /application lock/)
+
+  // Expired lock (live PID but startedAt > 5m ago) MUST be recovered
+  await writeFile(
+    join(applyLock, 'owner.json'),
+    JSON.stringify({ pid: process.pid, startedAt: Date.now() - 6 * 60 * 1000 }),
+  )
+  const applied = await run.apply(applyRef, opts())
+  assert.deepEqual(applied.applied, ['note.md'])
+  assert.equal(await readFile(file, 'utf8'), 'updated')
+
+  // Dead-PID apply lock MUST also be recovered
+  const base2 = await snapshot(config, source, opts().signal)
+  const next2 = tree({ 'note.md': 'final' })
+  const applyRef2 = { owner, buildId: randomUUID() }
+  await saveBuild(
+    config,
+    owner,
+    {
+      ...applyRef2,
+      ...makeDiff(base2, next2),
+      location: 'local',
+      canApply: true,
+      sourceDigest: fingerprint(base2),
+      checks: [],
+    },
+    source,
+    next2,
+  )
+  await mkdir(applyLock, { mode: 0o700 })
+  await writeFile(join(applyLock, 'owner.json'), JSON.stringify({ pid: deadPid, startedAt: Date.now() }))
+  const applied2 = await run.apply(applyRef2, opts())
+  assert.deepEqual(applied2.applied, ['note.md'])
+  assert.equal(await readFile(file, 'utf8'), 'final')
+})
+
+test('build archive LRU GC prunes oldest unlocked builds for storage and count limits while protecting locked builds', async (t) => {
+  const { config, run } = await setup(t)
+  config.storageMiB = 1
+  const ownerDir = join(config.stateDir, 'builds', digest(owner))
+  const saveSized = async (bytes: number, ageOffsetSec: number) => {
+    const buildId = randomUUID()
+    await saveBuild(
+      config,
+      owner,
+      { buildId, location: 'local', checks: [], changedPaths: ['blob.bin'], diff: '', canApply: false },
+      undefined,
+      new Map([['blob.bin', randomBytes(bytes)]]),
+    )
+    const ts = new Date(Date.now() - ageOffsetSec * 1000)
+    await utimes(join(ownerDir, buildId), ts, ts)
+    return buildId
+  }
+
+  // Storage-limit LRU pruning: three 350KB builds exceed 1 MiB, so the oldest is pruned to reach <= 0.9 MiB.
+  const oldest = await saveSized(350_000, 120)
+  const middle = await saveSized(350_000, 60)
+  const newest = await saveSized(350_000, 10)
+  await assert.rejects(run.archive({ owner, buildId: oldest }, opts()), /unavailable/)
+  assert.ok((await run.archive({ owner, buildId: middle }, opts())).length >= 350_000)
+  assert.ok((await run.archive({ owner, buildId: newest }, opts())).length >= 350_000)
+
+  // Locked build cannot be pruned and causes quota rejection when locked entries fill storage.
+  const applyLock = join(config.stateDir, 'applying-' + digest('locked-source'))
+  await mkdir(applyLock, { mode: 0o700 })
+  await writeFile(
+    join(applyLock, 'owner.json'),
+    JSON.stringify({ pid: process.pid, startedAt: Date.now(), buildId: middle }),
+  )
+  const lockedPayload: Tree = new Map([['big.bin', randomBytes(750_000)]])
+  await assert.rejects(
+    saveBuild(
+      config,
+      owner,
+      {
+        buildId: randomUUID(),
+        location: 'local',
+        checks: [],
+        changedPaths: ['big.bin'],
+        diff: '',
+        canApply: false,
+      },
+      undefined,
+      lockedPayload,
+    ),
+    /archive limit/,
+  )
+  // Protected locked build must survive while unlocked newest was pruned trying to free space.
+  assert.ok((await run.archive({ owner, buildId: middle }, opts())).length >= 350_000)
+  await rm(applyLock, { recursive: true, force: true })
+
+  // Count-limit LRU pruning: keep count under maxBuilds by pruning oldest builds.
+  const countOwner = 'count-owner'
+  const countDir = join(config.stateDir, 'builds', digest(countOwner))
+  config.storageMiB = 16
+  config.maxBuilds = 4
+  const ids: string[] = []
+  for (let i = 0; i < 6; i++) {
+    const buildId = randomUUID()
+    await saveBuild(
+      config,
+      countOwner,
+      { buildId, location: 'local', checks: [], changedPaths: ['f.txt'], diff: '', canApply: false },
+      undefined,
+      tree({ 'f.txt': 'build-' + i }),
+    )
+    const ts = new Date(Date.now() - (60 - i * 10) * 1000)
+    await utimes(join(countDir, buildId), ts, ts)
+    ids.push(buildId)
+  }
+  const remaining = (await readdir(countDir)).filter((name) => !name.startsWith('.'))
+  assert.equal(remaining.length, 4)
+  await assert.rejects(run.archive({ owner: countOwner, buildId: ids[0] }, opts()), /unavailable/)
+  await assert.rejects(run.archive({ owner: countOwner, buildId: ids[1] }, opts()), /unavailable/)
+  assert.ok((await run.archive({ owner: countOwner, buildId: ids[5] }, opts())).length > 0)
+})
+
+test('reapOrphanContainers removes dead-runner and expired containers and ignores unavailable Docker', async (t) => {
+  const { dir } = await setup(t)
+  assert.deepEqual(await reapOrphanContainers(join(dir, 'missing-docker')), [])
+
+  const deadPid = findDeadPid()
+  const idLive = 'a'.repeat(64)
+  const idDead = 'b'.repeat(64)
+  const idExpired = 'c'.repeat(64)
+  const logFile = join(dir, 'removed.log')
+  const nowIso = new Date().toISOString()
+  const oldIso = new Date(Date.now() - 20 * 60 * 1000).toISOString()
+  const mockDocker = join(dir, 'mock-docker')
+  await writeFile(
+    mockDocker,
+    [
+      '#!/usr/bin/env node',
+      "const fs = require('node:fs')",
+      'const args = process.argv.slice(2)',
+      "if (args[0] === 'ps') {",
+      `  process.stdout.write(${JSON.stringify([idLive, idDead, idExpired].join('\n') + '\n')})`,
+      '  process.exit(0)',
+      '}',
+      "if (args[0] === 'container' && args[1] === 'inspect') {",
+      `  const lines = [`,
+      `    [${JSON.stringify(idLive)}, ${JSON.stringify(nowIso)}, ${JSON.stringify(nowIso)}, 'running', 'job-1', ${JSON.stringify(String(process.pid))}, ''].join('\\t'),`,
+      `    [${JSON.stringify(idDead)}, ${JSON.stringify(nowIso)}, ${JSON.stringify(nowIso)}, 'running', 'job-2', ${JSON.stringify(String(deadPid))}, ''].join('\\t'),`,
+      `    [${JSON.stringify(idExpired)}, ${JSON.stringify(oldIso)}, ${JSON.stringify(oldIso)}, 'exited', 'job-3', '', ''].join('\\t'),`,
+      '  ]',
+      "  process.stdout.write(lines.join('\\n') + '\\n')",
+      '  process.exit(0)',
+      '}',
+      "if (args[0] === 'rm' && args[1] === '--force') {",
+      `  fs.appendFileSync(${JSON.stringify(logFile)}, args[2] + '\\n')`,
+      "  process.stdout.write(args[2] + '\\n')",
+      '  process.exit(0)',
+      '}',
+      'process.exit(1)',
+    ].join('\n'),
+  )
+  await chmod(mockDocker, 0o755)
+  const removed = await reapOrphanContainers(mockDocker, 60_000)
+  assert.deepEqual(removed, [idDead, idExpired])
+  assert.deepEqual((await readFile(logFile, 'utf8')).trim().split('\n'), [idDead, idExpired])
 })
 
 test('cloud adapter contract test: secrets stay outside commands, registry only for installs, no persistent VM', async () => {

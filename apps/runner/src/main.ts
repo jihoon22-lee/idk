@@ -36,7 +36,13 @@ const allowed = new Set(
     .map((v) => v.trim())
     .filter(Boolean),
 )
-type Active = { controller: AbortController; ws: WebSocket; ticket?: string }
+type Active = {
+  controller: AbortController
+  ws: WebSocket
+  ticket?: string
+  done?: Promise<void>
+  cancelNotified?: boolean
+}
 const jobs = new Map<string, Active>()
 // A socket reconnect must never replay the preceding run. The server persists idempotency
 // keys and handles restart recovery. The client retains only an in-memory transport window.
@@ -195,7 +201,7 @@ function connect() {
     }
     ws.terminate()
   })
-  ws.on('message', async (raw) => {
+  ws.on('message', (raw) => {
     if (stopping || current !== ws || ws.readyState !== WebSocket.OPEN) return
     let msg
     try {
@@ -223,71 +229,149 @@ function connect() {
     const controller = new AbortController()
     const job: Active = { controller, ws }
     jobs.set(id, job)
-    try {
-      const input = msg.type === 'run' ? runInput.parse(msg.input) : undefined
-      if (input && input.payload.via !== 'runner') throw new Error('실행 위치가 일치하지 않습니다.')
-      if (input) {
-        // The bridge can assign a new socket request ID to the same durable job.
-        // Explicit retries receive new tickets, and other projects have independent scopes.
-        const key = JSON.stringify([input.user, input.project, input.payload.ticket])
-        if (recentTickets.has(key) || [...jobs.values()].some((j) => j.ticket === key))
-          throw new Error('이미 처리한 작업입니다. 현재 실행 상태를 확인하세요.')
-        job.ticket = key
-      }
-      const download = input ? undefined : archive.parse(msg)
-      const signal = AbortSignal.any([
-        controller.signal,
-        AbortSignal.timeout((input?.payload.limits.timeoutSec ?? 120) * 1000),
-      ])
-      const log = (line: string) => send({ id, type: 'log', line: safeText(line).slice(0, 1500) })
-      log('개인 실행기 · 로컬 권한 확인 중')
-      // Publications ask for a build-specific phrase after validating the local archive and destination.
-      if (input?.payload.kind !== 'publish') await consent(input, signal, download?.buildId)
-      signal.throwIfAborted()
-      const result = input
-        ? await runtime.run(input, {
-            signal,
-            log,
-            approvePublish: (summary, buildId) => consent(input, signal, undefined, { summary, buildId }),
+    job.done = (async () => {
+      try {
+        const input = msg.type === 'run' ? runInput.parse(msg.input) : undefined
+        if (input && input.payload.via !== 'runner') throw new Error('실행 위치가 일치하지 않습니다.')
+        if (input) {
+          // The bridge can assign a new socket request ID to the same durable job.
+          // Explicit retries receive new tickets, and other projects have independent scopes.
+          const key = JSON.stringify([input.user, input.project, input.payload.ticket])
+          if (recentTickets.has(key) || [...jobs.values()].some((j) => j !== job && j.ticket === key))
+            throw new Error('이미 처리한 작업입니다. 현재 실행 상태를 확인하세요.')
+          job.ticket = key
+        }
+        const download = input ? undefined : archive.parse(msg)
+        const signal = AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout((input?.payload.limits.timeoutSec ?? 120) * 1000),
+        ])
+        const log = (line: string) => send({ id, type: 'log', line: safeText(line).slice(0, 1500) })
+        log('개인 실행기 · 로컬 권한 확인 중')
+        // Publications ask for a build-specific phrase after validating the local archive and destination.
+        if (input?.payload.kind !== 'publish') await consent(input, signal, download?.buildId)
+        signal.throwIfAborted()
+        const result = input
+          ? await runtime.run(input, {
+              signal,
+              log,
+              approvePublish: (summary, buildId) => consent(input, signal, undefined, { summary, buildId }),
+            })
+          : Buffer.from(
+              await runtime.archive(download!.user, download!.project, download!.buildId, signal),
+            ).toString('base64')
+        if (!job.cancelNotified) send({ id, type: 'done', result })
+      } catch (e) {
+        if (job.cancelNotified) return
+        if (controller.signal.aborted && e instanceof Error && e.name === 'AbortError')
+          send({ id, type: 'cancelled' })
+        else
+          send({
+            id,
+            type: 'failed',
+            error:
+              e instanceof Error && !(e instanceof z.ZodError)
+                ? safeText(e.message).slice(0, 320)
+                : '실행할 수 없는 요청입니다.',
           })
-        : Buffer.from(
-            await runtime.archive(download!.user, download!.project, download!.buildId, signal),
-          ).toString('base64')
-      send({ id, type: 'done', result })
-    } catch (e) {
-      if (controller.signal.aborted && e instanceof Error && e.name === 'AbortError')
-        send({ id, type: 'cancelled' })
-      else
-        send({
-          id,
-          type: 'failed',
-          error:
-            e instanceof Error && !(e instanceof z.ZodError)
-              ? safeText(e.message).slice(0, 320)
-              : '실행할 수 없는 요청입니다.',
-        })
-    } finally {
-      jobs.delete(id)
-      remember(recentDispatches, id)
-      if (job.ticket) remember(recentTickets, job.ticket)
-    }
+      } finally {
+        jobs.delete(id)
+        remember(recentDispatches, id)
+        if (job.ticket) remember(recentTickets, job.ticket)
+      }
+    })()
   })
   ws.on('error', () => {
     if (!stopping) console.error('idk 연결 오류')
   })
-  ws.on('close', (code) => {
+  ws.on('close', (code, reason) => {
     clearTimeout(watchdog)
     for (const job of jobs.values()) if (job.ws === ws) job.controller.abort()
-    if (stopping || code === 4001) return
-    retry = setTimeout(connect, delay)
+    if (stopping) return
+    if (code === 4001) {
+      const detail = safeText(reason.toString('utf8')).trim()
+      const explanations: Record<string, string> = {
+        replaced: '다른 실행기가 같은 토큰으로 연결되어 현재 실행기 연결이 종료되었습니다.',
+        unpaired: '설정에서 이 개인 실행기의 연결이 해제되었습니다.',
+        'new pairing': '새 실행기 토큰이 발급되어 기존 실행기 연결이 종료되었습니다.',
+      }
+      const explanation =
+        explanations[detail] ??
+        (detail
+          ? `실행기 연결이 서버에 의해 종료되었습니다 (${detail}).`
+          : '실행기 연결이 서버에 의해 종료되었습니다 (replaced/unpaired/new pairing).')
+      console.error(`개인 실행기 연결 종료 (code 4001${detail ? `, reason: ${detail}` : ''}): ${explanation}`)
+      stopping = true
+      return
+    }
+    const jittered = Math.round(delay * (0.75 + Math.random() * 0.5))
+    retry = setTimeout(connect, jittered)
     delay = Math.min(delay * 2, 30000)
   })
 }
-for (const signal of ['SIGINT', 'SIGTERM'])
+
+async function shutdown(code = 0) {
+  if (stopping) return
+  stopping = true
+  if (code) process.exitCode = code
+  clearTimeout(retry)
+  const active = [...jobs.entries()]
+  for (const [id, job] of active) {
+    if (job.ws.readyState === WebSocket.OPEN) {
+      job.cancelNotified = true
+      try {
+        job.ws.send(JSON.stringify({ id, type: 'cancelled' }))
+      } catch {}
+    }
+    job.controller.abort()
+  }
+  const activeJobPromises = active.map(([, job]) => job.done).filter((p): p is Promise<void> => !!p)
+  if (activeJobPromises.length) {
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      Promise.allSettled(activeJobPromises),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 8_000)
+        timer.unref()
+      }),
+    ])
+    clearTimeout(timer)
+  }
+  const ws = current
+  if (ws) {
+    if (ws.readyState === WebSocket.OPEN) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          ws.terminate()
+          resolve()
+        }, 1_000)
+        timer.unref()
+        ws.once('close', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+        ws.close(1000, 'shutdown')
+      })
+    } else if (ws.readyState === WebSocket.CONNECTING) {
+      ws.terminate()
+    }
+  }
+  process.exit(process.exitCode ?? 0)
+}
+
+process.on('uncaughtException', (err) => {
+  const detail = err instanceof Error ? err.stack || err.message : String(err)
+  console.error('[runner] uncaughtException:', safeText(detail))
+  if (stopping) process.exit(1)
+  void shutdown(1)
+})
+process.on('unhandledRejection', (reason) => {
+  const detail = reason instanceof Error ? reason.stack || reason.message : String(reason)
+  console.error('[runner] unhandledRejection:', safeText(detail))
+})
+for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
-    stopping = true
-    clearTimeout(retry)
-    current?.terminate()
-    for (const job of jobs.values()) job.controller.abort()
+    void shutdown(0)
   })
+}
 connect()

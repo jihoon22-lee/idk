@@ -148,3 +148,38 @@ test('the shipped idk study restores its decisions, both ancestors and local-onl
   )
   assert.deepEqual(readProjectFile(writeProjectFile(project, 'all')), project)
 })
+
+test('export succeeds without crashing when a selected candidate is missing content from results', () => {
+  const { project } = fixture()
+  const round = project.state.rounds[0]
+  const [a, b] = round.candidates
+  // Select candidate `a`, whose content lives only in `results` (not inline), while `b` has inline content.
+  const selectedMissing = confirmCandidate(project.state, a, content, '결과 없는 후보 선택')
+  const body = writeProjectFile({ title: project.title, state: selectedMissing }, 'all', new Map())
+  const restored = readProjectFile(body)
+  const importedA = restored.state.rounds[0].candidates.find((c) => c.id === a.id)!
+  const importedB = restored.state.rounds[0].candidates.find((c) => c.id === b.id)!
+  assert.equal(importedA.content, undefined)
+  assert.equal(importedA.selected, undefined)
+  assert.equal(importedA.decision, undefined)
+  assert.ok(importedA.submitError)
+  assert.equal(importedB.content?.title, 'B')
+  assert.equal(restored.state.completed, undefined)
+  assert.deepEqual(restored.state.selection, [])
+})
+
+test('import enforces unified safePathSchema, tableSchema and citationSchema strict checks', () => {
+  const { project, results } = fixture()
+  const original = writeProjectFile(project, 'all', results)
+  for (const patch of [
+    { files: { 'C:/windows/path.ts': 'x' } },
+    { sources: [{ url: 'https://user:pass@example.com', title: 'cred' }] },
+    { sources: [{ url: 'https://example.com', title: 'ok', extra: 1 }] },
+    { table: { columns: ['A', 'B'], rows: [] } },
+    { table: { columns: ['A', 'B'], rows: [['1', '2']], extra: true } },
+  ]) {
+    const copy = JSON.parse(original)
+    Object.assign(copy.rounds[0].candidates[0].content, patch)
+    assert.throws(() => readProjectFile(JSON.stringify(copy)))
+  }
+})

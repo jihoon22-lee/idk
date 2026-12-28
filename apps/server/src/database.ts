@@ -173,6 +173,21 @@ const migrations = [
   `ALTER TABLE idk_projects ADD COLUMN creation_receipt uuid;
    CREATE UNIQUE INDEX idk_creation_receipt ON idk_projects(user_id,creation_receipt)
      WHERE creation_receipt IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS idk_runners (
+    user_id uuid PRIMARY KEY REFERENCES idk_users(id) ON DELETE CASCADE,
+    digest text NOT NULL UNIQUE,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+  UPDATE idk_runs SET overview = idk_run_overview(payload, result) WHERE overview IS NULL;
+  UPDATE idk_projects SET catalog = idk_catalog(state) WHERE catalog IS NULL;
+  DROP INDEX IF EXISTS idk_runs_recency;
+  CREATE INDEX IF NOT EXISTS idk_runs_running_lease ON idk_runs(lease_until) WHERE status='running';
+  CREATE INDEX IF NOT EXISTS idk_uploads_reaper ON idk_uploads(backend, created_at) WHERE status IN ('pending','deleting');
+  CREATE INDEX IF NOT EXISTS idk_uploads_owner_created ON idk_uploads(user_id, created_at DESC) WHERE status='ready';
+  CREATE INDEX IF NOT EXISTS idk_sessions_user ON idk_sessions(user_id);
+  CREATE INDEX IF NOT EXISTS idk_auth_attempts_expiry ON idk_auth_attempts(expires_at);
+  CREATE INDEX IF NOT EXISTS idk_openrouter_auth_expiry ON idk_openrouter_authorizations(expires_at);
+  CREATE INDEX IF NOT EXISTS idk_daily_jobs_day ON idk_daily_jobs(day);`,
 ]
 
 export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise<T>): Promise<T> {
@@ -197,6 +212,7 @@ export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise
 
 export async function migrate(pool: Pool) {
   await transaction(pool, async (db) => {
+    await db.query('SET LOCAL statement_timeout = 0')
     await db.query("SELECT pg_advisory_xact_lock(hashtext('idk.migrations.v1'))")
     await db.query(`CREATE TABLE IF NOT EXISTS idk_schema_versions (
       version integer PRIMARY KEY CHECK(version>0),

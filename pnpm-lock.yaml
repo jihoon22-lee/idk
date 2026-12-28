@@ -262,7 +262,11 @@ importers:
         specifier: ^24
         version: 24.19.5
 
-  packages/providers: {}
+  packages/providers:
+    dependencies:
+      '@idk/contracts':
+        specifier: workspace:*
+        version: link:../contracts
 
 packages:
 

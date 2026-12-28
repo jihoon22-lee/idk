@@ -181,18 +181,21 @@ export default function Direct() {
       wait(false)
     }
   }
+  const handlersRef = useRef({ files, busy })
+  handlersRef.current = { files, busy }
   // Intercept files only while this modal is mounted. Leave ordinary paste alone.
   useEffect(() => {
     function paste(event: ClipboardEvent) {
       if (!event.clipboardData?.files.length) return
       event.preventDefault()
-      void files([...event.clipboardData.files], 'paste')
+      void handlersRef.current.files([...event.clipboardData.files], 'paste')
     }
     function over(event: DragEvent) {
       if (!event.dataTransfer?.types.includes('Files')) return
       event.preventDefault()
-      event.dataTransfer.dropEffect = busy ? 'none' : 'copy'
-      drag(!busy)
+      const isBusy = handlersRef.current.busy
+      event.dataTransfer.dropEffect = isBusy ? 'none' : 'copy'
+      drag(!isBusy)
     }
     function leave(event: DragEvent) {
       if (!event.relatedTarget) drag(false)
@@ -201,7 +204,7 @@ export default function Direct() {
       drag(false)
       if (!event.dataTransfer?.types.includes('Files')) return
       event.preventDefault()
-      void files([...event.dataTransfer.files], 'drop')
+      void handlersRef.current.files([...event.dataTransfer.files], 'drop')
     }
     document.addEventListener('paste', paste)
     document.addEventListener('dragover', over)
@@ -213,7 +216,7 @@ export default function Direct() {
       document.removeEventListener('dragleave', leave)
       document.removeEventListener('drop', drop)
     }
-  })
+  }, [])
   const dirty =
     !!title ||
     Object.values(groups)
