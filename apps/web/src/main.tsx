@@ -142,6 +142,7 @@ import { UserRound } from 'lucide-react'
 function Toolbar() {
   const app = useApp()
   const p = app.project
+  const temporary = !!p && app.locals.some((item) => item.id === p.id)
   return (
     <header className="top">
       <div className="crumbs">
@@ -177,7 +178,7 @@ function Toolbar() {
                   icon: <Layers />,
                   run: () => app.show('export'),
                 },
-                ...(p.id.startsWith('guest/local-')
+                ...(temporary
                   ? [
                       {
                         label: '임시 비교 닫기',
@@ -210,7 +211,7 @@ function Toolbar() {
                   : []),
               ]}
             />
-            {p.id.startsWith('guest/local-') && (
+            {temporary && (
               <span
                 className="local-indicator"
                 title="현재 탭에만 있습니다. 새로고침 전에 파일로 내보내거나 저장하세요."

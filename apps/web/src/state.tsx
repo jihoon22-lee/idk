@@ -70,7 +70,7 @@ export function useWorkbench() {
   const compact = useNarrow()
   const [sidebar, toggle] = useState(() => !window.matchMedia('(max-width:850px)').matches)
   const timeout = useRef<number>(0)
-  const saveOnLogin = useRef(false)
+  const saveOnLogin = useRef<Project | undefined>(undefined)
   const knownConnections = useRef<Options>(noOptions)
   const current = useRef<Project | undefined>(undefined)
   const token = useRef(0)
@@ -129,6 +129,7 @@ export function useWorkbench() {
     }
   }
   function loadProject(p: Project | undefined, runs: Job[] = []) {
+    saveOnLogin.current = undefined
     detailsInFlight.current.clear()
     watchers.current.forEach((w) => w.close())
     watchers.current.clear()
@@ -152,6 +153,9 @@ export function useWorkbench() {
     binding.current = undefined
   }
   function rememberLocal(p: Project) {
+    if (!localRef.current.has(p.id) && localRef.current.size >= 8)
+      throw new Error('임시 비교가 8개 열려 있습니다. 하나를 저장하거나 닫고 다시 시도하세요.')
+    localRef.current.delete(p.id)
     localRef.current.set(p.id, p)
     setLocals([...localRef.current.values()].reverse())
   }
@@ -162,8 +166,6 @@ export function useWorkbench() {
   }
   function openLocal(title: string, state: Workspace) {
     if (broken.current || saving) throw new Error('현재 작업을 먼저 저장하세요.')
-    if (localRef.current.size >= 8)
-      throw new Error('임시 비교가 8개 열려 있습니다. 하나를 저장하거나 닫고 다시 시도하세요.')
     const id = 'guest/local-' + uid()
     const item = {
       id,
@@ -182,7 +184,7 @@ export function useWorkbench() {
     const fetchController = (opening.current = new AbortController())
     const pos = ++token.current
     const route = location.hash.slice(1)
-    if (route.startsWith('guest/local-')) {
+    if (route.startsWith('guest/local-') || localRef.current.has(route)) {
       const local = localRef.current.get(route)
       if (local) {
         if (current.current?.id !== route) loadProject(local)
@@ -286,6 +288,7 @@ export function useWorkbench() {
   }, [])
   useEffect(() => {
     function handler() {
+      saveOnLogin.current = undefined
       if (broken.current && current.current) {
         history.replaceState(null, '', '#p/' + current.current.id)
         notify(broken.current)
@@ -477,7 +480,7 @@ export function useWorkbench() {
     const state = typeof change === 'function' ? change(p.state) : patchWorkspace(p.state, change)
     const next = { ...p, title: title ?? p.title, state, updatedAt: now() }
     checkSize(next)
-    if (localRef.current.has(p.id)) rememberLocal(next)
+    if (p.id.startsWith('guest/')) rememberLocal(next)
     setProject(next)
     current.current = next
     if (p.id.startsWith('guest/')) return
@@ -603,7 +606,7 @@ export function useWorkbench() {
     setProjects([])
     setPreferences([])
     knownConnections.current = noOptions
-    saveOnLogin.current = false
+    saveOnLogin.current = undefined
     setOptions(noOptions)
     setSettings(defaultSettings())
     setIdentity((i) => i + 1)
@@ -614,6 +617,9 @@ export function useWorkbench() {
     history.replaceState(null, '', '#home')
   }
   async function connectAccount(s: Session) {
+    // Save only the exact guest snapshot the user approved before opening login.
+    const approved = saveOnLogin.current
+    saveOnLogin.current = undefined
     if (session.user && session.user.id !== s.user?.id) clearAccount()
     api.bindAccount(s.user?.id)
     sessionSet(s)
@@ -621,11 +627,10 @@ export function useWorkbench() {
     setOnline(true)
     await userData(s)
     if (!current.current?.id.startsWith('guest/')) await refresh(s)
-    else if (s.user && saveOnLogin.current) {
-      saveOnLogin.current = false
-      await persist(current.current.title, {
-        ...current.current.state,
-        settings: selectDefault(current.current.state.settings, knownConnections.current),
+    else if (s.user && approved && approved === current.current) {
+      await persist(approved.title, {
+        ...approved.state,
+        settings: selectDefault(approved.state.settings, knownConnections.current),
       })
       notify('내 프로젝트에 사본을 저장했습니다.')
     }
@@ -680,7 +685,7 @@ export function useWorkbench() {
     const currentSample = current.current
     if (!currentSample?.id.startsWith('guest/')) return
     if (!signed) {
-      saveOnLogin.current = true
+      saveOnLogin.current = currentSample
       show('login')
       return
     }
@@ -703,7 +708,7 @@ export function useWorkbench() {
     nav('guest/' + sample.id)
   }
   function cancelLogin() {
-    saveOnLogin.current = false
+    saveOnLogin.current = undefined
     show(undefined)
   }
   async function fileProject(p: ProjectInfo, change: Parameters<typeof api.fileProject>[1]) {

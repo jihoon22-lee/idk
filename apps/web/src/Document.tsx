@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import {
@@ -337,29 +337,32 @@ export default function DocumentView({
   onChange?: (a: Artifact) => void
 }) {
   const [excerpt, set] = useState('')
+  const paper = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    set('')
+    let timer: number
+    // Keyboard and touch selection can change long after the original pointer event.
+    const read = () => {
+      const selection = getSelection()
+      if (!selection || selection.isCollapsed) return
+      const local = paper.current
+      const inside = local?.contains(selection.anchorNode) && local.contains(selection.focusNode)
+      const text = inside ? selection.toString().trim() : ''
+      set(text.length <= 16000 ? text : '')
+    }
+    const changed = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(read, 120)
+    }
+    document.addEventListener('selectionchange', changed)
+    return () => {
+      document.removeEventListener('selectionchange', changed)
+      window.clearTimeout(timer)
+    }
+  }, [a])
   return (
-    <div
-      className="document"
-      onMouseUp={(e) => {
-        const selection = getSelection()
-        const text =
-          selection && e.currentTarget.contains(selection.anchorNode) ? selection.toString().trim() : ''
-        if (text && text.length < 16001) set(text)
-      }}
-    >
-      <div className="paper">
-        {excerpt && (
-          <button
-            className="pin-quote"
-            onClick={() => {
-              pin({ label: '문장', value: excerpt })
-              set('')
-              getSelection()?.removeAllRanges()
-            }}
-          >
-            <Pin size={14} />“{clean(excerpt, 24)}” 고정
-          </button>
-        )}
+    <div className="document">
+      <div className="paper" ref={paper} onPointerDown={() => set('')}>
         <h1>{a.title}</h1>
         <p className="lede">{a.summary}</p>
         {a.table && (
@@ -397,6 +400,20 @@ export default function DocumentView({
           </div>
         )}
       </div>
+      {excerpt && (
+        <button
+          type="button"
+          className="pin-quote"
+          onClick={() => {
+            pin({ label: '문장', value: excerpt })
+            set('')
+            getSelection()?.removeAllRanges()
+          }}
+        >
+          <Pin size={14} />“{clean(excerpt, 24)}”{' '}
+          {state.pins.some((p) => p.value === excerpt && !p.element) ? '고정 해제' : '고정'}
+        </button>
+      )}
     </div>
   )
 }

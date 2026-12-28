@@ -276,7 +276,6 @@ test('a guest mixes paragraphs, keeps the pinned wording and sees both originals
   const a = p.locator('.candidate').first()
   const pinned = a.getByText(phrase, { exact: true })
   await pinned.selectText()
-  await pinned.dispatchEvent('mouseup')
   await a.locator('.pin-quote').click()
   await button(a, '선택').click()
   await button(p.locator('.candidate').nth(1), '선택').click()
@@ -326,4 +325,78 @@ test('a guest mixes paragraphs, keeps the pinned wording and sees both originals
   await expect(p.locator('.react-flow__node')).toHaveCount(3)
   await expect(p.locator('.react-flow__edge')).toHaveCount(2)
   expect(sent).toEqual([])
+})
+
+test('edited guest examples survive navigation within one tab until explicitly closed', async ({
+  page: p,
+}) => {
+  const calls: string[] = []
+  p.on('request', (request) => {
+    if (request.method() !== 'GET') calls.push(request.url())
+  })
+  await p.goto('/#guest/essay')
+  const first = p.locator('.candidate').first()
+  await button(first, '문서 편집').click()
+  await modal(p).getByLabel('본문 · Markdown').fill(sample)
+  await button(modal(p), '새 버전으로 저장').click()
+  await expect(p.locator('.paper')).toContainText(sample)
+  await expect(p.locator('.crumbs .local-indicator')).toHaveText('임시')
+  await button(p, '로그인하고 저장').click()
+  await expect(modal(p)).toBeVisible()
+  await p.evaluate(() => {
+    location.hash = 'home'
+  })
+  const item = p.locator('.recent-link').filter({ has: p.locator('.local-indicator') })
+  await expect(item).toHaveCount(1)
+  await item.click()
+  await expect(p.locator('.paper')).toContainText(sample)
+  await p.locator('.crumb-title').click()
+  p.once('dialog', (d) => d.accept())
+  await p.getByRole('menuitem', { name: '임시 비교 닫기' }).click()
+  await expect(p.locator('main.home')).toBeVisible()
+  await expect(item).toHaveCount(0)
+  await p.evaluate(() => {
+    location.hash = 'guest/essay'
+  })
+  await expect(p.locator('.candidate')).toHaveCount(3)
+  await expect(first).not.toContainText(sample)
+  expect(calls).toEqual([])
+})
+
+test('a delayed login cannot save a different example than the explicitly approved snapshot', async ({
+  page: p,
+}) => {
+  const posts: string[] = []
+  p.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith('/api/projects')) posts.push(r.url())
+  })
+  const delay = Promise.withResolvers<void>()
+  const seen = Promise.withResolvers<void>()
+  await p.route('**/api/options', async (r) => {
+    seen.resolve()
+    await delay.promise
+    await r.continue()
+  })
+  await p.goto('/#guest/essay')
+  await button(p, '로그인하고 저장').click()
+  await modal(p).getByLabel('이메일').fill('acceptance@example.test')
+  await modal(p).getByLabel('비밀번호').fill('test-only-local-passphrase')
+  await modal(p).locator('form.auth .primary').click()
+  const loaded = p.waitForResponse('**/api/options')
+  try {
+    await seen.promise
+    await p.evaluate(() => {
+      location.hash = 'guest/trip'
+    })
+    await expect(p.locator('.crumb-title')).toContainText('알프스')
+  } finally {
+    delay.resolve()
+  }
+  await (await loaded).finished()
+  await button(p, '실행 설정').click()
+  await expect(modal(p).locator('.provider').first()).toBeVisible()
+  await p.keyboard.press('Escape')
+  await expect(button(p, '내 공간에 저장')).toBeVisible()
+  await expect(p).toHaveURL(/#guest\/trip$/)
+  expect(posts).toEqual([])
 })
