@@ -59,8 +59,25 @@ export const list = () => api<{ projects: ProjectInfo[] }>('projects?bucket=all'
 export const preferences = () => api<{ items: string[] }>('preferences')
 export const options = () => api<Options>('options')
 export const get = (id: string) => api<Project>('projects/' + encodeURIComponent(id))
-export const create = (title: string, state: Project['state']) =>
-  api<Project>('projects', 'POST', { title, state })
+export async function create(title: string, state: Project['state']): Promise<Project> {
+  const creationReceipt = crypto.randomUUID()
+  const owner = generation
+  let result: ProjectInfo
+  try {
+    result = await api<ProjectInfo>('projects', 'POST', { title, state, creationReceipt })
+  } catch (e) {
+    if (owner !== generation || (e instanceof ClientError && e.status < 500)) throw e
+    // Look up an accepted create without transferring a second copy or launching a job.
+    try {
+      result = await api<ProjectInfo>('projects/created/' + creationReceipt)
+    } catch {
+      throw new Error('생성 여부를 확인하지 못했습니다. 연결 후 내 프로젝트를 먼저 확인하세요.')
+    }
+  }
+  if (result.revision !== 1 || owner !== generation)
+    throw new Error('새 프로젝트의 변경 사항을 내 프로젝트에서 확인하세요.')
+  return { ...result, state }
+}
 export function mutation(prior: Project, next: Project) {
   if (prior.id !== next.id) throw new Error('저장 대상이 변경됐습니다.')
   const edits = editsBetween(prior.state, next.state)

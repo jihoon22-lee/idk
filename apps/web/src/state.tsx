@@ -61,6 +61,8 @@ export function useWorkbench() {
   const [settings, setSettings] = useState(defaultSettings)
   const [unsaved, setUnsaved] = useState('')
   const [saving, setSaving] = useState(0)
+  const [creating, creatingSet] = useState(false)
+  const creatingEpoch = useRef(-1)
   const [draft, setDraft] = useState('')
   const [target, focusResult] = useState<ProjectMatch>()
   const [requested, setRequested] = useState<string>()
@@ -144,6 +146,8 @@ export function useWorkbench() {
     setUnsaved('')
     setProject(p)
     setSaving(0)
+    creatingSet(false)
+    creatingEpoch.current = -1
     save.current = Promise.resolve()
     binding.current = undefined
   }
@@ -334,14 +338,14 @@ export function useWorkbench() {
     }
   }, [session])
   useEffect(() => {
-    if (!saving && !unsaved && !locals.length) return
+    if (!creating && !saving && !unsaved && !locals.length) return
     const beforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault()
       e.returnValue = ''
     }
     window.addEventListener('beforeunload', beforeUnload)
     return () => window.removeEventListener('beforeunload', beforeUnload)
-  }, [saving, unsaved, locals.length])
+  }, [creating, saving, unsaved, locals.length])
   function receive(job: api.RunUpdate) {
     if (job.projectId !== current.current?.id) return
     setJobs((list) => api.mergeUpdate(list, job))
@@ -463,6 +467,8 @@ export function useWorkbench() {
   }
   async function update(change: Partial<Workspace> | ((s: Workspace) => Workspace), title?: string) {
     const original = version.current
+    if (creatingEpoch.current === original)
+      throw new Error('사본을 저장하고 있습니다. 잠시 후 다시 시도하세요.')
     while (binding.current) await binding.current
     if (original !== version.current) throw new Error('프로젝트가 변경됐습니다.')
     const p = current.current
@@ -564,7 +570,18 @@ export function useWorkbench() {
     const epoch = version.current
     await save.current
     if (epoch !== version.current || broken.current) throw new Error('현재 작업을 먼저 확인하세요.')
-    const p = await api.create(title, state)
+    if (creatingEpoch.current === epoch) throw new Error('이미 프로젝트를 저장하고 있습니다.')
+    let p: Project
+    creatingEpoch.current = epoch
+    creatingSet(true)
+    try {
+      p = await api.create(title, state)
+    } finally {
+      if (creatingEpoch.current === epoch) {
+        creatingEpoch.current = -1
+        creatingSet(false)
+      }
+    }
     if (epoch !== version.current) throw new Error('새 프로젝트는 내 프로젝트에서 확인하세요.')
     const original = current.current
     loadProject(p)
@@ -911,6 +928,7 @@ export function useWorkbench() {
     cancel,
     launch,
     saving,
+    creating,
     unsaved,
     setProjects,
     show,

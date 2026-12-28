@@ -372,3 +372,36 @@ test('pinning a preview stays in the pair while a private note becomes a conditi
   expect(JSON.stringify(state.pins)).not.toContain('개인 메모')
   expect(state.rounds[0].pairReview.answers[0].note).toContain('개인 메모')
 })
+
+test('a lost project creation response is looked up once without resending the workspace or model request', async ({
+  page: p,
+}) => {
+  await login(p)
+  await p.goto('/#guest/trip')
+  await expect(card(p)).toBeVisible()
+  await button(card(p), '선택').click()
+  const create: string[] = [],
+    lookup: string[] = []
+  const initial = (await (await p.request.get('/api/projects')).json()).projects.length
+  p.on('request', (req) => {
+    if (req.url().includes('/api/projects/created/')) lookup.push(req.url().split('/').at(-1)!)
+  })
+  await p.route('**/api/projects', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    create.push(route.request().postDataJSON().creationReceipt)
+    const response = await route.fetch()
+    expect(response.status()).toBe(201)
+    expect((await response.body()).length).toBeLessThan(2000)
+    await route.abort('failed')
+  })
+  await button(p, '내 공간에 저장').click()
+  await saved(p)
+  expect(create).toHaveLength(1)
+  expect(lookup).toEqual(create)
+  await p.reload()
+  await expect(button(card(p), '선택됨')).toBeVisible()
+  expect((await (await p.request.get('/api/projects')).json()).projects.length).toBe(initial + 1)
+  expect(
+    (await (await p.request.get('/api/projects/' + new URL(p.url()).hash.slice(3) + '/runs')).json()).runs,
+  ).toHaveLength(0)
+})

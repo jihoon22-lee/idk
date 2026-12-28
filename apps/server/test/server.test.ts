@@ -1391,3 +1391,35 @@ test('usage is owner-only, counts daily reservations and distinguishes unknown c
   await sql.query("UPDATE idk_runs SET created_at=now()-interval '31 days' WHERE project_id=$1", [project.id])
   assert.deepEqual((await a.call('GET', '/api/usage')).json().recent, [])
 })
+
+test('creation receipts recover a compact result and cannot identify a project in a different account', async (t) => {
+  const { client } = await fixture(t)
+  const a = client(),
+    b = client()
+  await a.signup()
+  await b.signup('separate@example.test')
+  const creationReceipt = randomUUID()
+  const input = {
+    title: '중복 없는 사본',
+    state: { version: 1, rounds: [], draft: 'x'.repeat(150000) },
+    creationReceipt,
+  }
+  const create = () => a.call('POST', '/api/projects', input)
+  const results = await Promise.all([create(), create()])
+  assert.equal(results[0].statusCode, 201)
+  assert.deepEqual(results[0].json(), results[1].json())
+  assert.equal(results[0].json().state, undefined)
+  assert.ok(results[0].rawPayload.length < 1000)
+  const found = '/api/projects/created/' + creationReceipt
+  assert.deepEqual((await a.call('GET', found)).json(), results[0].json())
+  assert.equal((await b.call('GET', found)).statusCode, 404)
+  assert.equal((await a.call('POST', '/api/projects', { ...input, title: 'another' })).statusCode, 409)
+  assert.equal((await a.call('GET', '/api/projects')).json().projects.length, 1)
+  const independent = await b.call('POST', '/api/projects', input)
+  assert.equal(independent.statusCode, 201)
+  assert.notEqual(independent.json().id, results[0].json().id)
+  const path = '/api/projects/' + results[0].json().id
+  await a.call('PATCH', path + '/filing', { bucket: 'trash', revision: 1 })
+  assert.equal((await a.call('GET', found)).statusCode, 404)
+  assert.equal((await create()).statusCode, 409)
+})

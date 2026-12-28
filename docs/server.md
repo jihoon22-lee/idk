@@ -39,7 +39,8 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 | `GET /runner/socket`                            | 개인 실행기의 WebSocket 업그레이드. 서버 수신 메시지당 최대 48 MiB                                                   |
 | `GET /projects`                                 | `{projects}`. 최신순 목록. `bucket=active`가 기본이며 `archive`, `trash`, `all` 지원                                 |
 | `POST /find`                                    | `{q}`로 프로젝트와 최근 탐색 검색. 휴지통 제외, 최대 40건과 `more` 반환                                              |
-| `POST /projects`                                | `{title,state}`로 생성, 버전 1의 프로젝트와 201                                                                      |
+| `POST /projects`                                | `{title,state}`로 생성. `creationReceipt` UUID를 지정하면 상태 본문을 제외한 메타데이터만 반환                       |
+| `GET /projects/created/:id`                     | 같은 계정의 생성 영수증으로 서버에 등록된 프로젝트 메타데이터 확인                                                   |
 | `GET /projects/:id`                             | 저장한 프로젝트 전체                                                                                                 |
 | `PUT /projects/:id`                             | `{title,state,revision}` 조건부 교체. 동시 수정은 409 `REVISION_CONFLICT`                                            |
 | `PATCH /projects/:id`                           | `{title,revision,receipt,edits}` 조건부 변경. 전체 상태를 제외한 최신 메타데이터 반환                                |

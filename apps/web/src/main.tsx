@@ -254,7 +254,11 @@ function Toolbar() {
           </button>
         )}
         {p?.id.startsWith('guest/') && (
-          <button className="secondary small" onClick={() => app.safe(app.saveSample)}>
+          <button
+            className="secondary small"
+            disabled={app.creating}
+            onClick={() => app.safe(app.saveSample)}
+          >
             {app.signed ? '내 공간에 저장' : '로그인하고 저장'}
           </button>
         )}

@@ -11,6 +11,7 @@ import { MAX_FILE_BYTES } from './uploads.ts'
 
 const titleSchema = z.string().trim().min(1).max(200)
 const projectInput = z.object({ title: titleSchema, state: z.record(z.string(), z.unknown()) })
+const creation = projectInput.extend({ creationReceipt: z.uuid().optional() })
 const rev = z.number().int().positive()
 const updateInput = projectInput.extend({ revision: rev })
 const path = z.array(z.union([z.string().refine(allowedKey), z.number().int().nonnegative()])).max(20)
@@ -246,19 +247,39 @@ export function projectRoutes(app: FastifyInstance, s: Services, historyBytes: n
     const user = await s.requireUser(req)
     return s.getProject(user.id, objectId(req.params))
   })
+  app.get('/api/projects/created/:id', async (req) => {
+    const { id: user } = await s.requireUser(req)
+    const found = await s.sql.query(
+      `SELECT ${meta} FROM idk_projects WHERE user_id=$1 AND creation_receipt=$2 AND bucket<>'trash'`,
+      [user, objectId(req.params)],
+    )
+    if (!found.rowCount) throw notFound()
+    return found.rows[0]
+  })
   app.post('/api/projects', async (req, reply) => {
     const user = await s.requireUser(req)
-    const { title, state } = projectInput.parse(req.body)
+    const { title, state, creationReceipt } = creation.parse(req.body)
     const value = await transaction(s.sql, async (db) => {
       await db.query('SELECT id FROM idk_users WHERE id=$1 FOR UPDATE', [user.id])
+      const next = serialize(state)
+      if (creationReceipt) {
+        const prior = await db.query(
+          `SELECT ${meta},title=$3 AND state=$4::jsonb AS same FROM idk_projects WHERE user_id=$1 AND creation_receipt=$2`,
+          [user.id, creationReceipt, title, next.encoded],
+        )
+        if (prior.rowCount) {
+          const { same, ...info } = prior.rows[0]
+          if (!same || info.revision !== 1 || info.bucket !== 'active') throw conflict()
+          return info
+        }
+      }
       const n = await db.query('SELECT count(*)::int AS n FROM idk_projects WHERE user_id=$1', [user.id])
       if (n.rows[0].n >= 1000) throw overQuota('프로젝트는 계정당 최대 1,000개입니다.')
-      const next = serialize(state)
       await checkHistory(db, user.id, historyBytes, next.length)
       const result = await db.query(
-        `INSERT INTO idk_projects (id,user_id,title,state,overview)
-        VALUES ($1,$2,$3,$4,$5) RETURNING ${shape}`,
-        [randomUUID(), user.id, title, next.encoded, next.info],
+        `INSERT INTO idk_projects (id,user_id,title,state,overview,creation_receipt)
+        VALUES ($1,$2,$3,$4,$5,$6) RETURNING ${creationReceipt ? meta : shape}`,
+        [randomUUID(), user.id, title, next.encoded, next.info, creationReceipt ?? null],
       )
       return result.rows[0]
     })
