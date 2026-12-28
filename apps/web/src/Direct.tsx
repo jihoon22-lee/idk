@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import {
   ArrowRight,
   FileText,
@@ -100,6 +100,12 @@ const options = {
     detail: '10MB 이하 PNG, JPG, WebP를 탭 안에서 압축합니다. 시안을 누르면 크기가 바뀝니다.',
   },
 }
+function kind(file: File): Mode | undefined {
+  if (/^image\/(png|jpeg|webp)$/.test(file.type)) return 'image'
+  if (/\.html?$/i.test(file.name) || file.type === 'text/html') return 'html'
+  if (/\.(md|markdown|txt)$/i.test(file.name) || /^text\/(plain|markdown)$/.test(file.type)) return 'text'
+}
+
 async function read(mode: Mode, file: File) {
   if (mode === 'image') return imageDraft(file)
   if (file.size > limits[mode] * 4) throw new Error('파일이 너무 큽니다.')
@@ -119,12 +125,13 @@ export default function Direct() {
   }))
   const fields = groups[mode]
   const [busy, wait] = useState(false)
+  const [dragging, drag] = useState(false)
   const [error, warning] = useState('')
   const picker = useRef<HTMLInputElement>(null)
   const target = useRef<number | undefined>(undefined)
-  function patch(next: Field[]) {
+  function patch(next: Field[], section = mode) {
     warning('')
-    write((all) => ({ ...all, [mode]: next }))
+    write((all) => ({ ...all, [section]: next }))
   }
   function item(i: number, delta: Partial<Field>) {
     patch(fields.map((v, k) => (k === i ? { ...v, ...delta } : v)))
@@ -135,25 +142,35 @@ export default function Direct() {
     input.multiple = index === undefined
     input.click()
   }
-  async function files(list: File[]) {
+  async function files(list: File[], source: 'picker' | 'paste' | 'drop') {
     if (!list.length || busy) return
-    const next = [...fields]
-    const index = target.current
+    const section = source === 'picker' ? mode : kind(list[0])
+    if (!section || list.some((file) => kind(file) !== section))
+      return warning('글, HTML, 이미지 중 같은 종류의 시안을 한 번에 가져오세요.')
+    const next = [...groups[section]]
+    // A deliberate file picker on a specific card is the only way to replace its draft.
+    const index = source === 'picker' ? target.current : undefined
     if (list.length > (index !== undefined ? 1 : 6 - next.filter((f) => f.value.trim()).length))
       return warning('한 번에 비교할 수 있는 후보는 여섯 개입니다.')
     wait(true)
     try {
       for (const file of list) {
-        const value = await read(mode, file)
+        const value = await read(section, file)
         const i = index ?? next.findIndex((f) => !f.value.trim())
-        const old = next[i] ?? fresh()
-        next[i < 0 ? next.length : i] = {
+        const ordinal = i < 0 ? next.length : i
+        const old = next[ordinal] ?? fresh()
+        next[ordinal] = {
           ...old,
-          name: old.name || file.name.replace(/\.[^.]+$/, '').slice(0, 100),
+          name:
+            old.name ||
+            (source === 'paste'
+              ? '시안 ' + letter(ordinal)
+              : file.name.replace(/\.[^.]+$/, '').slice(0, 100)),
           value,
         }
       }
-      patch(next)
+      patch(next, section)
+      change(section)
     } catch (e) {
       warning(
         e instanceof TypeError || e instanceof DOMException
@@ -164,6 +181,39 @@ export default function Direct() {
       wait(false)
     }
   }
+  // Intercept files only while this modal is mounted. Leave ordinary paste alone.
+  useEffect(() => {
+    function paste(event: ClipboardEvent) {
+      if (!event.clipboardData?.files.length) return
+      event.preventDefault()
+      void files([...event.clipboardData.files], 'paste')
+    }
+    function over(event: DragEvent) {
+      if (!event.dataTransfer?.types.includes('Files')) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = busy ? 'none' : 'copy'
+      drag(!busy)
+    }
+    function leave(event: DragEvent) {
+      if (!event.relatedTarget) drag(false)
+    }
+    function drop(event: DragEvent) {
+      drag(false)
+      if (!event.dataTransfer?.types.includes('Files')) return
+      event.preventDefault()
+      void files([...event.dataTransfer.files], 'drop')
+    }
+    document.addEventListener('paste', paste)
+    document.addEventListener('dragover', over)
+    document.addEventListener('dragleave', leave)
+    document.addEventListener('drop', drop)
+    return () => {
+      document.removeEventListener('paste', paste)
+      document.removeEventListener('dragover', over)
+      document.removeEventListener('dragleave', leave)
+      document.removeEventListener('drop', drop)
+    }
+  })
   const dirty =
     !!title ||
     Object.values(groups)
@@ -190,7 +240,11 @@ export default function Direct() {
   return (
     <Modal
       title="직접 비교"
-      description="이미 만든 결과 2~6개를 가져오세요. 로그인이나 AI 연결 없이 이 탭에서 비교할 수 있어요."
+      description={
+        dragging
+          ? '여기에 놓으면 빈 시안부터 채웁니다.'
+          : '파일을 끌어오거나 스크린샷을 붙여 넣어 보세요. 로그인 없이 이 탭에서 2~6개를 비교합니다.'
+      }
       close={close}
       wide
       footer={
@@ -214,7 +268,7 @@ export default function Direct() {
         </div>
       }
     >
-      <div className="direct" spellCheck={false}>
+      <div className={dragging ? 'direct dragging' : 'direct'} spellCheck={false}>
         <div className="direct-toolbar">
           <div className="seg">
             {modes.map(([id, label, I]) => (
@@ -243,7 +297,7 @@ export default function Direct() {
             accept={options[mode].accept}
             hidden
             onChange={(e) => {
-              void files(Array.from(e.target.files ?? []))
+              void files(Array.from(e.target.files ?? []), 'picker')
               e.target.value = ''
             }}
           />
@@ -328,7 +382,9 @@ export default function Direct() {
             <Plus size={16} />
             후보 추가
           </button>
-          <span className="muted">{ready.length}개 준비됨</span>
+          <span className="muted" role="status">
+            {ready.length}개 준비됨
+          </span>
         </div>
       </div>
     </Modal>

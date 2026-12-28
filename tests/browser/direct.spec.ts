@@ -189,3 +189,61 @@ test('discard can be cancelled in a document editor and the preserved version ca
   await button(p, '연결만').click()
   await expect(p.locator('.react-flow__node')).toHaveCount(2)
 })
+
+test('file drops and pasted screenshots fill matching drafts without uploads or overwriting input', async ({
+  page: p,
+}) => {
+  const sent: string[] = []
+  p.on('request', (r) => {
+    if (r.method() !== 'GET' || r.url().includes(sample)) sent.push(r.url())
+  })
+  await direct(p)
+  const content = modal(p).getByLabel('A 내용')
+  await content.fill(sample)
+  async function drop(names: string[]) {
+    await content.evaluate((el, names) => {
+      const data = new DataTransfer()
+      names.forEach((name) =>
+        data.items.add(
+          new File([name + ' 원고'], name, { type: name.endsWith('.html') ? 'text/html' : 'text/plain' }),
+        ),
+      )
+      for (const type of ['dragover', 'drop']) {
+        const handled = !el.dispatchEvent(
+          new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }),
+        )
+        if (!handled) throw new Error('Drop was not handled')
+      }
+    }, names)
+  }
+  await drop(['다른 문안.txt', '마지막 문안.md'])
+  await expect(content).toHaveValue(sample)
+  await expect(modal(p).getByLabel('B 내용')).toHaveValue('다른 문안.txt 원고')
+  await expect(modal(p).getByLabel('C 이름')).toHaveValue('마지막 문안')
+  await drop(['조각.txt', '화면.html'])
+  await expect(modal(p).getByRole('alert')).toContainText('같은 종류')
+  await expect(modal(p).getByLabel('D 이름')).toHaveCount(0)
+  await expect(modal(p).getByLabel('C 이름')).toHaveValue('마지막 문안')
+  const image = await p.locator('.direct-toolbar').first().screenshot()
+  for (let n = 1; n <= 2; n++) {
+    const prevented = await modal(p).evaluate((el, bytes) => {
+      const data = new DataTransfer()
+      data.items.add(
+        new File([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))], 'image.png', { type: 'image/png' }),
+      )
+      return !el.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+      )
+    }, image.toString('base64'))
+    expect(prevented).toBe(true)
+    await expect(modal(p).locator('img')).toHaveCount(n)
+  }
+  await expect(modal(p).getByLabel('B 이름')).toHaveValue('시안 B')
+  await button(modal(p), '글·기획').click()
+  await expect(content).toHaveValue(sample)
+  await drop(['프로토타입.html'])
+  await expect(content).toHaveValue('프로토타입.html 원고')
+  await button(modal(p), '글·기획').click()
+  await expect(content).toHaveValue(sample)
+  expect(sent).toEqual([])
+})

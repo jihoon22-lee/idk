@@ -1,6 +1,14 @@
 .modal.wide:has(.direct) {
   width: min(820px, 94vw);
 }
+.modal.wide:has(.direct.dragging) {
+  outline: 3px dashed var(--accent);
+  outline-offset: -6px;
+}
+.modal:has(.direct.dragging) .modal-desc {
+  color: var(--accent);
+  font-weight: 700;
+}
 .direct {
   display: flex;
   flex-direction: column;
