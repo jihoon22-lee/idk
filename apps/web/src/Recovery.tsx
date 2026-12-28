@@ -91,9 +91,11 @@ function ErrorDetail({ message, detail }: { message: string; detail: string }) {
       .catch(() => {})
   }
   return (
-    <details className="recovery-details">
-      <summary>오류 상세 보기</summary>
-      <pre>{text}</pre>
+    <details className="mt-3.5 w-full rounded-md border border-line bg-soft px-3 py-2 text-left">
+      <summary className="text-xs font-semibold text-muted">오류 상세 보기</summary>
+      <pre className="mt-2 mb-1 max-h-[180px] overflow-auto font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-body [scrollbar-width:thin]">
+        {text}
+      </pre>
       <div className="row end">
         <button type="button" className="ghost small" onClick={copy}>
           {copied ? <Check size={14} /> : <Copy size={14} />}
@@ -128,7 +130,7 @@ function Fallback({
     ? '새 버전이 반영되었거나 연결이 잠시 끊어져 화면 파일을 불러오지 못했습니다. 저장 중인 변경을 확인한 뒤 페이지를 새로고침하세요. 실행 요청은 다시 보내지 않습니다.'
     : '연결 상태를 확인해 주세요. 저장 중인 변경은 새로고침 전에 확인하세요. 실행 요청은 다시 보내지 않습니다.'
   const reload = (
-    <button className="secondary small" onClick={() => window.location.reload()}>
+    <button type="button" className="secondary small" onClick={() => window.location.reload()}>
       <RefreshCw size={15} />
       페이지 새로고침
     </button>
@@ -140,7 +142,7 @@ function Fallback({
           <ErrorDetail message={message} detail={detail} />
           <div className="row">
             {reload}
-            <button className="primary small" onClick={close}>
+            <button type="button" className="primary small" onClick={close}>
               작업 계속하기
             </button>
           </div>
@@ -148,17 +150,22 @@ function Fallback({
       </Modal>
     )
   return (
-    <section className="recovery-view" role="alert">
-      <PanelsTopLeft size={25} />
-      <h2>화면을 불러오지 못했습니다</h2>
-      <p>{details}</p>
+    <section
+      className="m-auto w-[min(540px,92%)] animate-[idk-slide-up_180ms_ease-out] p-6 text-center leading-relaxed"
+      role="alert"
+    >
+      <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-lg bg-accent-soft text-accent">
+        <PanelsTopLeft size={24} />
+      </div>
+      <h2 className="mb-2.5 text-[22px] font-bold tracking-tight text-ink">화면을 불러오지 못했습니다</h2>
+      <p className="mx-auto mb-5 max-w-[360px] text-sm text-muted [word-break:keep-all]">{details}</p>
       <div className="row-center flex-wrap">
-        <button className="primary small" onClick={retry}>
+        <button type="button" className="primary small" onClick={retry}>
           화면 다시 열기
         </button>
         {reload}
         {app.project && !app.project.id.startsWith('guest/') && (
-          <button className="secondary small" onClick={() => app.show('checkpoints')}>
+          <button type="button" className="secondary small" onClick={() => app.show('checkpoints')}>
             저장 지점
           </button>
         )}

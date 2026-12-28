@@ -14,8 +14,8 @@ import { Search, ArrowUpRight, GitFork, Filter, ChevronUp, ChevronDown } from 'l
 import '@xyflow/react/dist/style.css'
 import { actions, formats, type Job, type Workspace } from '@idk/contracts'
 import { titleOf } from '@idk/engine'
-import { clean, IconButton } from './common.tsx'
-import './graph.css'
+import { clean } from './common.tsx'
+import { btn, ui } from './ui/primitives.tsx'
 
 function lineage(state: Workspace, jobs: Job[]) {
   const order = state.rounds.flatMap((r, i) =>
@@ -162,7 +162,7 @@ export default function Graph({
       })
       for (const parent of links) {
         const on = connected && seen.has(parent)
-        const color = on ? '#805ee7' : '#aaa7be'
+        const color = on ? 'var(--idk-accent)' : 'var(--idk-edge-strong)'
         edges.push({
           id: parent + c.id,
           source: parent,
@@ -184,12 +184,13 @@ export default function Graph({
     return () => cancelAnimationFrame(frame)
   }, [target?.id, needle, index, narrowed, mode])
   return (
-    <section className="graph" aria-label="탐색 지도">
-      <div className="graph-bar">
-        <label className="graph-find">
-          <Search size={15} />
+    <section className="graph flex flex-col flex-1 min-w-0 min-h-0 h-full bg-backdrop" aria-label="탐색 지도">
+      <div className="graph-bar flex items-center justify-between flex-wrap gap-2 px-4.5 py-2.5 max-[780px]:px-3 max-[780px]:py-2 bg-surface border-b border-line">
+        <label className="flex items-center gap-1 flex-1 min-w-[200px] max-w-[min(450px,100%)] max-[780px]:flex-auto max-[780px]:w-full max-[780px]:min-w-0 h-9.5 rounded-md border border-edge bg-panel pl-2.5 pr-1 text-muted focus-within:border-accent transition-colors">
+          <Search size={15} className="shrink-0" />
           <input
             type="search"
+            className="flex-1 min-w-0 h-full bg-transparent pl-1 text-base sm:text-sm text-ink placeholder:text-muted/80"
             placeholder="지도에서 결과 찾기"
             aria-label="지도에서 결과 찾기"
             value={query}
@@ -206,20 +207,35 @@ export default function Graph({
               }
             }}
           />
-          <small aria-live="polite">
+          <small className="tabular-nums whitespace-nowrap text-xs text-muted px-1" aria-live="polite">
             {target ? found + 1 : 0} / {matches.length}
           </small>
-          <IconButton label="이전 일치 항목" disabled={matches.length < 2} onClick={() => move((v) => v - 1)}>
-            <ChevronUp />
-          </IconButton>
-          <IconButton label="다음 일치 항목" disabled={matches.length < 2} onClick={() => move((v) => v + 1)}>
-            <ChevronDown />
-          </IconButton>
+          <button
+            type="button"
+            className="inline-grid place-items-center h-7 w-7 rounded-xs text-muted hover:bg-surface-hover hover:text-ink disabled:opacity-45"
+            aria-label="이전 일치 항목"
+            title="이전 일치 항목"
+            disabled={matches.length < 2}
+            onClick={() => move((v) => v - 1)}
+          >
+            <ChevronUp size={15} />
+          </button>
+          <button
+            type="button"
+            className="inline-grid place-items-center h-7 w-7 rounded-xs text-muted hover:bg-surface-hover hover:text-ink disabled:opacity-45"
+            aria-label="다음 일치 항목"
+            title="다음 일치 항목"
+            disabled={matches.length < 2}
+            onClick={() => move((v) => v + 1)}
+          >
+            <ChevronDown size={15} />
+          </button>
         </label>
-        <div className="graph-actions">
-          <label>
-            <Filter size={14} />
+        <div className="graph-actions flex items-center gap-2 max-[780px]:w-full max-[780px]:gap-1.5 max-[780px]:justify-between">
+          <label className="flex items-center gap-1.5 max-[780px]:gap-1 text-[13px] font-semibold text-body">
+            <Filter size={14} className="text-muted shrink-0" />
             <select
+              className={ui.select + ' min-w-[66px] min-h-8 py-1 text-[13px]'}
               aria-label="지도 필터"
               value={mode}
               onChange={(e) => {
@@ -234,7 +250,12 @@ export default function Graph({
             </select>
           </label>
           <button
-            className="ghost small"
+            type="button"
+            className={btn(
+              'ghost',
+              'sm',
+              'aria-pressed:bg-accent-soft aria-pressed:text-link max-[780px]:text-xs max-[780px]:px-2 max-[380px]:[&_svg]:hidden',
+            )}
             disabled={!target}
             aria-pressed={narrowed}
             onClick={() => focus(!path)}
@@ -243,7 +264,12 @@ export default function Graph({
             연결만
           </button>
           <button
-            className="secondary small"
+            type="button"
+            className={btn(
+              'secondary',
+              'sm',
+              'max-[780px]:text-xs max-[780px]:px-2 max-[380px]:[&_svg]:hidden',
+            )}
             disabled={!target}
             onClick={() => target && go(target.r.id, target.id)}
           >
@@ -252,7 +278,7 @@ export default function Graph({
           </button>
         </div>
       </div>
-      <div className="graph-surface">
+      <div className="relative flex-1 min-h-0 overflow-hidden">
         <ReactFlow
           forceColorMode={dark ? 'dark' : 'light'}
           nodes={nodes}
@@ -270,20 +296,23 @@ export default function Graph({
           }}
           onNodeClick={(_, node) => go(String(node.data.rid), node.id)}
         >
-          <Background gap={18} color={dark ? '#494957' : '#cbc9d8'} />
+          <Background gap={18} color="var(--idk-edge-strong)" />
           <Controls showInteractive={false} />
         </ReactFlow>
         {!target && (
-          <p role="status" className="graph-no">
+          <p
+            role="status"
+            className="absolute left-1/2 top-2.5 -translate-x-1/2 rounded-sm bg-dark-btn text-dark-btn-ink px-3 py-2 text-[13px] whitespace-nowrap shadow-pop"
+          >
             조건에 맞는 후보가 없습니다.
           </p>
         )}
       </div>
-      <div className="graph-status">
-        <span className="truncate">
+      <div className="graph-status flex items-center justify-between gap-2 px-4 py-2 max-[780px]:px-3 max-[780px]:py-1.5 text-[13px] max-[780px]:text-xs text-muted bg-surface border-t border-line">
+        <span className="truncate min-w-0">
           {target ? target.position + '차 ' + target.letter + ' · ' + target.title : '모든 경로 표시'}
         </span>
-        <span>
+        <span className="shrink-0 tabular-nums">
           후보 {nodes.length} · 연결 {edges.length}
         </span>
       </div>

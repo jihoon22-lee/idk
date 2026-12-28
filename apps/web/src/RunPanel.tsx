@@ -14,7 +14,8 @@ import {
 import { isActive, ticketOf, type Job, type Candidate } from '@idk/contracts'
 import { useApp } from './state.tsx'
 import type { StreamPreview } from './state/types.ts'
-import { Busy, Empty, Pill, StatusBadge, relative, statusNames } from './common.tsx'
+import { Busy, classNames, Empty, Pill, StatusBadge, relative, statusNames } from './common.tsx'
+import { btn, ui } from './ui/primitives.tsx'
 
 const kinds = {
   generate: '후보 생성',
@@ -92,35 +93,61 @@ export function RunPanel({
     return round?.id === state.active ? !blind : !round?.blind
   }
   return (
-    <div className={'run-panel' + (open ? ' open' : '')}>
-      <div className="run-head">
-        <button aria-expanded={open} onClick={toggle}>
+    <div
+      className={classNames(
+        'flex flex-col flex-none min-w-0 min-h-0 max-h-[44%] border-t border-line bg-surface relative z-4',
+        open && 'h-[min(36%,335px)] max-[780px]:h-[min(44%,365px)]',
+      )}
+    >
+      <div className="run-head flex items-center flex-none min-w-0 gap-3.5 max-[780px]:gap-1.5 min-h-[38px] max-[780px]:min-h-[35px] px-4.5 max-[780px]:px-3 text-muted">
+        <button
+          type="button"
+          className="inline-flex items-center gap-1.5 max-[780px]:gap-1 min-h-8 text-xs font-semibold text-muted hover:text-link transition-colors shrink-0"
+          aria-expanded={open}
+          onClick={toggle}
+        >
           <Terminal size={15} />
-          실행 기록 {jobs.length > 0 && <b>{jobs.length}</b>}
+          실행 기록{' '}
+          {jobs.length > 0 && (
+            <b className="rounded-xs bg-inset px-1.5 py-0.5 text-[11px] font-semibold text-body tabular-nums">
+              {jobs.length}
+            </b>
+          )}
           {open ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
         </button>
         {!!running.length && (
-          <small className="inline purple">
+          <small className="inline-flex items-center gap-1.5 text-xs font-medium text-link shrink-0">
             <LoaderCircle size={13} className="spin" />
             {running.length}개 실행 중
           </small>
         )}
         <div className="grow" />
         {(tokens > 0 || reported > 0) && (
-          <small>
+          <small
+            className={classNames(
+              'text-xs max-[780px]:text-[11px] text-muted whitespace-nowrap tabular-nums',
+              running.length > 0 && 'max-[520px]:hidden',
+            )}
+          >
             {tokens > 0 && tokens.toLocaleString() + ' 토큰'}
             {reported > 0 ? (tokens > 0 ? ' · ' : '') + '$' + cost.toFixed(4) : ''} · 보고분
           </small>
         )}
-        <button onClick={openSource} aria-label={state.settings.source?.ref ?? '소스 연결'}>
+        <button
+          type="button"
+          className="inline-flex items-center justify-center gap-1.5 min-h-8 min-w-7 max-w-[27%] text-xs font-semibold text-muted hover:text-link transition-colors"
+          onClick={openSource}
+          aria-label={state.settings.source?.ref ?? '소스 연결'}
+          title={state.settings.source?.ref ?? '소스 연결'}
+        >
           <FolderGit2 size={15} />
-          <span className="truncate">{state.settings.source?.ref ?? '소스 연결'}</span>
+          <span className="truncate max-[520px]:hidden">{state.settings.source?.ref ?? '소스 연결'}</span>
         </button>
       </div>
       {open && (
-        <div className="run-list">
-          <div className="run-filter">
-            <div className="seg">
+        <div className="run-list flex-1 min-h-0 overflow-auto overscroll-contain [scrollbar-width:thin] px-5 py-3 max-[780px]:px-3 max-[780px]:py-2.5 text-[13px] border-t border-line">
+          <div className="flex flex-wrap items-center gap-2 max-[780px]:gap-1.5 text-xs text-muted py-2 sticky -top-3 max-[780px]:static bg-surface z-1 border-b border-line">
+            <div className={ui.segTrack + ' max-[780px]:w-full max-[780px]:justify-between'}>
               {(
                 [
                   ['all', '전체'],
@@ -130,7 +157,9 @@ export function RunPanel({
                 ] as const
               ).map(([k, name]) => (
                 <button
+                  type="button"
                   key={k}
+                  className={ui.segItem + ' text-xs min-h-8 px-2.5 max-[780px]:px-1.5 max-[780px]:flex-1'}
                   aria-pressed={filter === k}
                   aria-label={name}
                   onClick={() => {
@@ -139,14 +168,19 @@ export function RunPanel({
                   }}
                 >
                   {name}
-                  {k === 'issues' && !!issues.length && <b>{issues.length}</b>}
+                  {k === 'issues' && !!issues.length && (
+                    <b className="rounded-xs bg-error-bg px-1 text-[11px] font-semibold text-error tabular-nums">
+                      {issues.length}
+                    </b>
+                  )}
                 </button>
               ))}
             </div>
-            <label>
-              <Search size={15} />
+            <label className="flex items-center gap-2 flex-1 min-w-[136px] max-w-[320px] rounded-sm border border-edge bg-panel px-2.5 focus-within:border-accent">
+              <Search size={15} className="shrink-0 text-muted" />
               <input
                 type="search"
+                className="flex-1 min-w-0 py-1.5 bg-transparent text-[13px] text-ink placeholder:text-muted/80"
                 placeholder="목표, 결과, 모델 검색"
                 value={query}
                 aria-label="실행 기록 검색"
@@ -156,10 +190,13 @@ export function RunPanel({
                 }}
               />
             </label>
-            <span role="status">{visible.length.toLocaleString()}건</span>
+            <span role="status" className="tabular-nums">
+              {visible.length.toLocaleString()}건
+            </span>
             {!!running.length && (
               <button
-                className="secondary small"
+                type="button"
+                className={btn('secondary', 'sm', 'ml-auto')}
                 onClick={() => app.safe(() => Promise.all(running.map(app.cancel)))}
               >
                 전체 중단
@@ -167,7 +204,7 @@ export function RunPanel({
             )}
           </div>
           {!visible.length && (
-            <p className="run-none">
+            <p className="py-5 text-muted">
               {jobs.length
                 ? '표시할 실행이 없습니다. 필터나 검색어를 바꿔 보세요.'
                 : '모델 생성이나 빌드가 시작되면 여기에 표시됩니다.'}
@@ -182,15 +219,18 @@ export function RunPanel({
             return (
               <details
                 key={job.id}
+                className="border-b border-line"
                 onToggle={(e) => {
                   if (e.currentTarget.open && job.deferred && reveal)
                     app.safe(() => app.hydrate([ticketOf(job)]))
                 }}
               >
-                <summary>
+                <summary className="flex items-center gap-3 max-[780px]:gap-1.5 min-h-9.5 px-1 rounded-xs cursor-pointer hover:bg-surface-hover">
                   <StatusBadge run={job} />
-                  <b>{kinds[job.payload.kind as keyof typeof kinds]}</b>
-                  <span>
+                  <b className="text-ink whitespace-nowrap font-semibold">
+                    {kinds[job.payload.kind as keyof typeof kinds]}
+                  </b>
+                  <span className="flex-1 min-w-0 truncate text-body">
                     {reveal
                       ? String(
                           (title ? [title, job.result?.model].filter(Boolean).join(' · ') : undefined) ??
@@ -204,54 +244,75 @@ export function RunPanel({
                         )
                       : '블라인드 비교'}
                   </span>
-                  <small>{relative(job.createdAt)}</small>
+                  <small className="text-xs text-muted shrink-0 max-[780px]:hidden">
+                    {relative(job.createdAt)}
+                  </small>
                 </summary>
-                {round && (
-                  <button className="secondary small" onClick={() => go(round.id, target)}>
-                    {target ? '연결된 후보 열기' : '이 탐색 열기'}
-                    <ArrowUpRight size={14} />
-                  </button>
-                )}
-                {job.deferred && reveal && (
-                  <button className="textlink" onClick={() => app.safe(() => app.hydrate([ticketOf(job)]))}>
-                    상세 기록 불러오기
-                  </button>
-                )}
-                {isActive(job) && (
-                  <button
-                    className="secondary small"
-                    disabled={job.cancelRequested}
-                    onClick={() => app.safe(() => app.cancel(job))}
-                  >
-                    중단
-                  </button>
-                )}
-                <small>
-                  시작 요청 {new Date(job.createdAt).toLocaleString('ko-KR')} · 최종 갱신{' '}
-                  {new Date(job.updatedAt).toLocaleString('ko-KR')}
-                </small>
-                {u && (
-                  <p>
-                    입력 {u.input ?? '미확인'} · 출력 {u.output ?? '미확인'} ·{' '}
-                    {u.costUsd === undefined ? '비용 미확인' : '$' + u.costUsd}
-                  </p>
-                )}
-                {job.result?.build?.checks.map((c, i) => (
-                  <div className="inline" key={i}>
-                    <Pill className={c.status}>{c.status}</Pill>
-                    {c.name} {c.detail}
+                <div className="pb-3 pt-1.5 flex flex-col gap-2">
+                  <div className="flex items-center flex-wrap gap-2">
+                    {round && (
+                      <button
+                        type="button"
+                        className={btn('secondary', 'sm')}
+                        onClick={() => go(round.id, target)}
+                      >
+                        {target ? '연결된 후보 열기' : '이 탐색 열기'}
+                        <ArrowUpRight size={14} />
+                      </button>
+                    )}
+                    {job.deferred && reveal && (
+                      <button
+                        type="button"
+                        className="text-[13px] font-semibold text-link hover:underline"
+                        onClick={() => app.safe(() => app.hydrate([ticketOf(job)]))}
+                      >
+                        상세 기록 불러오기
+                      </button>
+                    )}
+                    {isActive(job) && (
+                      <button
+                        type="button"
+                        className={btn('secondary', 'sm')}
+                        disabled={job.cancelRequested}
+                        onClick={() => app.safe(() => app.cancel(job))}
+                      >
+                        중단
+                      </button>
+                    )}
                   </div>
-                ))}
-                {reveal && (
-                  <pre>
-                    {[job.error, ...(job.result?.warnings ?? []), ...job.logs].filter(Boolean).join('\n')}
-                  </pre>
-                )}
+                  <small className="block text-xs text-muted">
+                    시작 요청 {new Date(job.createdAt).toLocaleString('ko-KR')} · 최종 갱신{' '}
+                    {new Date(job.updatedAt).toLocaleString('ko-KR')}
+                  </small>
+                  {u && (
+                    <p className="m-0 text-xs text-body">
+                      입력 {u.input ?? '미확인'} · 출력 {u.output ?? '미확인'} ·{' '}
+                      {u.costUsd === undefined ? '비용 미확인' : '$' + u.costUsd}
+                    </p>
+                  )}
+                  {job.result?.build?.checks.map((c, i) => (
+                    <div className="flex items-center gap-2 text-xs text-body" key={i}>
+                      <Pill className={c.status}>{c.status}</Pill>
+                      <span>
+                        {c.name} {c.detail}
+                      </span>
+                    </div>
+                  ))}
+                  {reveal && (
+                    <pre className="m-0 rounded-sm border border-line bg-soft p-3 font-mono text-xs leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      {[job.error, ...(job.result?.warnings ?? []), ...job.logs].filter(Boolean).join('\n')}
+                    </pre>
+                  )}
+                </div>
               </details>
             )
           })}
           {visible.length > limit && (
-            <button className="secondary small" onClick={() => more((n) => n + 40)}>
+            <button
+              type="button"
+              className={btn('secondary', 'sm', 'mt-2')}
+              onClick={() => more((n) => n + 40)}
+            >
               더 보기 · {visible.length - limit}건 남음
             </button>
           )}
@@ -285,7 +346,7 @@ function ElapsedTimer({ since }: { since: number }) {
     return () => window.clearInterval(timer)
   }, [since])
   return (
-    <span className="run-elapsed" aria-label="경과 시간">
+    <span role="timer" className="text-xs font-medium tabular-nums text-muted" aria-label="경과 시간">
       {formatElapsed((nowMs - since) / 1000)}
     </span>
   )
@@ -336,7 +397,8 @@ export function RunPlaceholder({
           <>
             <p>미등록된 경우에만 이전에 선택한 설정과 자료로 이 후보를 생성합니다.</p>
             <button
-              className="secondary small"
+              type="button"
+              className={btn('secondary', 'sm', 'mt-2')}
               onClick={() => {
                 recover(true)
                 app.safe(async () => {
@@ -361,18 +423,26 @@ export function RunPlaceholder({
 
   return (
     <Empty
-      icon={active ? <LoaderCircle className="spin" /> : <AlertTriangle className="danger" />}
+      icon={
+        active ? (
+          <LoaderCircle size={22} className="spin text-accent" />
+        ) : (
+          <AlertTriangle size={22} className="text-error" />
+        )
+      }
       title={active ? '후보를 만들고 있습니다.' : '생성된 결과가 없습니다.'}
       description={job.error ?? job.logs.at(-1)}
     >
-      <div className="run-status-row">
+      <div className="flex items-center justify-center gap-2 mt-3 mb-1.5">
         <StatusBadge run={job} />
         {active && <ElapsedTimer since={startedAt} />}
       </div>
       {active && previewText && (
         <pre
           ref={previewRef}
-          className="stream-preview"
+          role="region"
+          tabIndex={0}
+          className="stream-preview w-full max-h-52 overflow-auto text-left rounded-md border border-line bg-soft px-3.5 py-2.5 my-2 font-mono text-xs leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere] [scrollbar-width:thin]"
           aria-label="실시간 생성 미리보기"
           onScroll={(e) => {
             const el = e.currentTarget
@@ -383,11 +453,13 @@ export function RunPlaceholder({
         </pre>
       )}
       {active && reasoningText && (
-        <details className="stream-disclosure">
-          <summary>추론 과정 보기</summary>
+        <details className="stream-disclosure w-full text-left my-1.5">
+          <summary className="text-xs font-semibold text-muted hover:text-ink py-1 cursor-pointer select-none">
+            추론 과정 보기
+          </summary>
           <pre
             ref={reasoningRef}
-            className="stream-preview stream-reasoning"
+            className="w-full max-h-48 overflow-auto text-left rounded-md border border-line bg-soft px-3.5 py-2.5 mt-1 font-mono text-xs leading-relaxed text-body whitespace-pre-wrap [overflow-wrap:anywhere] [scrollbar-width:thin]"
             onScroll={(e) => {
               const el = e.currentTarget
               reasoningStick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
@@ -398,21 +470,26 @@ export function RunPlaceholder({
         </details>
       )}
       {job.logs.length > 0 && (
-        <details className="stream-disclosure">
-          <summary>실행 로그 보기 ({job.logs.length})</summary>
-          <pre className="stream-logs">{job.logs.join('\n')}</pre>
+        <details className="stream-disclosure w-full text-left my-1.5">
+          <summary className="text-xs font-semibold text-muted hover:text-ink py-1 cursor-pointer select-none">
+            실행 로그 보기 ({job.logs.length})
+          </summary>
+          <pre className="w-full max-h-48 overflow-auto text-left rounded-md border border-line bg-soft px-3.5 py-2.5 mt-1 font-mono text-xs leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere] [scrollbar-width:thin]">
+            {job.logs.join('\n')}
+          </pre>
         </details>
       )}
       {active ? (
         <button
-          className="ghost small"
+          type="button"
+          className={btn('ghost', 'sm', 'mt-2')}
           disabled={job.cancelRequested}
           onClick={() => app.safe(() => app.cancel(job))}
         >
           <Square size={13} />이 후보 중단
         </button>
       ) : (
-        <button className="secondary small" onClick={onRetry}>
+        <button type="button" className={btn('secondary', 'sm', 'mt-2')} onClick={onRetry}>
           <RefreshCw size={14} />이 후보만 다시
         </button>
       )}

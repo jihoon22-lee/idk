@@ -8,7 +8,7 @@ import { Modal, clean, Busy, failText } from './common.tsx'
 import { PreviewFrame } from './Preview.tsx'
 import DocumentView from './Document.tsx'
 import DiffPane from './build/DiffPane.tsx'
-import './build/build.css'
+import { btn, ui } from './ui/primitives.tsx'
 
 type Version = { c: Candidate; a: Artifact; label: string; format: string }
 const files = (v: Version) => ({ ...v.a.files, '(문서)': markdownFor(v.a) }) as Record<string, string>
@@ -46,11 +46,11 @@ function Changes({ left, right }: { left: Version; right: Version }) {
       ) ?? '차이가 큽니다. 전체 파일을 코드 편집기에서 확인하세요.'
     )
   }, [chosen, prev, next])
-  if (!chosen) return <p className="notice">문서 본문과 파일이 같습니다.</p>
+  if (!chosen) return <p className={ui.notice}>문서 본문과 파일이 같습니다.</p>
   return (
-    <div className="version-diff">
+    <div className="flex flex-col min-h-0 flex-1 gap-2">
       <select
-        className="flat-select"
+        className={ui.select + ' shrink-0 w-full'}
         value={chosen}
         onChange={(e) => pick(e.target.value)}
         aria-label="차이를 확인할 파일"
@@ -61,7 +61,9 @@ function Changes({ left, right }: { left: Version; right: Version }) {
           </option>
         ))}
       </select>
-      <DiffPane text={patch} title={names.length + '개 변경'} />
+      <div className="flex flex-col flex-1 min-h-0 rounded-md border border-line overflow-hidden">
+        <DiffPane text={patch} title={names.length + '개 변경'} />
+      </div>
     </div>
   )
 }
@@ -122,8 +124,14 @@ export default function Comparison({
   const render = (v: Version, side: string) => {
     const html = v.a.files['index.html']
     return (
-      <section key={v.c.id} className="version-artifact" aria-label={side}>
-        <strong className="truncate">{v.label}</strong>
+      <section
+        key={v.c.id}
+        className="version-artifact @container flex flex-col min-w-0 min-h-0 border border-line bg-panel rounded-lg overflow-hidden max-[680px]:flex-[0_0_97%] max-[680px]:snap-center"
+        aria-label={side}
+      >
+        <strong className="flex-none truncate text-[13px] font-semibold text-ink px-3.5 py-2.5 border-b border-line bg-soft/60">
+          {v.label}
+        </strong>
         {html && view === 'results' ? (
           <PreviewFrame html={html} width={width} state={stage} />
         ) : (
@@ -138,13 +146,13 @@ export default function Comparison({
   }
   return (
     <Modal wide title="버전 비교" close={close}>
-      <div className="compare-revisions">
+      <div className="compare-revisions flex flex-col gap-3 h-[min(72dvh,820px)] min-h-[360px]">
         {before && after ? (
           <>
-            <div className="version-pair">
+            <div className="flex items-center gap-1.5 min-w-0">
               <select
                 aria-label="기준 결과"
-                className="flat-select"
+                className={ui.select + ' flex-1 min-w-0 truncate'}
                 value={a}
                 onChange={(e) => left(e.target.value)}
               >
@@ -155,18 +163,20 @@ export default function Comparison({
                 ))}
               </select>
               <button
-                className="icon-btn"
+                type="button"
+                className={ui.iconBtnSm}
                 aria-label="비교 순서 바꾸기"
+                title="비교 순서 바꾸기"
                 onClick={() => {
                   left(after.c.id)
                   right(before.c.id)
                 }}
               >
-                <ArrowLeftRight />
+                <ArrowLeftRight size={16} />
               </button>
               <select
                 aria-label="비교할 결과"
-                className="flat-select"
+                className={ui.select + ' flex-1 min-w-0 truncate'}
                 value={b}
                 onChange={(e) => right(e.target.value)}
               >
@@ -177,25 +187,40 @@ export default function Comparison({
                 ))}
               </select>
             </div>
-            <div className="row flex-wrap">
-              <div className="seg">
-                <button aria-pressed={view === 'results'} onClick={() => show('results')}>
+            <div className="flex items-center justify-between flex-wrap gap-2 max-[680px]:gap-1.5">
+              <div className={ui.segTrack}>
+                <button
+                  type="button"
+                  className={ui.segItem + ' max-[680px]:text-xs max-[680px]:px-2'}
+                  aria-pressed={view === 'results'}
+                  onClick={() => show('results')}
+                >
                   <Eye size={14} />
                   결과
                 </button>
-                <button aria-pressed={view === 'docs'} onClick={() => show('docs')}>
+                <button
+                  type="button"
+                  className={ui.segItem + ' max-[680px]:text-xs max-[680px]:px-2'}
+                  aria-pressed={view === 'docs'}
+                  onClick={() => show('docs')}
+                >
                   <FileText size={14} />
                   문서
                 </button>
-                <button aria-pressed={view === 'diff'} onClick={() => show('diff')}>
+                <button
+                  type="button"
+                  className={ui.segItem + ' max-[680px]:text-xs max-[680px]:px-2'}
+                  aria-pressed={view === 'diff'}
+                  onClick={() => show('diff')}
+                >
                   <CodeXml size={14} />
                   차이
                 </button>
               </div>
               {view === 'results' && before.a.files['index.html'] && after.a.files['index.html'] && (
-                <div className="inline">
+                <div className="flex items-center gap-2 max-[680px]:order-3 max-[680px]:w-full">
                   <select
-                    className="flat-select"
+                    className={ui.select + ' flex-1 sm:flex-none'}
                     value={width}
                     aria-label="공통 화면 크기"
                     onChange={(e) => setWidth(Number(e.target.value))}
@@ -206,7 +231,7 @@ export default function Comparison({
                     <option value={390}>모바일</option>
                   </select>
                   <select
-                    className="flat-select"
+                    className={ui.select + ' flex-1 sm:flex-none'}
                     value={stage}
                     aria-label="공통 상태"
                     onChange={(e) => setStage(e.target.value)}
@@ -220,7 +245,8 @@ export default function Comparison({
                 </div>
               )}
               <button
-                className="primary small"
+                type="button"
+                className={btn('primary', 'sm', 'primary max-[680px]:text-xs')}
                 onClick={() => {
                   close()
                   mix([before.c.id, after.c.id])
@@ -232,7 +258,7 @@ export default function Comparison({
             {view === 'diff' ? (
               <Changes left={before} right={after} />
             ) : (
-              <div className="version-results">
+              <div className="grid grid-cols-2 gap-3 min-h-0 flex-1 max-[680px]:flex max-[680px]:overflow-x-auto max-[680px]:snap-x max-[680px]:snap-mandatory">
                 {render(before, '기준')}
                 {render(after, '비교')}
               </div>
@@ -240,9 +266,13 @@ export default function Comparison({
           </>
         ) : first && second ? (
           error ? (
-            <div className="notice" role="alert">
-              {error}
-              <button className="textlink" onClick={() => retry((v) => v + 1)}>
+            <div className={ui.noticeError} role="alert">
+              <span className="flex-1">{error}</span>
+              <button
+                type="button"
+                className="text-xs font-semibold underline shrink-0"
+                onClick={() => retry((v) => v + 1)}
+              >
                 다시 불러오기
               </button>
             </div>
@@ -250,7 +280,7 @@ export default function Comparison({
             <Busy />
           )
         ) : (
-          <div className="notice">
+          <div className={ui.notice}>
             비교할 수 있는 다른 후보가 없습니다. 현재 결과를 분기하거나 새 버전을 저장해 보세요.
           </div>
         )}

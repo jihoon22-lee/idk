@@ -12,9 +12,8 @@ import {
 } from 'lucide-react'
 import { empty, now, uid } from '@idk/engine'
 import type { Artifact, Workspace } from '@idk/contracts'
-import { Modal, IconButton, failText, useLeaveWarning } from './common.tsx'
+import { Modal, IconButton, failText, useLeaveWarning, classNames } from './common.tsx'
 import { useApp } from './state.tsx'
-import './direct.css'
 
 const modes = [
   ['text', '글·기획', FileText],
@@ -25,6 +24,7 @@ type Mode = (typeof modes)[number][0]
 type Field = { id: string; name: string; value: string }
 const letter = (i: number) => String.fromCharCode(65 + i)
 const fresh = (): Field => ({ id: uid(), name: '', value: '' })
+
 function workspace(mode: Mode, title: string, fields: Field[]): Workspace {
   const id = uid()
   const candidates = fields.map(({ name, value }, i) => {
@@ -63,6 +63,7 @@ function workspace(mode: Mode, title: string, fields: Field[]): Workspace {
     ],
   }
 }
+
 // Decode only locally, re-encode a single still and omit file metadata.
 async function imageDraft(file: File) {
   if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 10 * 1024 * 1024)
@@ -85,6 +86,7 @@ async function imageDraft(file: File) {
     img.close()
   }
 }
+
 const limits = { text: 300000, html: 1_500_000, image: 840000 }
 const options = {
   text: {
@@ -100,6 +102,7 @@ const options = {
     detail: '10MB 이하 PNG, JPG, WebP를 탭 안에서 압축합니다. 시안을 누르면 크기가 바뀝니다.',
   },
 }
+
 function kind(file: File): Mode | undefined {
   if (/^image\/(png|jpeg|webp)$/.test(file.type)) return 'image'
   if (/\.html?$/i.test(file.name) || file.type === 'text/html') return 'html'
@@ -114,6 +117,7 @@ async function read(mode: Mode, file: File) {
     throw new Error('파일 내용이나 크기를 확인하세요.')
   return value
 }
+
 export default function Direct() {
   const app = useApp()
   const [mode, change] = useState<Mode>('text')
@@ -129,6 +133,7 @@ export default function Direct() {
   const [error, warning] = useState('')
   const picker = useRef<HTMLInputElement>(null)
   const target = useRef<number | undefined>(undefined)
+
   function patch(next: Field[], section = mode) {
     warning('')
     write((all) => ({ ...all, [section]: next }))
@@ -250,20 +255,33 @@ export default function Direct() {
       }
       close={close}
       wide
+      contentClassName={classNames(
+        'w-[min(820px,94vw)]',
+        dragging && 'outline-3 outline-dashed -outline-offset-[6px] outline-accent',
+      )}
+      descriptionClassName={classNames(
+        '[@media(max-height:500px)]:hidden',
+        dragging && 'font-bold text-accent',
+      )}
+      bodyClassName="pb-4"
       footer={
-        <div className="direct-base">
-          {' '}
+        <div className="flex-none px-4 pb-3.5 min-[661px]:px-6 min-[661px]:pb-5">
           {error && (
-            <p className="direct-error" role="alert">
+            <p className="py-1.5 text-sm font-medium text-error" role="alert">
               {error}
             </p>
           )}
-          <div className="direct-footer">
-            <span>
+          <div className="direct-footer flex flex-wrap items-center justify-between gap-2 border-t border-line bg-panel pt-2.5 min-[661px]:pt-3.5 [@media(max-height:500px)]:justify-end">
+            <span className="flex min-w-[150px] flex-1 items-center gap-2 text-xs text-muted [word-break:keep-all] [@media(max-height:500px)]:hidden">
               <Monitor size={15} />
               지금은 이 탭에만 남습니다. 새로고침 전에 저장하거나 내보내세요.
             </span>
-            <button className="primary" disabled={ready.length < 2 || busy} onClick={start}>
+            <button
+              type="button"
+              className="primary max-[660px]:px-3 max-[660px]:text-sm"
+              disabled={ready.length < 2 || busy}
+              onClick={start}
+            >
               {busy ? '읽는 중…' : '비교 시작'}
               <ArrowRight size={16} />
             </button>
@@ -271,12 +289,14 @@ export default function Direct() {
         </div>
       }
     >
-      <div className={dragging ? 'direct dragging' : 'direct'} spellCheck={false}>
-        <div className="direct-toolbar">
-          <div className="seg">
+      <div className="flex flex-col gap-3.5" spellCheck={false}>
+        <div className="direct-toolbar flex flex-wrap items-center justify-between gap-2">
+          <div className="seg max-[660px]:flex-1 max-[660px]:justify-around">
             {modes.map(([id, label, I]) => (
               <button
+                type="button"
                 key={id}
+                className="max-[660px]:gap-1 max-[660px]:px-2 max-[660px]:text-[13px] max-[425px]:[&>svg]:hidden"
                 onClick={() => {
                   change(id)
                   warning('')
@@ -289,7 +309,12 @@ export default function Direct() {
               </button>
             ))}
           </div>
-          <button className="secondary small" disabled={busy} onClick={() => browse()}>
+          <button
+            type="button"
+            className="secondary small max-[425px]:px-2 max-[425px]:text-xs max-[425px]:[&>svg]:hidden"
+            disabled={busy}
+            onClick={() => browse()}
+          >
             <FolderOpen size={15} />
             파일 선택
           </button>
@@ -305,8 +330,8 @@ export default function Direct() {
             }}
           />
         </div>
-        <p className="sub">{options[mode].detail}</p>
-        <label className="field">
+        <p className="sub -mt-1">{options[mode].detail}</p>
+        <label className="field flex-none">
           비교할 주제
           <input
             autoComplete="off"
@@ -316,11 +341,21 @@ export default function Direct() {
             maxLength={150}
           />
         </label>
-        <div className="direct-grid">
+        <div className="direct-grid grid grid-cols-1 gap-3 min-[661px]:grid-cols-2">
           {fields.map(({ id, value, name }, i) => (
-            <div className="direct-draft" key={id}>
-              <div className="direct-head">
-                <b>{letter(i)}</b>
+            <div
+              className="rounded-[15px] border border-edge bg-panel px-3 pt-1.5 pb-2 transition-colors focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/15 hover:border-edge-strong"
+              key={id}
+            >
+              <div className="flex items-center gap-1.5 border-b border-line pt-0.5 pb-2">
+                <b
+                  className={classNames(
+                    'grid h-6.5 w-6.5 flex-none place-items-center rounded-sm text-xs font-bold',
+                    i % 2 === 0 ? 'bg-accent-soft text-link' : 'bg-good-bg text-good',
+                  )}
+                >
+                  {letter(i)}
+                </b>
                 <input
                   type="text"
                   maxLength={100}
@@ -328,6 +363,7 @@ export default function Direct() {
                   aria-label={letter(i) + ' 이름'}
                   disabled={busy}
                   placeholder="시안 이름"
+                  className="w-full min-w-0 border-0 bg-transparent p-1 text-base leading-normal font-semibold text-ink sm:text-sm"
                   value={name}
                   onChange={(e) => item(i, { name: e.target.value })}
                 />
@@ -348,13 +384,14 @@ export default function Direct() {
               </div>
               {mode === 'image' ? (
                 <button
+                  type="button"
                   disabled={busy}
                   aria-label={letter(i) + ' 이미지 선택'}
-                  className="direct-photo"
+                  className="mt-2.5 flex h-[166px] w-full items-center justify-center gap-1.5 rounded-sm bg-soft text-sm text-muted transition-colors hover:bg-surface-hover hover:text-ink"
                   onClick={() => browse(i)}
                 >
                   {value ? (
-                    <img alt={letter(i) + ' 미리보기'} src={value} />
+                    <img className="h-full w-full object-contain" alt={letter(i) + ' 미리보기'} src={value} />
                   ) : (
                     <>
                       <Images size={20} />
@@ -364,7 +401,10 @@ export default function Direct() {
                 </button>
               ) : (
                 <textarea
-                  className={mode}
+                  className={classNames(
+                    'block h-[105px] min-h-[84px] w-full min-w-0 resize-y border-0 bg-transparent px-1 pt-2.5 text-base leading-relaxed font-normal text-ink sm:text-sm min-[661px]:h-[166px] min-[661px]:min-h-[110px]',
+                    mode === 'html' && 'font-mono sm:text-[13px]',
+                  )}
                   disabled={busy}
                   aria-label={letter(i) + ' 내용'}
                   maxLength={limits[mode]}
@@ -376,8 +416,9 @@ export default function Direct() {
             </div>
           ))}
         </div>
-        <div className="direct-toolbar">
+        <div className="direct-toolbar flex flex-wrap items-center justify-between gap-2">
           <button
+            type="button"
             className="secondary small"
             disabled={busy || fields.length >= 6}
             onClick={() => patch([...fields, fresh()])}
@@ -385,7 +426,7 @@ export default function Direct() {
             <Plus size={16} />
             후보 추가
           </button>
-          <span className="muted" role="status">
+          <span className="muted text-[13px] tabular-nums" role="status">
             {ready.length}개 준비됨
           </span>
         </div>

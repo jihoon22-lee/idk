@@ -7,6 +7,7 @@ import { Modal, clean, useLeaveWarning } from './common.tsx'
 import { useApp } from './state.tsx'
 import { PreviewFrame } from './Preview.tsx'
 import type { Request } from './Composer.tsx'
+import { btn, ui } from './ui/primitives.tsx'
 
 type Inputs = { text?: string; color?: string; background?: string; radius?: number; component?: string }
 type Props = {
@@ -146,18 +147,22 @@ export default function ScreenEditor({ c, a, target, save, ask, close }: Props) 
         if (!pending && (!dirty || confirm('수정한 화면과 요청을 저장하지 않고 닫을까요?'))) close()
       }}
     >
-      <div className="form-stack">
-        <p className="sub">
-          선택한 요소　<code>{clean(target.selector, 95)}</code>
+      <div className="flex flex-col gap-4">
+        <p className="text-[13px] text-muted">
+          선택한 요소　
+          <code className="rounded-xs border border-line bg-soft px-1.5 py-0.5 font-mono text-xs text-ink">
+            {clean(target.selector, 95)}
+          </code>
         </p>
         {unavailable ? (
-          <div className="notice">{unavailable}</div>
+          <div className={ui.notice}>{unavailable}</div>
         ) : (
           <>
             {!!components.length && (
-              <label className="field">
+              <label className="flex flex-col gap-1.5 text-[13px] font-semibold text-ink">
                 다른 시안의 요소 가져오기
                 <select
+                  className={ui.select + ' w-full font-normal'}
                   value={form.component ?? ''}
                   onChange={(e) => set(e.target.value ? { component: e.target.value } : {})}
                 >
@@ -174,69 +179,74 @@ export default function ScreenEditor({ c, a, target, save, ask, close }: Props) 
               </label>
             )}
             {piece ? (
-              <p className="notice">
+              <p className={ui.notice}>
                 요소 구조를 복사하고 이 화면의 스타일을 적용합니다. 동작과 원래 스타일도 옮기려면 아래에서 AI
                 조합을 요청하세요.
               </p>
             ) : (
               <>
                 {canType(reference) && (
-                  <label className="field">
+                  <label className="flex flex-col gap-1.5 text-[13px] font-semibold text-ink">
                     표시할 문구
                     <input
+                      className={ui.input + ' font-normal'}
                       maxLength={3000}
                       value={form.text ?? formText}
                       onChange={(e) => set({ ...form, text: e.target.value })}
                     />
                   </label>
                 )}
-                <div className="screen-props">
-                  <label>
+                <div className="flex items-center flex-wrap gap-x-4.5 gap-y-2 text-[13px] font-semibold text-ink">
+                  <label className="flex items-center gap-2">
                     글자색
                     <input
                       type="color"
+                      className="w-10 h-7.5 rounded-xs border border-edge bg-panel p-0.5 cursor-pointer"
                       value={form.color ?? '#22212b'}
                       onChange={(e) => set({ ...form, color: e.target.value })}
                     />
                   </label>
-                  <label>
+                  <label className="flex items-center gap-2">
                     배경색
                     <input
                       type="color"
+                      className="w-10 h-7.5 rounded-xs border border-edge bg-panel p-0.5 cursor-pointer"
                       value={form.background ?? '#ffffff'}
                       onChange={(e) => set({ ...form, background: e.target.value })}
                     />
                   </label>
-                  <label>
+                  <label className="flex items-center gap-2">
                     모서리{' '}
                     <input
                       type="range"
+                      className="w-28 cursor-pointer accent-accent"
                       min={0}
                       max={64}
                       value={form.radius ?? 0}
                       onChange={(e) => set({ ...form, radius: Number(e.target.value) })}
                     />
-                    {form.radius ?? '–'} px
+                    <span className="tabular-nums text-body font-medium">{form.radius ?? '–'} px</span>
                   </label>
                 </div>
               </>
             )}
             {modified ? (
-              <div className="edit-screen-preview">
+              <div className="flex flex-col h-[clamp(160px,32dvh,400px)] overflow-hidden rounded-md border border-line">
                 <PreviewFrame html={modified} />
               </div>
             ) : (
-              <div role="alert" className="notice">
+              <div role="alert" className={ui.noticeError}>
                 복사할 수 없는 요소입니다.
               </div>
             )}
-            <div className="row">
-              <button className="ghost small" onClick={() => set({})}>
+            <div className="flex items-center justify-between gap-2">
+              <button type="button" className={btn('ghost', 'sm')} onClick={() => set({})}>
                 <RotateCcw size={14} />
                 되돌리기
               </button>
               <button
-                className="primary small"
+                type="button"
+                className={btn('primary', 'sm', 'primary')}
                 disabled={!modified || !isChanged || pending}
                 onClick={() => {
                   const latest =
@@ -259,16 +269,21 @@ export default function ScreenEditor({ c, a, target, save, ask, close }: Props) 
           </>
         )}
         {!hits.length && (
-          <div className="inline screen-feedback">
+          <div className="flex items-center gap-2 pt-3.5 border-t border-line">
             <input
-              className="input"
+              className={ui.input + ' flex-1 min-w-0'}
               aria-label="부분 수정 요청"
               placeholder="이 부분을 AI로 바꾸려면 적어주세요."
               value={note}
               maxLength={12000}
               onChange={(e) => request(e.target.value)}
             />
-            <button className="secondary small" disabled={!note.trim() && !piece} onClick={send}>
+            <button
+              type="button"
+              className={btn('secondary', 'sm', 'shrink-0')}
+              disabled={!note.trim() && !piece}
+              onClick={send}
+            >
               {piece ? 'AI 조합' : 'AI 수정'}
               <ArrowRight size={14} />
             </button>

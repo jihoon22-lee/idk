@@ -15,8 +15,9 @@ import {
 } from 'lucide-react'
 import type { Artifact, Chart, Constraint, Workspace } from '@idk/contracts'
 import { handoff, markdownFor } from '@idk/engine'
-import { IconButton, Menu, Modal, clean, saveFile, useLeaveWarning } from './common.tsx'
+import { classNames, Menu, Modal, clean, saveFile, useLeaveWarning } from './common.tsx'
 import { useApp } from './state.tsx'
+import { btn, ui } from './ui/primitives.tsx'
 
 function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) => void }) {
   const [column, select] = useState(1)
@@ -44,21 +45,26 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
     edit(false)
   }
   return (
-    <div className={'result-table' + (editing ? ' editing' : '')}>
+    <div className="my-2">
       {onChange && (
-        <div className="row">
-          <b>{weights ? '판단 기준' : '데이터'}</b>
-          <button className="ghost small" onClick={() => (editing ? save() : edit(true))}>
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <b className="text-sm font-semibold text-ink">{weights ? '판단 기준' : '데이터'}</b>
+          <button
+            type="button"
+            className={btn('ghost', 'sm')}
+            onClick={() => (editing ? save() : edit(true))}
+          >
             {editing ? '새 버전으로 저장' : '표 편집'}
           </button>
         </div>
       )}
       {weights &&
         columns.slice(1).map((c, i) => (
-          <label key={i} className="weight">
-            {c}
+          <label key={i} className="flex items-center justify-between gap-2.5 my-2 text-[13px] text-ink">
+            <span>{c}</span>
             <input
               type="range"
+              className="w-[45%] ml-auto cursor-pointer accent-accent"
               min="0"
               max={Math.max(5, table.weights?.[i] ?? 1)}
               step="1"
@@ -69,15 +75,19 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
                 set(w)
               }}
             />
-            <b>{weights[i] ?? 1}</b>
+            <b className="tabular-nums min-w-5 text-right">{weights[i] ?? 1}</b>
           </label>
         ))}
       {weights && onChange && JSON.stringify(table.weights) !== JSON.stringify(weights) && !editing && (
-        <button className="textlink" onClick={save}>
+        <button
+          type="button"
+          className="text-[13px] font-semibold text-link hover:underline mt-1 mb-2"
+          onClick={save}
+        >
           현재 가중치로 저장
         </button>
       )}
-      <div className="result-scroll">
+      <div className="overflow-auto max-w-full my-4 [&_td:not(:first-child)]:text-right">
         <table>
           <thead>
             <tr>
@@ -85,6 +95,7 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
                 <th key={i}>
                   {editing ? (
                     <input
+                      className="min-w-[72px] w-full px-2 py-1 rounded-xs border border-edge bg-panel text-[13px] text-ink"
                       aria-label={'열 ' + (i + 1)}
                       value={name}
                       onChange={(e) => fields(columns.map((v, j) => (j === i ? e.target.value : v)))}
@@ -104,6 +115,7 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
                   <td key={i}>
                     {editing ? (
                       <input
+                        className="min-w-[72px] w-full px-2 py-1 rounded-xs border border-edge bg-panel text-[13px] text-ink"
                         value={cell}
                         aria-label={columns[i] + ' ' + (k + 1)}
                         onChange={(e) =>
@@ -121,9 +133,15 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
                 ))}
                 {editing && (
                   <td>
-                    <IconButton label="행 삭제" onClick={() => write(rows.filter((_, j) => j !== k))}>
+                    <button
+                      type="button"
+                      className={ui.iconBtnSm}
+                      aria-label="행 삭제"
+                      title="행 삭제"
+                      onClick={() => write(rows.filter((_, j) => j !== k))}
+                    >
                       <Trash2 size={14} />
-                    </IconButton>
+                    </button>
                   </td>
                 )}
               </tr>
@@ -132,12 +150,17 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
         </table>
       </div>
       {editing && (
-        <div className="row">
-          <button className="ghost small" onClick={() => write([...rows, columns.map(() => '')])}>
-            <Plus size={13} />행 추가
+        <div className="flex items-center justify-between gap-2 my-2">
+          <button
+            type="button"
+            className={btn('ghost', 'sm')}
+            onClick={() => write([...rows, columns.map(() => '')])}
+          >
+            <Plus size={14} />행 추가
           </button>
           <button
-            className="ghost small"
+            type="button"
+            className={btn('ghost', 'sm')}
             onClick={() => {
               edit(false)
               write(table.rows)
@@ -150,14 +173,14 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
         </div>
       )}
       {!editing && nums.some(Number.isFinite) && (
-        <div className="bar-list">
-          <div className="row">
-            <ChartColumn size={16} />
+        <div className="bar-list border border-line bg-panel rounded-md p-3.5 my-3.5">
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <ChartColumn size={16} className="text-muted shrink-0" />
             {!weights ? (
               <select
                 value={column}
                 aria-label="차트 기준"
-                className="flat-select"
+                className={ui.select + ' w-auto max-w-[85%]'}
                 onChange={(e) => select(Number(e.target.value))}
               >
                 {columns.slice(1).map((col, k) => (
@@ -167,24 +190,27 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
                 ))}
               </select>
             ) : (
-              <b>가중 평균</b>
+              <b className="text-[13px] font-semibold text-ink">가중 평균</b>
             )}
           </div>
           {nums.slice(0, 30).map((v, i) => (
-            <div key={i} className="bar-line">
-              <span>{rows[i][0]}</span>
-              <div>
+            <div key={i} className="grid items-center gap-2.5 grid-cols-[24%_1fr_20%] text-xs my-2">
+              <span className="truncate text-body">{rows[i][0]}</span>
+              <div className="rounded-full bg-inset overflow-hidden">
                 <i
+                  className="block h-2.5 rounded-full bg-solid transition-[width] duration-200"
                   style={{
                     width: (Number.isFinite(v) ? Math.abs(v / max) * 100 : 0) + '%',
-                    background: v < 0 ? '#cf7367' : undefined,
+                    background: v < 0 ? 'var(--idk-error)' : undefined,
                   }}
                 />
               </div>
-              <b>{Number.isFinite(v) ? Number(v.toFixed(2)).toLocaleString() : '—'}</b>
+              <b className="text-right tabular-nums text-ink">
+                {Number.isFinite(v) ? Number(v.toFixed(2)).toLocaleString() : '—'}
+              </b>
             </div>
           ))}
-          {rows.length > 30 && <small>처음 30개 항목 표시</small>}
+          {rows.length > 30 && <small className="text-xs text-muted">처음 30개 항목 표시</small>}
         </div>
       )}
     </div>
@@ -216,7 +242,7 @@ export function ExportMenu({
       align="end"
       trigger={
         child ?? (
-          <button className="secondary small">
+          <button type="button" className={btn('secondary', 'sm')}>
             <Download size={14} />
             내보내기
             <ChevronDown size={12} />
@@ -227,7 +253,7 @@ export function ExportMenu({
       options={[
         {
           label: '구현 요청 복사',
-          icon: <Copy />,
+          icon: <Copy size={16} />,
           run: () =>
             app.safe(async () => {
               await navigator.clipboard.writeText(handoff(state, a))
@@ -236,15 +262,15 @@ export function ExportMenu({
         },
         {
           label: 'Markdown 문서',
-          icon: <Download />,
+          icon: <Download size={16} />,
           run: () => saveFile(a.title + '.md', md, 'text/markdown;charset=utf-8'),
         },
         {
           label: 'JSON 데이터',
-          icon: <FileJson />,
+          icon: <FileJson size={16} />,
           run: () => saveFile(a.title + '.json', JSON.stringify(a, null, 2), 'application/json'),
         },
-        { label: '소스·명세 ZIP', icon: <ArrowDownToLine />, run: () => app.safe(download) },
+        { label: '소스·명세 ZIP', icon: <ArrowDownToLine size={16} />, run: () => app.safe(download) },
       ]}
     />
   )
@@ -275,7 +301,7 @@ export function EditDocument({
       wide
     >
       <form
-        className="form-stack"
+        className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault()
           pending(true)
@@ -298,26 +324,47 @@ export function EditDocument({
           })
         }}
       >
-        <label className="field">
+        <label className="flex flex-col gap-1.5 text-[13px] font-semibold text-ink">
           제목
-          <input required maxLength={240} value={title} onChange={(e) => t(e.target.value)} />
+          <input
+            className={ui.input + ' font-normal'}
+            required
+            maxLength={240}
+            value={title}
+            onChange={(e) => t(e.target.value)}
+          />
         </label>
-        <label className="field">
+        <label className="flex flex-col gap-1.5 text-[13px] font-semibold text-ink">
           요약
-          <textarea value={summary} maxLength={7000} onChange={(e) => s(e.target.value)} />
+          <textarea
+            className={ui.input + ' font-normal min-h-18 resize-y'}
+            value={summary}
+            maxLength={7000}
+            onChange={(e) => s(e.target.value)}
+          />
         </label>
-        <label className="field">
+        <label className="flex flex-col gap-1.5 text-[13px] font-semibold text-ink">
           본문 · Markdown
-          <textarea rows={12} maxLength={300000} value={body} onChange={(e) => b(e.target.value)} />
+          <textarea
+            className={ui.input + ' font-normal resize-y'}
+            rows={12}
+            maxLength={300000}
+            value={body}
+            onChange={(e) => b(e.target.value)}
+          />
         </label>
         {error && (
-          <p role="alert" className="notice">
+          <p role="alert" className={ui.noticeError}>
             {error}
           </p>
         )}
-        <div className="row">
-          <span className="sub">원래 버전도 남습니다.</span>
-          <button className="primary" disabled={saving || !title.trim()}>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[13px] text-muted">원래 버전도 남습니다.</span>
+          <button
+            type="submit"
+            className={btn('primary', 'md', 'primary')}
+            disabled={saving || !title.trim()}
+          >
             새 버전으로 저장
           </button>
         </div>
@@ -361,7 +408,7 @@ export default function DocumentView({
     }
   }, [a])
   return (
-    <div className="document">
+    <div className="document relative flex-1 min-h-0 overflow-y-auto [scrollbar-width:thin]">
       <div className="paper" ref={paper} onPointerDown={() => set('')}>
         <h1>{a.title}</h1>
         <p className="lede">{a.summary}</p>
@@ -370,40 +417,54 @@ export default function DocumentView({
         )}
         <Prose text={a.markdown} />
         {a.sources.length > 0 && (
-          <div className="refs">
+          <div className="border-t border-line mt-8 pt-1">
             <h3>참고한 자료</h3>
             {a.sources.map((s, i) => (
-              <div key={i}>
-                <a href={s.url} target="_blank" rel="noopener noreferrer">
-                  {s.title} <ExternalLink size={12} />
+              <div key={i} className="my-2">
+                <a
+                  href={s.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1"
+                >
+                  {s.title} <ExternalLink size={12} className="inline-block" />
                 </a>
-                {s.quote && <p>{s.quote}</p>}
+                {s.quote && <p className="text-[13px] text-muted mt-1">{s.quote}</p>}
               </div>
             ))}
           </div>
         )}
         {!!a.parts.length && (
-          <div className="parts">
+          <div className="border-t border-line mt-8 pt-1">
             <h3>이어갈 수 있는 요소</h3>
-            {a.parts.map((p, i) => (
-              <button
-                className={state.pins.some((v) => v.value === p.value) ? 'kept' : ''}
-                onClick={() => pin(p)}
-                key={i}
-              >
-                <Pin size={14} />
-                <span>
-                  <b>{p.label}</b> {p.value}
-                </span>
-              </button>
-            ))}
+            {a.parts.map((p, i) => {
+              const kept = state.pins.some((v) => v.value === p.value)
+              return (
+                <button
+                  type="button"
+                  className={classNames(
+                    'flex items-start gap-2 w-full text-left rounded-sm px-2 py-2 text-[13px] transition-colors',
+                    kept
+                      ? 'bg-accent-soft text-link font-medium'
+                      : 'text-body hover:bg-accent-soft hover:text-link',
+                  )}
+                  onClick={() => pin(p)}
+                  key={i}
+                >
+                  <Pin size={14} className="mt-1 shrink-0" />
+                  <span>
+                    <b className="mr-1.5">{p.label}</b> {p.value}
+                  </span>
+                </button>
+              )
+            })}
           </div>
         )}
       </div>
       {excerpt && (
         <button
           type="button"
-          className="pin-quote"
+          className="pin-quote sticky bottom-3 z-1 mx-auto -mt-9 mb-1.5 flex items-center gap-1.5 w-max max-w-full rounded-sm bg-dark-btn text-dark-btn-ink px-3 py-1.5 text-xs font-medium shadow-pop hover:bg-dark-btn-hover"
           onClick={() => {
             pin({ label: '문장', value: excerpt })
             set('')

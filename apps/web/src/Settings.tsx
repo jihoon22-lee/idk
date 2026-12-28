@@ -33,13 +33,16 @@ function ListProvider({ p }: { p: Connection }) {
     reasoning: '추론 강도',
   }
   return (
-    <div className="provider">
-      <Cpu size={18} />
-      <div className="flex-1">
-        <strong>{p.name}</strong> <small>· {locationLabel(p.via)}</small>
-        <small>{p.models.join(', ') || '등록된 모델 없음'}</small>
+    <div className="provider flex min-w-0 items-center gap-3 border-b border-line pb-3 text-sm break-words">
+      <Cpu size={18} className="text-muted" />
+      <div className="min-w-0 flex-1">
+        <strong className="font-semibold text-ink">{p.name}</strong>{' '}
+        <small className="inline text-xs font-normal text-muted">· {locationLabel(p.via)}</small>
+        <small className="block text-xs font-normal leading-relaxed text-muted">
+          {p.models.join(', ') || '등록된 모델 없음'}
+        </small>
         {p.available && (
-          <small>
+          <small className="block text-xs font-normal leading-relaxed text-muted">
             {Object.entries(labels)
               .filter(([k]) => p.capabilities[k as keyof typeof labels])
               .map(([, v]) => v)
@@ -51,6 +54,7 @@ function ListProvider({ p }: { p: Connection }) {
     </div>
   )
 }
+
 export default function SettingsModal() {
   const app = useApp()
   const isProject = app.page === 'workspace' && !!app.project
@@ -88,9 +92,14 @@ export default function SettingsModal() {
   }
   return (
     <Modal title="설정" close={close} wide>
-      <div className="seg full settings-views">
+      <div
+        role="group"
+        aria-label="설정 섹션"
+        className="seg full settings-views max-[580px]:[&>button]:px-1 max-[580px]:[&>button]:text-xs"
+      >
         {(['연결', '실행', '내 선호', '파일', '사용량'] as const).map((t) => (
           <button
+            type="button"
             key={t}
             aria-pressed={t === tab}
             onClick={() => setTab(t)}
@@ -104,8 +113,9 @@ export default function SettingsModal() {
       {tab === '연결' && (
         <div className="form-stack">
           <div className="row">
-            <strong>AI 연결</strong>
+            <strong className="font-semibold text-ink">AI 연결</strong>
             <button
+              type="button"
               className="ghost small"
               onClick={() =>
                 app.safe(async () => {
@@ -131,14 +141,15 @@ export default function SettingsModal() {
           {active.map((c) => (
             <ListProvider key={c.via + c.id} p={c} />
           ))}
-          <div className="setting-card">
-            <KeyRound size={18} />
-            <div className="flex-1">
-              <strong>OpenRouter</strong>
-              <p>내 계정에서 모델 사용을 승인합니다.</p>
+          <div className="setting-card flex min-w-0 items-center gap-3 rounded-[13px] border border-line bg-panel p-3.5 text-sm transition-colors hover:border-edge-strong">
+            <KeyRound size={18} className="text-muted" />
+            <div className="min-w-0 flex-1">
+              <strong className="font-semibold text-ink">OpenRouter</strong>
+              <p className="text-xs text-muted">내 계정에서 모델 사용을 승인합니다.</p>
             </div>
             {app.session.openrouter ? (
               <button
+                type="button"
                 className="secondary"
                 onClick={() =>
                   app.safe(async () => {
@@ -152,6 +163,7 @@ export default function SettingsModal() {
               </button>
             ) : (
               <button
+                type="button"
                 className="secondary"
                 onClick={() =>
                   app.safe(async () => {
@@ -177,11 +189,11 @@ export default function SettingsModal() {
               </button>
             )}
           </div>
-          <div className="setting-card">
-            <Laptop size={18} />
-            <div className="flex-1">
-              <strong>개인 실행기</strong>
-              <p>
+          <div className="setting-card flex min-w-0 items-center gap-3 rounded-[13px] border border-line bg-panel p-3.5 text-sm transition-colors hover:border-edge-strong">
+            <Laptop size={18} className="text-muted" />
+            <div className="min-w-0 flex-1">
+              <strong className="font-semibold text-ink">개인 실행기</strong>
+              <p className="text-xs text-muted">
                 {app.options.runner.connected
                   ? app.options.runner.label +
                     ' · 연결됨' +
@@ -193,6 +205,7 @@ export default function SettingsModal() {
             </div>
             {app.options.runner.paired ? (
               <button
+                type="button"
                 className="secondary"
                 onClick={() =>
                   app.safe(async () => {
@@ -206,6 +219,7 @@ export default function SettingsModal() {
               </button>
             ) : (
               <button
+                type="button"
                 className="secondary"
                 onClick={() =>
                   app.safe(async () => {
@@ -220,12 +234,13 @@ export default function SettingsModal() {
           </div>
           {pair && (
             <div className="notice">
-              <strong>지금만 표시되는 개인 실행기 토큰</strong>
+              <strong className="text-ink">지금만 표시되는 개인 실행기 토큰</strong>
               <p>
                 실행기 환경에 IDK_SERVER를 {pair.origin}로 설정하고 IDK_RUNNER_TOKEN에 이 값을 지정한 뒤 pnpm
                 runner를 실행하세요. 이 값은 다른 사람에게 전달하지 마세요.
               </p>
               <button
+                type="button"
                 className="secondary"
                 onClick={() =>
                   app.safe(async () => {
@@ -272,7 +287,12 @@ export default function SettingsModal() {
             <span className="sub">
               {app.session.user?.email} · {app.session.mode === 'public' ? '개인 계정' : '셀프 호스팅'}
             </span>
-            <button className="ghost" disabled={app.saving > 0} onClick={() => app.safe(app.signOut)}>
+            <button
+              type="button"
+              className="ghost"
+              disabled={app.saving > 0}
+              onClick={() => app.safe(app.signOut)}
+            >
               로그아웃
             </button>
           </div>
@@ -316,7 +336,7 @@ export default function SettingsModal() {
           <p className="sub">
             사용할 수 없는 위치는 선택할 수 없습니다. 외부 모델에는 요청에 포함한 자료가 전달됩니다.
           </p>
-          <button className="primary" onClick={() => app.safe(save)}>
+          <button type="button" className="primary" onClick={() => app.safe(save)}>
             설정 저장
           </button>
         </div>
@@ -327,10 +347,11 @@ export default function SettingsModal() {
             내가 직접 승인한 조건만 저장합니다. 실행 설정에서 이 목록을 사용할지 선택할 수 있습니다.
           </p>
           {app.preferences.map((pref, i) => (
-            <div className="row divider-row" key={i}>
+            <div className="row border-b border-line pb-3 text-sm break-words" key={i}>
               <span>{pref}</span>
               <div className="inline">
                 <button
+                  type="button"
                   className="ghost small"
                   onClick={() => {
                     const updated = window.prompt('선호 수정', pref)
@@ -375,11 +396,20 @@ export default function SettingsModal() {
         <div>
           {!files.length && <Empty title="저장된 첨부 파일이 없습니다." />}
           {files.map((f) => (
-            <div className="list-row" key={f.id}>
-              <FileText size={17} />
-              <a className="flex-1 truncate" href={'/api/uploads/' + f.id} download={f.name}>
+            <div
+              className="flex w-full min-w-0 items-center gap-3 border-b border-line px-2 py-3 text-left text-sm"
+              key={f.id}
+            >
+              <FileText size={17} className="text-muted" />
+              <a
+                className="min-w-0 flex-1 truncate text-ink hover:text-link"
+                href={'/api/uploads/' + f.id}
+                download={f.name}
+              >
                 {f.name}
-                <small>{Math.ceil(f.size / 1024)} KB</small>
+                <small className="block text-xs font-normal leading-relaxed text-muted">
+                  {Math.ceil(f.size / 1024)} KB
+                </small>
               </a>
               <IconButton
                 label="파일 삭제"
@@ -397,17 +427,17 @@ export default function SettingsModal() {
           ))}
         </div>
       )}
-      <div className="appearance-line">
+      <div className="mt-5 flex items-center justify-between gap-2 border-t border-line pt-4 text-sm font-semibold text-ink">
         <span>화면 모드</span>
         <Appearance />
       </div>
-      <div className="release-meta">
+      <div className="mt-4 text-center text-xs text-muted">
         idk v{RELEASE} · 프로토콜 {VERSION}
         {app.options.release && app.options.release !== RELEASE && (
-          <p>서버 v{app.options.release} · 저장 후 새로고침하세요.</p>
+          <p className="mt-1 text-error">서버 v{app.options.release} · 저장 후 새로고침하세요.</p>
         )}
         {app.options.runner.release && app.options.runner.release !== RELEASE && (
-          <p>개인 실행기 v{app.options.runner.release} · 설치 버전이 다릅니다.</p>
+          <p className="mt-1 text-error">개인 실행기 v{app.options.runner.release} · 설치 버전이 다릅니다.</p>
         )}
       </div>
     </Modal>
@@ -443,9 +473,9 @@ export function Login() {
           }
         }}
       >
-        <Brand large />
-        <h3>탐색을 이어가세요.</h3>
-        <p className="sub">
+        <Brand large className="mb-1 self-center" />
+        <h3 className="text-center text-[22px] font-bold tracking-tight text-ink">탐색을 이어가세요.</h3>
+        <p className="sub -mt-2 mb-0.5 text-center">
           {register
             ? '선택한 결과와 작업 이력을 내 공간에 저장합니다.'
             : '저장한 프로젝트와 AI 연결을 가져옵니다.'}
@@ -474,18 +504,18 @@ export function Login() {
           />
         </label>
         {err && (
-          <p role="alert" className="error">
+          <p role="alert" className="form-error">
             {err}
           </p>
         )}
-        <button className="primary" disabled={busy}>
+        <button className="primary mt-1 h-11" disabled={busy}>
           {busy ? '확인 중…' : register ? '계정 만들기' : '로그인'}
           <ArrowRight size={16} />
         </button>
         {app.session.canRegister && (
           <button
             type="button"
-            className="textlink"
+            className="textlink p-1 text-center"
             onClick={() => {
               choose(!register)
               error('')

@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { Columns2, List } from 'lucide-react'
 import { parsePatch } from 'diff'
+import { classNames } from '../common.tsx'
+import { btn, ui } from '../ui/primitives.tsx'
 
 type Line = { n: number; text: string }
 type Pair = { before?: Line; after?: Line; heading?: string; same?: boolean }
@@ -52,42 +54,82 @@ export default function DiffPane({ text, title }: { text: string; title: string 
   const lines = useMemo(() => text.split('\n'), [text])
   const paired = useMemo(() => (split ? rowsFor(text) : []), [split, text])
   const more = (paired.length || lines.length) > count
-  if (!text.trim()) return <div className="bld-empty">비교할 변경 사항이 없습니다.</div>
+  if (!text.trim())
+    return (
+      <div className="flex flex-col items-center justify-center h-full gap-2 p-5 text-center text-muted text-[13px]">
+        비교할 변경 사항이 없습니다.
+      </div>
+    )
   return (
-    <div className="bld-diff">
-      <div className="bld-between bld-diffbar">
-        <strong>{title}</strong>
-        <div className="bld-segment" role="group" aria-label="변경 표시 방식">
-          <button type="button" aria-pressed={!split} onClick={() => setSplit(false)}>
-            <List />
+    <div className="flex flex-col flex-1 min-h-0 min-w-0">
+      <div className="flex items-center justify-between flex-wrap gap-2 px-4 py-2.5 shrink-0 @max-[500px]:p-2">
+        <strong className="font-semibold text-[13px] text-ink">{title}</strong>
+        <div className={ui.segTrack} role="group" aria-label="변경 표시 방식">
+          <button
+            type="button"
+            className={ui.segItem + ' min-h-7 px-2.5 text-xs'}
+            aria-pressed={!split}
+            onClick={() => setSplit(false)}
+          >
+            <List size={14} />
             줄별
           </button>
-          <button type="button" aria-pressed={split} onClick={() => setSplit(true)}>
-            <Columns2 />
+          <button
+            type="button"
+            className={ui.segItem + ' min-h-7 px-2.5 text-xs'}
+            aria-pressed={split}
+            onClick={() => setSplit(true)}
+          >
+            <Columns2 size={14} />
             나란히
           </button>
         </div>
       </div>
-      <div className="bld-diffscroll" tabIndex={0} role="region" aria-label="코드 변경 내역">
+      <div
+        className="flex-1 min-h-0 overflow-auto border-t border-line bg-surface font-mono text-[12.5px] leading-[1.7] text-ink"
+        tabIndex={0}
+        role="region"
+        aria-label="코드 변경 내역"
+      >
         {split && !paired.length && (
-          <p className="bld-note">나란히 보기에 적합하지 않은 변경을 줄별로 표시합니다.</p>
+          <p className="px-3.5 py-2 text-xs text-muted font-sans break-keep">
+            나란히 보기에 적합하지 않은 변경을 줄별로 표시합니다.
+          </p>
         )}
         {paired.length > 0 ? (
-          <div className="bld-pairs">
+          <div>
             {paired.slice(0, count).map((r, i) =>
               r.heading !== undefined ? (
-                <div className="bld-diffhead" key={i}>
+                <div
+                  className="block px-3.5 bg-soft text-muted whitespace-pre-wrap [overflow-wrap:anywhere]"
+                  key={i}
+                >
                   {r.heading}
                 </div>
               ) : (
-                <div className="bld-pair" key={i}>
-                  <div className={r.same || !r.before ? '' : 'bld-removed'}>
-                    <small>{r.before?.n}</small>
-                    <pre>{r.before?.text}</pre>
+                <div className="grid grid-cols-2" key={i}>
+                  <div
+                    className={classNames('flex min-w-0', !r.same && r.before && 'bg-error-bg text-error')}
+                  >
+                    <small className="w-9 @max-[500px]:w-6.5 shrink-0 pr-2 @max-[500px]:pr-1 select-none text-right text-[11px] @max-[500px]:text-[10px] leading-[21px] text-muted border-r border-line">
+                      {r.before?.n}
+                    </small>
+                    <pre className="m-0 min-w-0 px-2 @max-[500px]:px-1.5 @max-[500px]:text-xs whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
+                      {r.before?.text}
+                    </pre>
                   </div>
-                  <div className={r.same || !r.after ? '' : 'bld-added'}>
-                    <small>{r.after?.n}</small>
-                    <pre>{r.after?.text}</pre>
+                  <div
+                    className={classNames(
+                      'flex min-w-0 border-l border-line',
+                      !r.same && r.after && 'bg-good-bg text-good',
+                    )}
+                  >
+                    <small className="w-9 @max-[500px]:w-6.5 shrink-0 pr-2 @max-[500px]:pr-1 select-none text-right text-[11px] @max-[500px]:text-[10px] leading-[21px] text-muted border-r border-line">
+                      {r.after?.n}
+                    </small>
+                    <pre className="m-0 min-w-0 px-2 @max-[500px]:px-1.5 @max-[500px]:text-xs whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
+                      {r.after?.text}
+                    </pre>
                   </div>
                 </div>
               ),
@@ -97,22 +139,27 @@ export default function DiffPane({ text, title }: { text: string; title: string 
           lines.slice(0, count).map((line, i) => (
             <pre
               key={i}
-              className={
+              className={classNames(
+                'm-0 px-3.5 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]',
                 /^(\+\+\+|---|@@|Index:|===)/.test(line)
-                  ? 'bld-diffhead'
+                  ? 'bg-soft text-muted'
                   : line.startsWith('+')
-                    ? 'bld-added'
+                    ? 'bg-good-bg text-good'
                     : line.startsWith('-')
-                      ? 'bld-removed'
-                      : ''
-              }
+                      ? 'bg-error-bg text-error'
+                      : '',
+              )}
             >
               {line || ' '}
             </pre>
           ))
         )}
         {more && (
-          <button type="button" className="bld-link" onClick={() => setCount((n) => n + 360)}>
+          <button
+            type="button"
+            className={btn('ghost', 'sm', 'text-link hover:text-link m-2')}
+            onClick={() => setCount((n) => n + 360)}
+          >
             변경 더 보기
           </button>
         )}

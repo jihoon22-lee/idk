@@ -15,7 +15,8 @@ import { createTwoFilesPatch } from 'diff'
 import { byId, contentOf, runFor } from '@idk/engine'
 import { isActive, type Artifact, type Job, type Payload } from '@idk/contracts'
 import type { BuildProps } from '../buildProps.ts'
-import { failText, Modal } from '../common.tsx'
+import { classNames, failText, Modal } from '../common.tsx'
+import { btn, ui } from '../ui/primitives.tsx'
 import { messages, sameFiles, sameSource, sourceOf } from './shared.ts'
 import EditorFiles from './EditorFiles.tsx'
 import DraftPreview from './DraftPreview.tsx'
@@ -24,7 +25,6 @@ import DiffPane from './DiffPane.tsx'
 import { ApplyDialog, Results } from './Results.tsx'
 import Publication from './Publication.tsx'
 import SourcePicker from './SourcePicker.tsx'
-import './build.css'
 
 const panels = [
   ['code', '코드', Code2],
@@ -202,12 +202,24 @@ function BuildSession(props: BuildProps) {
     }
   }
 
+  const dotTone =
+    output?.error || job?.error || job?.status === 'failed'
+      ? 'bg-error'
+      : job?.status === 'unknown'
+        ? 'bg-caution'
+        : job?.status === 'succeeded'
+          ? 'bg-good'
+          : 'bg-muted'
+
   return (
-    <section className="bld-root" aria-label="후보 개발">
-      <header className="bld-top">
+    <section
+      className="@container flex flex-1 flex-col w-full h-full min-h-0 min-w-0 overflow-hidden bg-surface text-[13px] leading-relaxed text-ink"
+      aria-label="후보 개발"
+    >
+      <header className="flex items-center justify-between gap-2.5 min-w-0 px-4.5 pt-3 pb-1.5 @max-[500px]:px-2.5 @max-[500px]:pt-2 @max-[500px]:pb-1 @max-[500px]:gap-1.5">
         <button
           type="button"
-          className="bld-source-link"
+          className="inline-flex items-center justify-start gap-1.5 min-w-0 shrink rounded-sm px-2 py-1.5 -ml-2 min-h-8 text-[13px] font-semibold text-ink hover:bg-surface-hover transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
           title={source?.ref ?? '프로젝트 연결'}
           onClick={() =>
             dirty
@@ -218,80 +230,84 @@ function BuildSession(props: BuildProps) {
           }
           disabled={running || changing}
         >
-          <FolderOpen />
-          <span>{source?.ref ?? '프로젝트 연결'}</span>
+          <FolderOpen size={16} className="text-muted shrink-0" />
+          <span className="truncate">{source?.ref ?? '프로젝트 연결'}</span>
         </button>
-        <div className="bld-actions">
+        <div className="flex items-center justify-end shrink-0 flex-wrap gap-1.5 @max-[500px]:gap-1">
           {pane === 'code' && Object.hasOwn(files, 'index.html') && (
             <button
-              className="bld-icon"
+              className={ui.iconBtnSm}
               type="button"
               title="실시간 미리보기"
               aria-label="실시간 미리보기"
               aria-pressed={live}
               onClick={() => setLive(!live)}
             >
-              <Monitor />
+              <Monitor size={16} />
             </button>
           )}
           {output && (
             <button
-              className="bld-icon"
+              className={ui.iconBtnSm}
               type="button"
               title="실행한 소스 ZIP 다운로드"
               aria-label="실행한 소스 ZIP 다운로드"
               disabled={downloading}
               onClick={() => void download()}
             >
-              {downloading ? <LoaderCircle className="bld-turn" /> : <Download />}
+              {downloading ? <LoaderCircle size={16} className="spin" /> : <Download size={16} />}
             </button>
           )}
           {dirty ? (
             <button
-              className="bld-btn bld-primary"
+              className={btn('primary', 'sm', 'primary min-h-9 @max-[500px]:px-2.5')}
               type="button"
               onClick={() => void save()}
               disabled={saving || changing || running}
             >
-              <Save />새 버전 저장
+              <Save size={15} />새 버전 저장
             </button>
           ) : (
             <button
-              className="bld-btn bld-primary"
+              className={btn('primary', 'sm', 'primary min-h-9 @max-[500px]:px-2.5')}
               type="button"
               disabled={running || changing || saving || (!source && !Object.keys(files).length)}
               onClick={openRun}
             >
-              {running ? <LoaderCircle className="bld-turn" /> : <Play />}
+              {running ? <LoaderCircle size={15} className="spin" /> : <Play size={15} />}
               {running ? '실행 중' : '빌드 · 테스트'}
             </button>
           )}
         </div>
       </header>
-      <nav className="bld-tabs" aria-label="개발 작업 보기">
+      <nav
+        className="flex items-center gap-5 px-4.5 overflow-x-auto border-b border-line shrink-0 [scrollbar-width:thin] @max-[500px]:gap-0 @max-[500px]:justify-between @max-[500px]:px-2.5"
+        aria-label="개발 작업 보기"
+      >
         {panels.map(([id, name, Icon]) => (
           <button
             key={id}
             type="button"
+            className="relative inline-flex items-center justify-center shrink-0 gap-1.5 min-h-[42px] py-2 text-[13px] font-medium whitespace-nowrap text-muted border-0 rounded-none bg-transparent transition-colors hover:text-ink aria-pressed:text-link aria-pressed:font-semibold aria-pressed:shadow-[inset_0_-2px_0_var(--idk-accent)] disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-offset-[-2px] @max-[500px]:text-xs @max-[500px]:gap-1"
             onClick={() => tab(id)}
             aria-pressed={id === pane}
             disabled={id === 'preview' && !output?.preview}
           >
-            <Icon />
+            <Icon size={15} className="shrink-0 @max-[500px]:hidden" />
             {name}
             {id === 'results' && job && (
-              <i className={output?.error || job.error ? 'bld-dot bld-dot-warn' : 'bld-dot'} />
+              <i aria-hidden="true" className={classNames('w-1.5 h-1.5 rounded-full -ml-0.5', dotTone)} />
             )}
           </button>
         ))}
       </nav>
       {output && !validRun && pane !== 'code' && (
-        <div className="bld-banner">
+        <div className="px-4.5 py-2.5 text-xs leading-normal text-caution bg-caution-bg border-b border-caution/20">
           입력이나 실행 위치가 변경됐습니다. 이전 결과는 원본에 적용할 수 없습니다.
         </div>
       )}
       {pane === 'code' && (
-        <div className="bld-code-layout">
+        <div className="flex flex-1 min-w-0 min-h-0 @max-[820px]:flex-col">
           <EditorFiles
             files={files}
             identity={candidate.id}
@@ -335,8 +351,8 @@ function BuildSession(props: BuildProps) {
             }
           />
           {output && (
-            <footer className="bld-bottom">
-              <span role="status">
+            <footer className="flex items-center justify-between gap-2.5 min-w-0 px-4.5 py-2.5 @max-[500px]:px-2.5 text-xs text-muted border-t border-line bg-surface">
+              <span role="status" className="min-w-0 [overflow-wrap:anywhere]">
                 {alreadyApplied
                   ? '원본에 반영한 파일 ' + applyJob!.result!.applied!.applied.length + '개'
                   : changing
@@ -355,7 +371,7 @@ function BuildSession(props: BuildProps) {
               {!alreadyApplied && sourceOf(job)?.kind === 'local' && (
                 <button
                   type="button"
-                  className="bld-btn bld-primary"
+                  className={btn('primary', 'sm', 'primary shrink-0')}
                   disabled={!canApply}
                   onClick={() => show('apply')}
                 >
@@ -368,12 +384,16 @@ function BuildSession(props: BuildProps) {
       )}
       {pane === 'preview' &&
         (output?.preview ? (
-          <div className="bld-preview">
-            {output.previewTruncated && <p className="bld-alert">일부 리소스를 표시하지 못했습니다.</p>}
+          <div className="flex flex-col flex-1 min-h-0 min-w-0">
+            {output.previewTruncated && (
+              <p className={ui.noticeError + ' m-3 mb-0'}>일부 리소스를 표시하지 못했습니다.</p>
+            )}
             {props.preview(output.preview)}
           </div>
         ) : (
-          <div className="bld-empty">미리볼 결과물이 없습니다.</div>
+          <div className="flex flex-col items-center justify-center h-full gap-2 p-5 text-center text-muted">
+            미리볼 결과물이 없습니다.
+          </div>
         ))}
       {dialog === 'source' && (
         <Modal title="프로젝트 연결" close={close}>

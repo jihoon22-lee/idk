@@ -22,7 +22,6 @@ import {
 import { api, jobs as fullHistory } from './api.ts'
 import { Modal, failText, saveFile } from './common.tsx'
 import { useApp } from './state.tsx'
-import './project-file.css'
 
 async function gather(project: Project, jobs: Job[], scope: FileScope, signal: AbortSignal) {
   const results = new Map<string, Artifact>()
@@ -56,6 +55,9 @@ async function gather(project: Project, jobs: Job[], scope: FileScope, signal: A
   }
   return writeProjectFile(project, scope, results)
 }
+
+const scopeBtnCls =
+  'flex flex-1 items-center justify-center gap-1.5 rounded-md border border-edge bg-panel px-2 py-3 text-sm font-semibold text-ink transition-colors hover:border-edge-strong hover:bg-surface-hover aria-pressed:border-accent aria-pressed:bg-accent-soft aria-pressed:text-link max-[440px]:text-[13px] max-[440px]:[&>svg]:hidden'
 
 export function ExportProject() {
   const app = useApp()
@@ -99,13 +101,15 @@ export function ExportProject() {
       description="선택한 범위의 문서, 시안, 코드, 선택과 메모를 하나의 idk 파일로 만듭니다."
       close={close}
     >
-      <div className="file-sheet">
-        <div className="file-summary">
-          <FileJson />
-          <strong>{project.title}.idk.json</strong>
+      <div className="flex flex-col gap-4">
+        <div className="flex items-center gap-2.5 rounded-md border border-line bg-soft p-3.5">
+          <FileJson size={20} className="text-accent" />
+          <strong className="text-[15px] font-semibold break-words text-ink">{project.title}.idk.json</strong>
         </div>
-        <div className="file-scopes">
+        <div className="flex items-center gap-2.5">
           <button
+            type="button"
+            className={scopeBtnCls}
             aria-pressed={scope === 'all'}
             disabled={busy}
             onClick={() => {
@@ -113,10 +117,12 @@ export function ExportProject() {
               warn('')
             }}
           >
-            <Layers />
-            전체 탐색<span>{rounds.length}개</span>
+            <Layers size={16} />
+            전체 탐색<span className="font-normal opacity-80">{rounds.length}개</span>
           </button>
           <button
+            type="button"
+            className={scopeBtnCls}
             aria-pressed={scope === 'current'}
             disabled={busy || rounds.length < 2}
             onClick={() => {
@@ -124,29 +130,43 @@ export function ExportProject() {
               warn('')
             }}
           >
-            <FileText />
+            <FileText size={16} />
             현재 탐색만
           </button>
         </div>
-        <p>
+        <p className="text-[13px] leading-relaxed break-words text-muted [word-break:keep-all]">
           실행 설정, 원본 연결, 대화, 첨부, 실행 이력과 개인 선호 설정은 제외합니다. 결과와 고정한 내용에
           민감한 정보가 있는지 확인하세요.
         </p>
-        <button className="primary" disabled={busy || !rounds.length} onClick={() => void download()}>
+        <button
+          type="button"
+          className="primary"
+          disabled={busy || !rounds.length}
+          onClick={() => void download()}
+        >
           <FileDown size={16} />
           {busy ? '파일 준비 중…' : 'idk 파일 저장'}
         </button>
-        {error && <p role="alert">{error}</p>}
-        <details>
-          <summary>
+        {error && (
+          <p role="alert" className="form-error">
+            {error}
+          </p>
+        )}
+        <details className="group border-t border-line pt-3.5">
+          <summary className="flex list-none items-center gap-2 text-[13px] font-medium text-muted after:ml-auto after:content-['+'] group-open:after:content-['−'] [&::-webkit-details-marker]:hidden">
             <FileArchive size={15} />
             실행 기록도 필요하다면
           </summary>
-          <p>
+          <p className="my-2.5 text-[13px] leading-relaxed text-muted [word-break:keep-all]">
             원래 요청, 실행 로그, 원본 경로 등 작업 기록 전체를 보관할 수 있습니다. 이 JSON은 다시 여는 용도로
             사용할 수 없습니다.
           </p>
-          <button className="secondary small" disabled={busy} onClick={() => void download(true)}>
+          <button
+            type="button"
+            className="secondary small"
+            disabled={busy}
+            onClick={() => void download(true)}
+          >
             <ArrowDownToLine size={15} />
             기록 포함 JSON 저장
           </button>
@@ -155,6 +175,7 @@ export function ExportProject() {
     </Modal>
   )
 }
+
 export function ImportProject() {
   const app = useApp()
   const [data, load] = useState<ReturnType<typeof readProjectFile>>()
@@ -191,11 +212,16 @@ export function ImportProject() {
       description="이 탭에 새 임시 사본으로 엽니다. 현재 프로젝트와 계정에는 변화가 없습니다."
       close={() => app.show(undefined)}
     >
-      <div className="file-sheet">
-        <button className="file-pick" disabled={busy} onClick={() => file.current?.click()}>
-          <FolderOpen size={23} />
+      <div className="flex flex-col gap-4">
+        <button
+          type="button"
+          className="flex flex-col items-center justify-center gap-2 rounded-md border-[1.5px] border-dashed border-accent-edge bg-accent-soft p-5 text-sm font-semibold text-ink transition-colors hover:border-accent hover:text-link"
+          disabled={busy}
+          onClick={() => file.current?.click()}
+        >
+          <FolderOpen size={23} className="text-accent" />
           <strong>{busy ? '파일 확인 중…' : data ? '다른 파일 선택' : '내 기기에서 선택'}</strong>
-          <span>.idk.json · 6MB 미만</span>
+          <span className="text-[13px] font-normal text-muted">.idk.json · 6MB 미만</span>
         </button>
         <input
           type="file"
@@ -209,24 +235,28 @@ export function ImportProject() {
             e.target.value = ''
           }}
         />
-        {error && <p role="alert">{error}</p>}
+        {error && (
+          <p role="alert" className="form-error">
+            {error}
+          </p>
+        )}
         {data && (
           <>
-            <div className="file-summary">
-              <FileJson />
-              <div>
-                <strong>{data.title}</strong>
-                <p>
+            <div className="flex items-center gap-2.5 rounded-md border border-line bg-soft p-3.5">
+              <FileJson size={20} className="text-accent" />
+              <div className="min-w-0">
+                <strong className="block text-[15px] font-semibold break-words text-ink">{data.title}</strong>
+                <p className="text-[13px] text-muted">
                   탐색 {rounds.length}개 · 결과 {candidates.length}개 · 고정 {data.state.pins.length}개
                 </p>
               </div>
             </div>
-            <p>
+            <p className="text-[13px] leading-relaxed break-words text-muted [word-break:keep-all]">
               저장한 결정과 메모를 함께 엽니다. 파일 속 실행 이력이나 원본 연결은 사용하지 않습니다.
               {candidates.some((c) => c.content?.files['index.html']) &&
                 ' HTML 화면은 격리된 미리보기에서 실행됩니다. 신뢰하는 시안인지 확인하세요.'}
             </p>
-            <button className="primary" onClick={open}>
+            <button type="button" className="primary" onClick={open}>
               이 탭에서 열기
               <ArrowRight size={16} />
             </button>

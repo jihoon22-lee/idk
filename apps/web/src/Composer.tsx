@@ -30,7 +30,7 @@ import {
 } from '@idk/contracts'
 import { activeRound, forgets, suggestFormat } from '@idk/engine'
 import { useApp } from './state.tsx'
-import { clean, Modal, Menu, routeName, selectDefault } from './common.tsx'
+import { clean, classNames, Modal, Menu, routeName, selectDefault } from './common.tsx'
 import Recovery from './Recovery.tsx'
 import * as api from './api.ts'
 const Plan = lazy(() => import('./Plan.tsx'))
@@ -54,6 +54,7 @@ export const formatIcon = {
 }
 const supported =
   'image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.pdf,.docx,.log,.xml,.ts,.tsx,.js,.jsx,.go,.py,.java,.c,.cpp,.rs,.css,.html,.sql,.yaml'
+
 // Keep unsubmitted input in the originating exploration. A late attachment upload
 // closes over its original key even after navigating to another round.
 function useRoundField<T>(key: string, initial: T) {
@@ -70,6 +71,7 @@ function useRoundField<T>(key: string, initial: T) {
   }
   return [get(values), set] as const
 }
+
 export default function Composer({
   nested = false,
   request,
@@ -172,7 +174,7 @@ export default function Composer({
   return (
     <>
       <div
-        className={'composer ' + (nested ? 'mini ' : '') + (drop ? 'dropping' : '')}
+        className={classNames('composer', nested && 'mini', drop && 'dropping')}
         onDragOver={(e) => {
           e.preventDefault()
           dropping(true)
@@ -187,20 +189,24 @@ export default function Composer({
         {(files.length > 0 || urls.length > 0 || uploading) && (
           <div className="attachment-strip">
             {files.map((f) => (
-              <button key={f.id} onClick={() => setFiles((old) => old.filter((v) => v.id !== f.id))}>
+              <button
+                type="button"
+                key={f.id}
+                onClick={() => setFiles((old) => old.filter((v) => v.id !== f.id))}
+              >
                 <Paperclip size={13} />
                 {clean(f.name, 23)}
                 <X size={13} />
               </button>
             ))}
             {urls.map((u) => (
-              <button key={u} onClick={() => setUrls((old) => old.filter((v) => v !== u))}>
+              <button type="button" key={u} onClick={() => setUrls((old) => old.filter((v) => v !== u))}>
                 <Link2 size={13} />
                 {new URL(u).hostname}
                 <X size={13} />
               </button>
             ))}
-            {uploading && <LoaderCircle size={17} className="spin" />}
+            {uploading && <LoaderCircle size={17} className="spin text-accent" />}
           </div>
         )}
         <textarea
@@ -248,7 +254,7 @@ export default function Composer({
           <Menu
             trigger={
               <button className="add-attach" aria-label="자료 추가" type="button">
-                <Plus size={20} />
+                <Plus size={19} />
               </button>
             }
             options={[
@@ -323,7 +329,7 @@ export default function Composer({
             disabled={uploading}
             onClick={submit}
           >
-            <ArrowUp size={22} />
+            <ArrowUp size={21} />
           </button>
         </div>
       </div>

@@ -236,7 +236,7 @@ export default function Plan({
         {proposing ? (
           <div className="notice">
             <span className="inline">
-              <Sparkles size={16} />
+              <Sparkles size={16} className="text-accent" />
               {routeName(ds[0].route, app.options)} · 요청 분석과 방향 추천 1회
             </span>
           </div>
@@ -310,21 +310,28 @@ export default function Plan({
                 </select>
               </label>
             </div>
-            <div className="angle-label row">
-              <small>후보별로 살펴볼 방향</small>
-              <button className="ghost small" aria-pressed={editAngles} onClick={() => edit(!editAngles)}>
+            <div className="row -mb-2.5">
+              <small className="text-[13px] font-semibold text-body">후보별로 살펴볼 방향</small>
+              <button
+                type="button"
+                className="ghost small min-h-8 text-xs aria-pressed:text-link"
+                aria-pressed={editAngles}
+                onClick={() => edit(!editAngles)}
+              >
                 <Pencil size={13} />
                 {editAngles ? '수정 마침' : '직접 수정'}
               </button>
             </div>
-            <div className="directions">
+            <div className="divide-y divide-line rounded-md border border-line bg-panel px-3.5">
               {ds.map(({ route, angle }, i) => (
-                <div key={i} className="direction">
-                  <b>{String.fromCharCode(65 + i)}</b>
-                  <div className="flex-1">
+                <div key={i} className="direction flex min-w-0 items-center gap-3 py-3 text-sm">
+                  <b className="grid h-7 w-7 shrink-0 place-items-center rounded-sm bg-accent-soft text-[13px] font-bold text-link">
+                    {String.fromCharCode(65 + i)}
+                  </b>
+                  <div className="min-w-0 flex-1 font-medium text-ink">
                     {editAngles ? (
                       <textarea
-                        className="input angle"
+                        className="input mb-1 resize-y px-2.5 py-2 text-base leading-normal sm:text-[13px]"
                         rows={2}
                         maxLength={1000}
                         aria-label={String.fromCharCode(65 + i) + ' 탐색 방향'}
@@ -340,21 +347,23 @@ export default function Plan({
                       angles[i]?.trim() || angle
                     )}
                     {prefs.strategy === 'models' ? (
-                      <RouteSelect
-                        title={'후보 ' + (i + 1) + ' 모델'}
-                        value={route}
-                        onChange={(r) => {
-                          if (i === 0) update({ route: r })
-                          else if (r) {
-                            const list = [...prefs.alternatives]
-                            list[i - 1] = r
-                            update({ alternatives: list })
-                          }
-                        }}
-                      />
+                      <div className="mt-1.5">
+                        <RouteSelect
+                          title={'후보 ' + (i + 1) + ' 모델'}
+                          value={route}
+                          onChange={(r) => {
+                            if (i === 0) update({ route: r })
+                            else if (r) {
+                              const list = [...prefs.alternatives]
+                              list[i - 1] = r
+                              update({ alternatives: list })
+                            }
+                          }}
+                        />
+                      </div>
                     ) : (
                       app.signed && (
-                        <small>
+                        <small className="block text-xs font-normal leading-relaxed text-muted">
                           {routeName(route, app.options)}{' '}
                           {route && '· ' + (route.via === 'server' ? '서버' : '개인 실행기')}
                         </small>
@@ -398,9 +407,13 @@ export default function Plan({
                 onChange={setSearch}
               />
             )}
-            <button className="ghost" onClick={() => expand(!advanced)}>
+            <button type="button" className="ghost justify-start" onClick={() => expand(!advanced)}>
               <SlidersHorizontal size={15} />
-              모델 및 예산 설정 <ChevronDown size={14} />
+              모델 및 예산 설정{' '}
+              <ChevronDown
+                size={14}
+                className={advanced ? 'rotate-180 transition-transform' : 'transition-transform'}
+              />
             </button>
             {advanced && <ModelForm settings={prefs} change={custom} />}
             <Estimate
@@ -433,10 +446,11 @@ export default function Plan({
           </p>
         )}
         <div className="row end">
-          <button className="ghost" disabled={pending} onClick={close}>
+          <button type="button" className="ghost" disabled={pending} onClick={close}>
             닫기
           </button>
           <button
+            type="button"
             className="primary"
             disabled={pending || (!text.trim() && ((fresh && !keep.length) || action === 'new' || proposing))}
             onClick={() => app.safe(start)}
@@ -461,6 +475,7 @@ export default function Plan({
     </Modal>
   )
 }
+
 function Estimate({
   directions: ds,
   text,
@@ -559,8 +574,8 @@ function Estimate({
   ])
   return (
     <div className="notice">
-      {!!warning && <p className="error">{warning}</p>}
-      <b>
+      {!!warning && <p className="error font-medium">{warning}</p>}
+      <b className="text-ink">
         {ds.length}회 생성 · 약 {((tin + tout) * ds.length).toLocaleString()} 토큰 ·{' '}
         {cost == null ? '비용 미확인' : '예상 $' + cost.toFixed(4)}
       </b>
@@ -569,10 +584,12 @@ function Estimate({
         자료, 이어갈 후보가 전달됩니다.
       </small>
       {!!scope.length && (
-        <details className="scope-list">
-          <summary>함께 전송할 내용 확인</summary>
+        <details className="mt-2 max-h-[148px] overflow-auto">
+          <summary className="text-xs font-semibold text-ink">함께 전송할 내용 확인</summary>
           {scope.map((v, i) => (
-            <p key={i}>{v}</p>
+            <p key={i} className="my-1.5 border-l-2 border-accent-edge pl-2 text-xs leading-normal text-body">
+              {v}
+            </p>
           ))}
         </details>
       )}

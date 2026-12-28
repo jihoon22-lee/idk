@@ -3,10 +3,29 @@ import { BookmarkPlus, History, RotateCcw, Trash2, Layers, Save, LoaderCircle } 
 import type { Checkpoint } from '@idk/contracts'
 import { isActive } from '@idk/contracts'
 import { useApp } from './state.tsx'
-import { Busy, Empty, IconButton, Modal, failText } from './common.tsx'
+import { Empty, IconButton, Modal, classNames, failText } from './common.tsx'
+import { Skeleton } from './ui/Skeleton.tsx'
 import { checkpoints, removePoint, savePoint } from './api.ts'
 
 const kinds = { manual: '직접 저장', automatic: '복원 전', recovery: '복구 사본' }
+
+function CheckpointsSkeleton() {
+  return (
+    <div className="grid gap-3 pt-1" role="status" aria-label="저장 지점을 불러오는 중">
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="flex items-center gap-3 border-t border-line pt-3.5">
+          <Skeleton className="h-8 w-8 rounded-[10px]" />
+          <div className="flex flex-1 flex-col gap-1.5">
+            <Skeleton className="h-4 w-36" />
+            <Skeleton className="h-3 w-48" />
+          </div>
+          <Skeleton className="h-8 w-14" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export default function Checkpoints() {
   const app = useApp()
   const p = app.project!
@@ -50,8 +69,9 @@ export default function Checkpoints() {
         if (!busy) app.show(undefined)
       }}
     >
-      <div className="checkpoint-list">
+      <div className="grid min-w-0 gap-3">
         <form
+          className="flex items-end gap-2.5"
           onSubmit={(e) => {
             e.preventDefault()
             if (!canWrite || !name.trim()) return
@@ -62,7 +82,7 @@ export default function Checkpoints() {
             })
           }}
         >
-          <label className="field">
+          <label className="field min-w-0 flex-1">
             지금 상태 저장
             <input
               required
@@ -77,7 +97,7 @@ export default function Checkpoints() {
             저장
           </button>
         </form>
-        <div className="checkpoint-limit">
+        <div className="flex justify-between text-[11px] tabular-nums text-muted min-[441px]:text-xs">
           <span>
             현재 버전 {p.revision} · 탐색 {p.state.rounds.length}회
           </span>
@@ -90,7 +110,7 @@ export default function Checkpoints() {
           </p>
         )}
         {!list && !error ? (
-          <Busy />
+          <CheckpointsSkeleton />
         ) : list?.length === 0 ? (
           <Empty
             icon={<History />}
@@ -99,9 +119,18 @@ export default function Checkpoints() {
           />
         ) : null}
         {list?.map((item) => (
-          <div key={item.id} className="checkpoint-item">
-            <div className="checkpoint-row">
-              <span className={'checkpoint-icon ' + item.kind}>
+          <div key={item.id} className="checkpoint-item min-w-0 border-t border-line pt-3.5 pb-0.5">
+            <div className="flex items-center gap-1.5 min-[441px]:gap-2.5">
+              <span
+                className={classNames(
+                  'hidden h-8 w-8 flex-none place-items-center rounded-[10px] min-[441px]:grid',
+                  item.kind === 'recovery'
+                    ? 'bg-caution-bg text-caution'
+                    : item.kind === 'automatic'
+                      ? 'bg-good-bg text-good'
+                      : 'bg-accent-soft text-link',
+                )}
+              >
                 {item.kind === 'automatic' ? (
                   <History size={17} />
                 ) : item.kind === 'recovery' ? (
@@ -110,9 +139,9 @@ export default function Checkpoints() {
                   <Layers size={17} />
                 )}
               </span>
-              <div className="checkpoint-info">
-                <strong>{item.name}</strong>
-                <small>
+              <div className="min-w-0 flex-1 text-sm break-words">
+                <strong className="font-semibold text-ink">{item.name}</strong>
+                <small className="mt-0.5 flex justify-between text-xs leading-normal text-muted">
                   {kinds[item.kind]} · {item.rounds}회 ·{' '}
                   {new Date(item.createdAt).toLocaleString('ko-KR', {
                     dateStyle: 'short',
@@ -122,7 +151,7 @@ export default function Checkpoints() {
               </div>
               <button
                 type="button"
-                className="secondary small"
+                className="secondary small shrink-0"
                 disabled={!canWrite || running || list.length >= 32}
                 onClick={() => pick({ point: item, op: 'restore' })}
               >
@@ -130,6 +159,7 @@ export default function Checkpoints() {
               </button>
               <IconButton
                 label={item.name + ' 저장 지점 삭제'}
+                className="shrink-0"
                 disabled={busy}
                 onClick={() => pick({ point: item, op: 'delete' })}
               >
@@ -137,13 +167,13 @@ export default function Checkpoints() {
               </IconButton>
             </div>
             {selected?.point.id === item.id && (
-              <div className="checkpoint-confirm">
+              <div className="mt-2.5 animate-[idk-fade_140ms_ease-out] rounded-md border border-line bg-soft px-3.5 py-3 text-[13px] leading-relaxed text-body">
                 <p>
                   {selected.op === 'restore'
                     ? '현재 상태를 자동으로 보관하고 선택한 시점으로 돌아갑니다. 실행 내역과 첨부 보관함은 유지됩니다.'
                     : '이 저장 지점을 영구 삭제합니다. 현재 프로젝트와 다른 지점은 유지됩니다.'}
                 </p>
-                <div className="row end">
+                <div className="row end mt-2.5">
                   <button
                     type="button"
                     className="ghost small"
@@ -153,7 +183,7 @@ export default function Checkpoints() {
                     취소
                   </button>
                   <button
-                    className={'primary small' + (selected.op === 'delete' ? ' danger-fill' : '')}
+                    className={classNames('primary small', selected.op === 'delete' && 'danger-fill')}
                     type="button"
                     disabled={busy || (selected.op === 'restore' && (running || !canWrite))}
                     onClick={() =>

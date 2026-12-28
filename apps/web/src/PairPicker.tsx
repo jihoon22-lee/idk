@@ -29,14 +29,14 @@ import {
 } from '@idk/engine'
 import type { Artifact, Candidate, PairChoice, PairReview, Round } from '@idk/contracts'
 import { useApp } from './state.tsx'
-import { Modal, Empty, IconButton, useNarrow } from './common.tsx'
+import { Modal, Empty, IconButton, useNarrow, classNames } from './common.tsx'
 import DocumentView from './Document.tsx'
 import { PreviewFrame } from './Preview.tsx'
 import type { Request } from './Composer.tsx'
-import './pair.css'
 
 type Entry = { c: Candidate; a: Artifact }
 type Props = { round: Round; close: () => void; generate: (v: Request) => void; decide: (v: Entry) => void }
+
 export default function PairPicker(props: Props) {
   const app = useApp()
   const rows = props.round.candidates.flatMap((c) => {
@@ -55,7 +55,7 @@ export default function PairPicker(props: Props) {
         title="두 개 이상의 결과가 필요합니다."
         description="생성이 끝난 후보 또는 직접 작성한 시안을 비교할 수 있습니다."
       >
-        <button className="secondary" onClick={props.close}>
+        <button type="button" className="secondary" onClick={props.close}>
           비교로 돌아가기
         </button>
       </Empty>
@@ -63,9 +63,13 @@ export default function PairPicker(props: Props) {
   return (
     <>
       {visible.length < rows.length && (
-        <div className="pair-arrived" role="status">
+        <div
+          className="flex flex-wrap items-center justify-center gap-3 bg-accent-soft px-3 py-1.5 text-[13px] text-ink"
+          role="status"
+        >
           새로 준비된 후보가 있습니다.
           <button
+            type="button"
             className="textlink"
             onClick={() => {
               if (
@@ -88,6 +92,7 @@ export default function PairPicker(props: Props) {
     </>
   )
 }
+
 const labels: Record<PairChoice, string> = {
   left: '왼쪽',
   right: '오른쪽',
@@ -95,6 +100,7 @@ const labels: Record<PairChoice, string> = {
   neither: '둘 다 아님',
   skip: '보류',
 }
+
 function PickSession({ round, close, generate, decide, rows }: Props & { rows: Entry[] }) {
   const app = useApp()
   const s = app.project!.state
@@ -122,6 +128,7 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
   const initialLetter = (id: string) =>
     String.fromCharCode(65 + round.candidates.findIndex((c) => c.id === id))
   const html = !!current?.every((id) => entry(id).a.files['index.html'])
+
   function storeReview(next: PairReview, nextNote = '') {
     if (busy) return
     wait(true)
@@ -138,6 +145,7 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
       }
     })
   }
+
   function approve() {
     const text = condition?.trim()
     if (!text || busy) return
@@ -157,13 +165,16 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
       }
     })
   }
+
   function vote(choice: PairChoice) {
     if (current && !busy) storeReview(answerPair(review, choice, note))
   }
+
   const prior = review.answers.at(-1)
   function undo() {
     if (prior) storeReview({ ...review, answers: review.answers.slice(0, -1) }, prior.note)
   }
+
   function apply(next: 'use' | 'mix' | 'decide') {
     if (!selected.length || busy || !selected.every((id) => entry(id))) return
     wait(true)
@@ -178,6 +189,7 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
       }
     })
   }
+
   function copy() {
     const text = [
       '# 둘씩 고르기',
@@ -210,25 +222,37 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
       app.notify('비교 기록을 복사했습니다.')
     })
   }
+
+  const neutralVoteBtn =
+    'col-span-2 flex h-9 items-center justify-center gap-1 rounded-[10px] border border-edge bg-panel px-1 text-xs font-semibold whitespace-nowrap text-body transition-colors hover:border-edge-strong hover:bg-surface-hover hover:text-ink min-[781px]:h-[42px] min-[781px]:gap-1.5 min-[781px]:rounded-[11px] min-[781px]:px-3.5 min-[781px]:text-sm [&>svg]:h-[15px] [&>svg]:w-[15px] min-[781px]:[&>svg]:h-[17px] min-[781px]:[&>svg]:w-[17px]'
+
   return (
-    <section className="pair-picker" aria-label="둘씩 고르기">
-      <div className="pair-top">
-        <div className="pair-progress">
+    <section
+      className="pair-picker flex min-h-0 flex-1 animate-[idk-fade_160ms_ease-out] flex-col overflow-auto overscroll-contain bg-backdrop px-3 pt-1 min-[781px]:px-[clamp(14px,2.5vw,50px)] min-[781px]:pt-2"
+      aria-label="둘씩 고르기"
+    >
+      <div className="pair-top flex min-h-9 flex-none items-center justify-between gap-2">
+        <div className="pair-progress flex items-center gap-2 text-xs font-bold tabular-nums text-ink min-[781px]:gap-3.5 min-[781px]:text-[13px]">
           <span aria-live="polite">{finished ? '비교 결과' : index + 1 + ' / ' + pairs.length}</span>
-          <progress aria-label="비교 진행" value={index} max={pairs.length} />
-          <span className="pair-blind">
+          <progress
+            aria-label="비교 진행"
+            value={index}
+            max={pairs.length}
+            className="h-1.5 w-[10vw] overflow-hidden rounded-full border-0 bg-inset accent-solid min-[781px]:w-[clamp(96px,15vw,200px)] [&::-moz-progress-bar]:rounded-full [&::-moz-progress-bar]:bg-solid [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-solid"
+          />
+          <span className="hidden items-center gap-1.5 font-medium text-muted min-[781px]:flex">
             <EyeOff size={14} />
             모델 숨김
           </span>
         </div>
-        <div className="inline">
+        <div className="inline gap-1 min-[781px]:gap-2">
           {prior && (
             <IconButton disabled={busy} onClick={undo} label="직전 선택 취소">
               <Undo2 size={16} />
             </IconButton>
           )}
           {prior && !finished && (
-            <button className="ghost small" onClick={() => showScore(true)}>
+            <button type="button" className="ghost small" onClick={() => showScore(true)}>
               <ListChecks size={16} />
               중간 결과
             </button>
@@ -245,15 +269,19 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
       </div>
       {!finished ? (
         <>
-          <div className="pair-intro">
-            <div>
-              <h2>어느 쪽을 더 발전시키고 싶나요?</h2>
-              <p className="truncate">{round.change || round.goal}</p>
+          <div className="pair-intro flex flex-none flex-wrap items-center justify-between gap-2 pt-1 pb-2.5 min-[781px]:flex-nowrap min-[781px]:pt-1.5 min-[781px]:pb-4 [@media(max-height:710px)]:pt-0 [@media(max-height:710px)]:pb-1.5">
+            <div className="min-w-0">
+              <h2 className="text-[17px] leading-snug font-bold tracking-[-0.04em] text-ink [word-break:keep-all] min-[781px]:text-[clamp(19px,1.6vw,26px)]">
+                어느 쪽을 더 발전시키고 싶나요?
+              </h2>
+              <p className="mt-0.5 truncate text-xs text-muted min-[781px]:text-sm [@media(max-height:710px)]:hidden">
+                {round.change || round.goal}
+              </p>
             </div>
             {html && (
-              <div className="pair-sizes">
+              <div className="flex flex-none items-center gap-1 rounded-[10px] border border-line bg-panel px-1.5 py-0.5">
                 <select
-                  className="flat-select"
+                  className="flat-select w-auto border-0 bg-transparent py-1 text-xs sm:text-[13px]"
                   aria-label="두 시안 크기"
                   value={width}
                   onChange={(e) => resize(Number(e.target.value))}
@@ -265,7 +293,7 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                 </select>
                 <select
                   aria-label="두 시안 상태"
-                  className="flat-select"
+                  className="flat-select w-auto border-0 bg-transparent py-1 text-xs sm:text-[13px]"
                   value={stage}
                   onChange={(e) => mode(e.target.value)}
                 >
@@ -279,12 +307,18 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
             )}
           </div>
           {compact && (
-            <div className="pair-switch">
+            <div className="mb-2 flex gap-1.5">
               {current.map((id, i) => (
                 <button
                   key={id}
                   type="button"
                   aria-pressed={mobileSide === i}
+                  className={classNames(
+                    'flex h-9 flex-1 items-center justify-center rounded-[10px] bg-inset text-[13px] font-semibold text-body transition-colors hover:bg-surface-hover hover:text-ink',
+                    i === 0
+                      ? 'aria-pressed:bg-solid aria-pressed:text-white'
+                      : 'aria-pressed:bg-mint aria-pressed:text-dark-btn-ink',
+                  )}
                   onClick={() => {
                     pick('')
                     slide(i)
@@ -295,18 +329,32 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
               ))}
             </div>
           )}
-          <div className="pair-stage">
+          <div className="flex min-h-0 flex-[1_0_180px] gap-4 min-[781px]:flex-[1_0_235px]">
             {current.map((id, i) => {
               const { c, a } = entry(id)
               return (
-                <article key={id} hidden={compact && i !== mobileSide} className="pair-card">
-                  <header>
-                    <b>{i + 1}</b>
+                <article
+                  key={id}
+                  hidden={compact && i !== mobileSide}
+                  className={classNames(
+                    'pair-card min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-edge bg-panel shadow-card [container-type:inline-size] min-[781px]:rounded-[18px]',
+                    compact && i !== mobileSide ? 'hidden' : 'flex',
+                  )}
+                >
+                  <header className="flex items-center gap-2 border-b border-line px-2.5 py-1.5 text-[13px] font-semibold text-ink min-[781px]:px-3.5 min-[781px]:py-2.5 min-[781px]:text-sm [@media(max-height:710px)]:py-1">
+                    <b
+                      className={classNames(
+                        'grid h-[22px] w-[22px] flex-none place-items-center rounded-sm text-xs font-bold min-[781px]:h-[26px] min-[781px]:w-[26px]',
+                        i === 0 ? 'bg-accent-soft text-link' : 'bg-good-bg text-good',
+                      )}
+                    >
+                      {i + 1}
+                    </b>
                     <span className="truncate">{picking === id ? '고정할 요소를 눌러 주세요' : a.title}</span>
                     {a.files['index.html'] && (
                       <button
                         type="button"
-                        className="pair-pin"
+                        className="ml-auto inline-flex min-h-8 items-center gap-1 rounded-sm px-2 py-1 text-[13px] font-medium whitespace-nowrap text-muted transition-colors hover:bg-accent-soft hover:text-link aria-pressed:bg-accent-soft aria-pressed:text-link"
                         disabled={busy}
                         aria-label={i + 1 + '번 화면 요소 고정'}
                         aria-pressed={picking === id}
@@ -355,79 +403,114 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
               )
             })}
           </div>
-          <div className="pair-vote">
+          <div className="pair-vote w-full max-w-[750px] flex-none self-center py-2.5 min-[781px]:py-4 [@media(max-height:710px)]:py-1.5">
             <input
               type="text"
               aria-label="이번 비교 메모"
               value={note}
               maxLength={500}
+              className="mb-2 h-9 w-full rounded-[11px] border border-edge bg-panel px-3.5 text-base text-ink transition-colors hover:border-edge-strong focus:border-accent focus:ring-3 focus:ring-accent/15 sm:text-sm min-[781px]:mb-2.5 min-[781px]:h-10"
               onChange={(e) => type(e.target.value)}
               placeholder="마음에 들거나 아쉬운 점을 적어 두세요. 선택 사항입니다."
             />
-            <div>
-              <button className="pair-action one" disabled={busy} onClick={() => vote('left')}>
-                <ArrowLeft />
+            <div className="grid grid-cols-6 gap-1.5 min-[781px]:flex min-[781px]:items-center min-[781px]:justify-between min-[781px]:gap-2">
+              <button
+                type="button"
+                className="col-span-3 row-start-1 flex h-10 items-center justify-center gap-1.5 rounded-[11px] bg-solid px-3 text-sm font-semibold whitespace-nowrap text-white shadow-xs transition-colors hover:bg-solid-hover min-[781px]:h-[42px] min-[781px]:flex-1"
+                disabled={busy}
+                onClick={() => vote('left')}
+              >
+                <ArrowLeft size={17} />
                 1번 선택
               </button>
-              <button disabled={busy} onClick={() => vote('both')}>
+              <button type="button" className={neutralVoteBtn} disabled={busy} onClick={() => vote('both')}>
                 <Heart />둘 다 좋아요
               </button>
-              <button disabled={busy} onClick={() => vote('neither')}>
+              <button
+                type="button"
+                className={neutralVoteBtn}
+                disabled={busy}
+                onClick={() => vote('neither')}
+              >
                 <X />둘 다 아님
               </button>
-              <button disabled={busy} onClick={() => vote('skip')}>
+              <button type="button" className={neutralVoteBtn} disabled={busy} onClick={() => vote('skip')}>
                 보류
               </button>
-              <button className="pair-action two" disabled={busy} onClick={() => vote('right')}>
+              <button
+                type="button"
+                className="col-span-3 row-start-1 flex h-10 items-center justify-center gap-1.5 rounded-[11px] bg-mint px-3 text-sm font-semibold whitespace-nowrap text-dark-btn-ink shadow-xs transition-colors hover:bg-mint-hover min-[781px]:h-[42px] min-[781px]:flex-1"
+                disabled={busy}
+                onClick={() => vote('right')}
+              >
                 2번 선택
-                <ArrowRight />
+                <ArrowRight size={17} />
               </button>
             </div>
           </div>
         </>
       ) : (
-        <div className="pair-wrap">
-          <div className="pair-score">
-            <span className="pair-badge">
+        <div className="flex flex-col items-center pt-2.5 pb-8 min-[781px]:pt-[clamp(5px,4vh,42px)]">
+          <div className="w-full max-w-[660px] animate-[idk-slide-up_180ms_ease-out] rounded-[22px] border border-line bg-panel p-[clamp(18px,3vw,36px)] shadow-card">
+            <span className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-link">
               <ListChecks size={15} />
               {index} / {pairs.length} 비교 완료
             </span>
-            <h2>{scores[0].chosen ? '계속 탐색할 결과를 골라 보세요.' : '마음에 드는 결과가 없었나요?'}</h2>
-            <p>선택한 횟수 / 비교한 횟수입니다. 보류는 빼고 가장 많이 고른 후보에 표시했어요.</p>
-            <div className="pair-ranks">
-              {scores.map(({ id, chosen, seen }) => (
-                <button
-                  type="button"
-                  className="pair-rank"
-                  key={id}
-                  aria-pressed={selected.includes(id)}
-                  onClick={() =>
-                    select(selected.includes(id) ? selected.filter((v) => v !== id) : [...selected, id])
-                  }
-                >
-                  <i>{selected.includes(id) ? <Check size={15} /> : initialLetter(id)}</i>
-                  <div>
-                    <strong>
-                      {initialLetter(id)} · {entry(id).a.title}
-                    </strong>
-                    <span className="pair-bar">
-                      <span style={{ width: (seen ? (chosen / seen) * 100 : 0) + '%' }} />
-                    </span>
-                  </div>
-                  <small>
-                    {chosen} / {seen}회
-                  </small>
-                </button>
-              ))}
+            <h2 className="text-[clamp(19px,1.6vw,26px)] leading-snug font-bold tracking-[-0.04em] text-ink [word-break:keep-all]">
+              {scores[0].chosen ? '계속 탐색할 결과를 골라 보세요.' : '마음에 드는 결과가 없었나요?'}
+            </h2>
+            <p className="mt-1 text-sm text-muted">
+              선택한 횟수 / 비교한 횟수입니다. 보류는 빼고 가장 많이 고른 후보에 표시했어요.
+            </p>
+            <div className="my-5 grid gap-2">
+              {scores.map(({ id, chosen, seen }) => {
+                const isSelected = selected.includes(id)
+                return (
+                  <button
+                    type="button"
+                    className="pair-rank flex min-w-0 items-center gap-2.5 rounded-[14px] border border-edge bg-panel p-3 text-left text-sm transition-colors hover:border-accent aria-pressed:border-accent aria-pressed:bg-accent-soft min-[781px]:gap-3.5 min-[781px]:p-4 min-[781px]:text-[15px]"
+                    key={id}
+                    aria-pressed={isSelected}
+                    onClick={() => select(isSelected ? selected.filter((v) => v !== id) : [...selected, id])}
+                  >
+                    <i
+                      className={classNames(
+                        'grid h-6 w-6 flex-none place-items-center rounded-sm text-xs font-bold not-italic',
+                        isSelected ? 'bg-solid text-white' : 'bg-soft text-muted',
+                      )}
+                    >
+                      {isSelected ? <Check size={15} /> : initialLetter(id)}
+                    </i>
+                    <div className="min-w-0 flex-1 break-words">
+                      <strong className="font-semibold text-ink">
+                        {initialLetter(id)} · {entry(id).a.title}
+                      </strong>
+                      <span className="mt-2 block h-[5px] overflow-hidden rounded-full bg-inset">
+                        <span
+                          className={classNames(
+                            'block h-full rounded-full transition-[width] duration-200',
+                            isSelected ? 'bg-solid' : 'bg-muted/60',
+                          )}
+                          style={{ width: (seen ? (chosen / seen) * 100 : 0) + '%' }}
+                        />
+                      </span>
+                    </div>
+                    <small className="font-semibold tabular-nums text-muted">
+                      {chosen} / {seen}회
+                    </small>
+                  </button>
+                )
+              })}
             </div>
-            <div className="pair-next">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {current && (
-                <button className="secondary small" onClick={() => showScore(false)}>
+                <button type="button" className="secondary small" onClick={() => showScore(false)}>
                   <ChevronLeft size={15} />
                   이어서 비교
                 </button>
               )}
               <button
+                type="button"
                 className="secondary small"
                 disabled={!selected.length || busy}
                 onClick={() => apply('use')}
@@ -436,38 +519,47 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                 선택 적용
               </button>
               {!selected.length ? (
-                <button className="primary small" onClick={() => generate({ action: 'other' })}>
+                <button type="button" className="primary small" onClick={() => generate({ action: 'other' })}>
                   <Shuffle size={15} />
                   다른 방향 탐색
                 </button>
               ) : selected.length === 1 ? (
-                <button className="primary small" disabled={busy} onClick={() => apply('decide')}>
+                <button
+                  type="button"
+                  className="primary small"
+                  disabled={busy}
+                  onClick={() => apply('decide')}
+                >
                   <Check size={15} />
                   확정 검토
                 </button>
               ) : (
-                <button className="primary small" disabled={busy} onClick={() => apply('mix')}>
+                <button type="button" className="primary small" disabled={busy} onClick={() => apply('mix')}>
                   <Merge size={15} />
                   조합 검토
                 </button>
               )}
             </div>
-            <details className="pair-records">
-              <summary>비교별 선택과 메모</summary>
+            <details className="pair-records mt-5 mb-2.5 border-y border-line py-3 text-[13px]">
+              <summary className="font-semibold text-ink">비교별 선택과 메모</summary>
               {review.answers.map((answer, i) => {
                 const [a, b] = pairs[i].map(initialLetter)
                 return (
-                  <div key={i}>
-                    <span>
+                  <div key={i} className="grid grid-cols-[52px_72px_1fr] items-baseline gap-1.5 pt-2.5">
+                    <span className="text-muted">
                       {a} / {b}
                     </span>
-                    <strong>
+                    <strong className="font-semibold text-ink">
                       {answer.choice === 'left' ? a : answer.choice === 'right' ? b : labels[answer.choice]}
                     </strong>
-                    <div>
-                      <p>{answer.note || '—'}</p>
+                    <div className="min-w-0">
+                      <p className="break-words text-body">{answer.note || '—'}</p>
                       {answer.note && (
-                        <button className="textlink" onClick={() => copyAsPin(answer.note)}>
+                        <button
+                          type="button"
+                          className="textlink mt-1 inline-flex items-center gap-1 text-xs"
+                          onClick={() => copyAsPin(answer.note)}
+                        >
                           <Pin size={12} />
                           조건으로 검토
                         </button>
@@ -477,7 +569,7 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                 )
               })}
             </details>
-            <button className="ghost small" onClick={() => resetting(true)}>
+            <button type="button" className="ghost small" onClick={() => resetting(true)}>
               <RefreshCcw size={15} />
               다시 비교
             </button>
@@ -527,10 +619,11 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
           close={() => resetting(false)}
         >
           <div className="row end">
-            <button className="ghost" onClick={() => resetting(false)}>
+            <button type="button" className="ghost" onClick={() => resetting(false)}>
               취소
             </button>
             <button
+              type="button"
               className="primary"
               onClick={() => {
                 resetting(false)

@@ -14,8 +14,9 @@ import {
   Shuffle,
   Workflow,
 } from 'lucide-react'
-import { classNames, IconButton, Menu } from '../common.tsx'
+import { classNames, Menu } from '../common.tsx'
 import type { Request } from '../Composer.tsx'
+import { btn, ui } from '../ui/primitives.tsx'
 
 export const viewNames = { compare: '비교', pairs: '둘씩 고르기', map: '탐색 지도', build: '개발' }
 export type View = keyof typeof viewNames
@@ -39,11 +40,17 @@ export const DiscoveryActions = memo(function DiscoveryActions({
   onGenerate: (request: Request) => void
 }) {
   return (
-    <div className="discovery-actions">
+    <div className="discovery-actions flex items-center gap-1 min-w-0 flex-none max-[780px]:bg-backdrop max-[780px]:px-3.5 max-[780px]:pt-1 max-[780px]:pb-2 max-[780px]:justify-center empty:hidden">
       {hasRound && (
         <>
           <button
-            className={classNames('ghost', 'small', allRejected && 'again')}
+            type="button"
+            title="다른 방향으로 새로 탐색"
+            className={btn(
+              'ghost',
+              'sm',
+              classNames('px-2 lg:px-2.5', allRejected && 'text-link hover:text-link'),
+            )}
             onClick={() => onGenerate({ action: 'other' })}
           >
             <Shuffle size={15} />
@@ -52,33 +59,42 @@ export const DiscoveryActions = memo(function DiscoveryActions({
           <Menu
             align="end"
             trigger={
-              <button aria-label="다시 탐색하는 방법" className="icon-btn">
-                <ChevronDown />
+              <button
+                type="button"
+                aria-label="다시 탐색하는 방법"
+                title="다시 탐색하는 방법"
+                className={ui.iconBtnSm + ' -ml-1'}
+              >
+                <ChevronDown size={16} />
               </button>
             }
             options={[
               {
                 label: '이것만 유지',
-                icon: <Pin />,
+                icon: <Pin size={16} />,
                 detail: '고른 요소만 다음 탐색에 남깁니다.',
                 run: () => onGenerate({ action: 'keep' }),
               },
               {
                 label: '전제부터 다시',
-                icon: <Lightbulb />,
+                icon: <Lightbulb size={16} />,
                 detail: '문제 자체를 다르게 정의합니다.',
                 run: () => onGenerate({ action: 'rethink' }),
               },
               {
                 label: '처음부터 다시',
-                icon: <RotateCcw />,
+                icon: <RotateCcw size={16} />,
                 detail: '새 목표로 시작하고 이력은 보존합니다.',
                 run: () => onGenerate({ action: 'reset', format: 'idea' }),
               },
             ]}
           />
           {pinnedCount >= 2 && (
-            <button className="primary small" onClick={() => onGenerate({ action: 'mix' })}>
+            <button
+              type="button"
+              className={btn('primary', 'sm', 'primary ml-1 max-[780px]:ml-auto')}
+              onClick={() => onGenerate({ action: 'mix' })}
+            >
               <Merge size={15} />
               조합 <span>{pinnedCount}</span>
             </button>
@@ -125,33 +141,42 @@ export const WorkspaceToolbar = memo(function WorkspaceToolbar({
   onGenerate,
 }: Props) {
   return (
-    <div className="studio-tools">
-      <div className="inline">
-        <IconButton
-          label="탐색 이력"
+    <div className="studio-tools flex items-center justify-between flex-none min-w-0 gap-2 px-3 lg:px-4.5 py-2 max-[780px]:px-2.5 max-[780px]:py-1.5 bg-surface border-b border-line">
+      <div className="flex items-center gap-2 max-[780px]:gap-1.5 min-w-0">
+        <button
+          type="button"
+          aria-label="탐색 이력"
+          title="탐색 이력"
           aria-pressed={history}
-          className={history ? 'active' : ''}
+          className={ui.iconBtnSm}
           onClick={onToggleHistory}
         >
-          <History />
-        </IconButton>
-        <div className="seg">
+          <History size={17} />
+        </button>
+        <div className={ui.segTrack}>
           {viewItems.map(([v, Icon]) => (
             <button
               key={v}
+              type="button"
+              className={classNames(
+                ui.segItem,
+                'px-2 lg:px-2.5 text-xs lg:text-[13px] max-[520px]:px-2.5 max-[360px]:px-1.5',
+              )}
               aria-label={viewNames[v]}
               aria-pressed={v === view}
               disabled={(v === 'map' && !hasRound) || (v === 'pairs' && !canPair)}
               title={v === 'pairs' ? '결과가 두 개 이상일 때 모델을 가리고 비교합니다.' : viewNames[v]}
               onClick={() => onSelectView(v)}
             >
-              <Icon size={15} />
-              <span>{viewNames[v]}</span>
+              <Icon size={15} className="shrink-0" />
+              <span className={classNames(v !== view && 'max-[520px]:hidden', 'max-[360px]:hidden')}>
+                {viewNames[v]}
+              </span>
             </button>
           ))}
         </div>
       </div>
-      <div className="inline">
+      <div className="flex items-center gap-1.5 min-w-0">
         {!mobile && view !== 'pairs' && (
           <DiscoveryActions
             hasRound={hasRound}
@@ -161,20 +186,39 @@ export const WorkspaceToolbar = memo(function WorkspaceToolbar({
           />
         )}
         {blind && view !== 'pairs' && (
-          <button className="ghost small" onClick={onReveal}>
+          <button
+            type="button"
+            className={btn('ghost', 'sm', 'px-2 lg:px-2.5')}
+            title="모델 공개"
+            aria-label="모델 공개"
+            onClick={onReveal}
+          >
             <Eye size={15} />
-            {!mobile && '모델 공개'}
+            {!mobile && <span className="max-[960px]:hidden">모델 공개</span>}
           </button>
         )}
         <button
+          type="button"
           aria-label="의견과 고정"
-          className={classNames('ghost small', aside && 'active')}
+          title="의견과 고정"
+          className={btn(
+            'ghost',
+            'sm',
+            classNames(
+              'px-2 lg:px-2.5',
+              aside && 'bg-accent-soft text-link hover:bg-accent-soft hover:text-link',
+            ),
+          )}
           aria-pressed={aside}
           onClick={onToggleAside}
         >
           <MessageCircle size={16} />
-          {!mobile ? '의견과 고정' : ''}
-          {!!pinCount && <b>{pinCount}</b>}
+          {!mobile && <span>의견과 고정</span>}
+          {!!pinCount && (
+            <b className="rounded-xs bg-inset px-1.5 py-0.5 text-[11px] font-semibold text-body tabular-nums">
+              {pinCount}
+            </b>
+          )}
         </button>
       </div>
     </div>

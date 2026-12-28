@@ -46,7 +46,6 @@ import {
   classNames,
   clean,
   Empty,
-  IconButton,
   Menu,
   Modal,
   routeName,
@@ -65,6 +64,8 @@ import { CandidateCard } from './workspace/CandidateCard.tsx'
 import { ConfirmModal, type CandidatePair } from './workspace/ConfirmModal.tsx'
 import { HistoryDrawer } from './workspace/HistoryDrawer.tsx'
 import { DiscoveryActions, WorkspaceToolbar, type View } from './workspace/WorkspaceToolbar.tsx'
+import { btn, ui } from './ui/primitives.tsx'
+import { CardSkeleton } from './ui/Skeleton.tsx'
 import './workspace.css'
 
 const DocumentMixer = lazy(() => import('./DocumentMixer.tsx'))
@@ -106,6 +107,7 @@ export default function WorkspacePage() {
   const [tab, setTab] = useState<'insight' | 'thread'>('insight')
   const stage = useRef<HTMLDivElement>(null)
   const mobile = useNarrow('(max-width: 780px)')
+  const narrowNotes = useNarrow('(max-width: 1100px)')
   const selected = useMemo(() => availableSelections(state, app.jobs), [state, app.jobs])
   const pinned = useMemo(
     () => new Set([...state.pins.map((p) => p.candidateId).filter(Boolean), ...selected.map((p) => p.id)]),
@@ -160,7 +162,7 @@ export default function WorkspacePage() {
 
   useEffect(() => {
     function close(e: KeyboardEvent) {
-      if (e.key !== 'Escape' || document.querySelector('[role=dialog],[role=menu]')) return
+      if (e.key !== 'Escape' || document.querySelector('.modal,[role=menu]')) return
       if (log) bottom(false)
       else if (history) left(false)
       else if (aside) right(false)
@@ -510,7 +512,7 @@ export default function WorkspacePage() {
   const handleReveal = useCallback(() => reveal(true), [])
 
   return (
-    <div className="studio">
+    <div className="studio flex flex-col flex-1 min-w-0 min-h-0">
       <WorkspaceToolbar
         view={view}
         history={history}
@@ -528,7 +530,7 @@ export default function WorkspacePage() {
         onToggleAside={handleToggleAside}
         onGenerate={generate}
       />
-      <div className="studio-main">
+      <div className="flex flex-1 relative min-w-0 min-h-0 overflow-hidden">
         {history && (
           <HistoryDrawer
             rounds={state.rounds}
@@ -540,15 +542,21 @@ export default function WorkspacePage() {
             onSelectRound={handle}
           />
         )}
-        <main className="studio-body" aria-busy={!!waitingFor}>
+        <main
+          className="flex flex-col flex-1 min-w-0 min-h-0 bg-backdrop overflow-hidden relative"
+          aria-busy={!!waitingFor}
+        >
           {waitingFor && (
-            <span className="loading-round" role="status">
+            <span
+              className="absolute z-10 top-3 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-full bg-dark-btn text-dark-btn-ink whitespace-nowrap text-[13px] shadow-pop"
+              role="status"
+            >
               선택한 탐색을 불러오는 중…
             </span>
           )}
           {view === 'pairs' && round ? (
             <Recovery key={'pairs:' + round.id} onRetry={() => switchView('compare')}>
-              <Suspense fallback={<Busy />}>
+              <Suspense fallback={<CardSkeleton count={2} />}>
                 <PairPicker
                   key={round.id}
                   round={round}
@@ -560,13 +568,13 @@ export default function WorkspacePage() {
             </Recovery>
           ) : view === 'map' ? (
             <Recovery key="map" onRetry={() => switchView('compare')}>
-              <Suspense fallback={<Busy />}>
+              <Suspense fallback={<CardSkeleton count={3} />}>
                 <Graph state={state} jobs={app.jobs} go={handle} />
               </Suspense>
             </Recovery>
           ) : view === 'build' && result && current ? (
             <Recovery key={'build:' + current.id} onRetry={() => switchView('compare')}>
-              <Suspense fallback={<Busy />}>
+              <Suspense fallback={<CardSkeleton count={2} />}>
                 <BuildView
                   {...sourceProps}
                   artifact={result}
@@ -581,7 +589,7 @@ export default function WorkspacePage() {
             </Recovery>
           ) : !round || view === 'build' ? (
             <Empty
-              icon={view === 'build' ? <CodeXml /> : <Layers />}
+              icon={view === 'build' ? <CodeXml size={24} /> : <Layers size={24} />}
               title={view === 'build' ? '개발을 시작할 결과를 선택하세요.' : '어디서부터 시작해 볼까요?'}
               description={
                 state.settings.source
@@ -589,9 +597,10 @@ export default function WorkspacePage() {
                   : '한 줄의 생각이나 작업 중인 프로젝트에서 시작하세요.'
               }
             >
-              <div className="row-center flex-wrap">
+              <div className="flex items-center justify-center flex-wrap gap-2 mt-2">
                 <button
-                  className="primary small"
+                  type="button"
+                  className={btn('primary', 'sm', 'primary')}
                   onClick={() => {
                     right(true)
                     setTab('thread')
@@ -600,15 +609,15 @@ export default function WorkspacePage() {
                   <MessageCircle size={15} />
                   요청 작성
                 </button>
-                <button className="secondary small" onClick={openSource}>
+                <button type="button" className={btn('secondary', 'sm')} onClick={openSource}>
                   <FolderGit2 size={15} />
                   소스 연결
                 </button>
-                <button className="secondary small" onClick={() => addBlank(true)}>
+                <button type="button" className={btn('secondary', 'sm')} onClick={() => addBlank(true)}>
                   <CodeXml size={15} />
                   코드 작성
                 </button>
-                <button className="secondary small" onClick={() => addBlank(false)}>
+                <button type="button" className={btn('secondary', 'sm')} onClick={() => addBlank(false)}>
                   <Pencil size={15} />
                   문서 작성
                 </button>
@@ -616,18 +625,25 @@ export default function WorkspacePage() {
             </Empty>
           ) : (
             <>
-              <div className="round-heading">
-                <div className="inline">
+              <div className="round-heading flex items-center justify-between flex-none min-w-0 gap-3.5 max-[780px]:gap-2 px-5 pt-3.5 pb-2.5 max-[780px]:px-3 max-[780px]:py-2 min-h-[52px] max-[780px]:min-h-[44px]">
+                <div className="flex items-center gap-2 max-[780px]:gap-1.5 min-w-0">
                   {single && list.length > 1 && (
-                    <IconButton label="모두 보기" onClick={() => full(false)}>
-                      <ChevronLeft />
-                    </IconButton>
+                    <button
+                      type="button"
+                      className={ui.iconBtnSm}
+                      aria-label="모두 보기"
+                      title="모두 보기"
+                      onClick={() => full(false)}
+                    >
+                      <ChevronLeft size={18} />
+                    </button>
                   )}
                   <Menu
                     trigger={
                       <button
+                        type="button"
                         aria-label={state.rounds.indexOf(round) + 1 + '차 탐색 선택'}
-                        className="round-number"
+                        className="round-number inline-flex items-center gap-1 shrink-0 rounded-xs px-1.5 py-1 text-[13px] max-[780px]:text-xs font-semibold text-muted hover:bg-surface-hover hover:text-ink transition-colors"
                       >
                         {state.rounds.indexOf(round) + 1}차<ChevronDown size={12} />
                       </button>
@@ -641,32 +657,52 @@ export default function WorkspacePage() {
                       }))
                       .reverse()}
                   />
-                  <h2 className="truncate" title={round.change || round.goal}>
+                  <h2
+                    className="truncate text-[15px] max-[780px]:text-[13px] font-semibold tracking-tight text-ink"
+                    title={round.change || round.goal}
+                  >
                     {round.change || round.goal || '고정한 요소로 만든 결과'}
                   </h2>
                 </div>
                 {list.length > 1 && (
-                  <div className="letters">
+                  <div className="flex items-center gap-1 shrink-0">
                     {list.map((c, i) => (
                       <button
+                        type="button"
                         key={c.id}
-                        className={classNames(c.id === current.id && 'active', c.rejected && 'out')}
+                        className={classNames(
+                          'relative grid place-items-center shrink-0 h-7 w-7 max-[780px]:h-6.5 max-[780px]:w-6.5 rounded-sm text-xs max-[780px]:text-[11px] font-semibold transition-colors',
+                          c.id === current.id
+                            ? 'bg-dark-btn text-dark-btn-ink dark:bg-solid dark:text-white'
+                            : 'bg-inset text-muted hover:bg-surface-hover hover:text-ink',
+                          c.rejected && 'line-through opacity-55',
+                        )}
                         aria-label={letter(i) + ' 후보로 이동'}
+                        title={letter(i) + ' 후보로 이동'}
                         onClick={() => move(i)}
                       >
                         {letter(i)}
-                        {state.selection.includes(c.id) && <i />}
+                        {state.selection.includes(c.id) && (
+                          <i
+                            aria-hidden="true"
+                            className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-solid ring-2 ring-backdrop"
+                          />
+                        )}
                       </button>
                     ))}
                   </div>
                 )}
               </div>
               {round.review && (
-                <div className="impact-warning" role="status">
-                  <AlertTriangle size={15} />
-                  <span>{round.review} 구현과 검증 결과는 당시 기준입니다.</span>
+                <div
+                  className="mx-4.5 mb-2.5 max-[780px]:mx-3 flex items-center gap-2.5 shrink-0 rounded-md border border-caution/25 bg-caution-bg px-3 py-1.5 text-[13px] text-caution"
+                  role="status"
+                >
+                  <AlertTriangle size={15} className="shrink-0" />
+                  <span className="flex-1 min-w-0">{round.review} 구현과 검증 결과는 당시 기준입니다.</span>
                   <button
-                    className="textlink"
+                    type="button"
+                    className="text-xs font-semibold text-link hover:underline shrink-0"
                     onClick={() =>
                       generate({
                         action: 'refine',
@@ -677,8 +713,11 @@ export default function WorkspacePage() {
                   >
                     다시 검토
                   </button>
-                  <IconButton
-                    label="변경 검토 마침"
+                  <button
+                    type="button"
+                    className={ui.iconBtnSm + ' text-caution hover:bg-caution/15'}
+                    aria-label="변경 검토 마침"
+                    title="변경 검토 마침"
                     onClick={() =>
                       app.safe(() =>
                         app.update((s) => ({
@@ -689,12 +728,15 @@ export default function WorkspacePage() {
                     }
                   >
                     <X size={14} />
-                  </IconButton>
+                  </button>
                 </div>
               )}
               <div
                 ref={stage}
-                className={classNames('stage', display && 'one')}
+                className={classNames(
+                  'flex flex-1 gap-3.5 max-[780px]:gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain min-h-0 snap-x snap-proximity max-[780px]:snap-mandatory px-4.5 pt-0.5 pb-4 max-[780px]:px-2.5 max-[780px]:pb-2 [scrollbar-width:thin] max-[780px]:[scrollbar-width:none]',
+                  display && 'one',
+                )}
                 onScroll={(e) => {
                   if (!mobile || display) return
                   const node = e.currentTarget
@@ -753,20 +795,53 @@ export default function WorkspacePage() {
             </>
           )}
         </main>
-        {aside && <button className="notes-overlay" aria-label="의견 닫기" onClick={() => right(false)} />}
-        <aside className={'notes' + (aside ? ' visible' : '')} aria-label="탐색 피드백" hidden={!aside}>
-          <div className="row">
-            <div className="seg">
-              <button aria-pressed={tab === 'insight'} onClick={() => setTab('insight')}>
+        {aside && (
+          <button
+            type="button"
+            className="hidden max-[1100px]:block absolute inset-0 z-10 bg-ink/20 dark:bg-black/45"
+            aria-label="의견 닫기"
+            onClick={() => right(false)}
+          />
+        )}
+        <div
+          className={classNames(
+            'notes',
+            aside &&
+              'visible flex flex-col min-w-0 min-h-0 gap-3 w-[326px] flex-none bg-panel border-l border-line p-3.5 relative max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-11 max-[1100px]:w-[min(370px,94vw)] max-[1100px]:shadow-pop',
+          )}
+          role={aside && narrowNotes ? 'dialog' : 'complementary'}
+          aria-modal={aside && narrowNotes ? true : undefined}
+          aria-label="탐색 피드백"
+          hidden={!aside}
+        >
+          <div className="flex items-center justify-between gap-2 shrink-0">
+            <div className={ui.segTrack}>
+              <button
+                type="button"
+                className={ui.segItem}
+                aria-pressed={tab === 'insight'}
+                onClick={() => setTab('insight')}
+              >
                 선택과 조건
               </button>
-              <button aria-pressed={tab === 'thread'} onClick={() => setTab('thread')}>
+              <button
+                type="button"
+                className={ui.segItem}
+                aria-pressed={tab === 'thread'}
+                onClick={() => setTab('thread')}
+              >
                 대화
               </button>
             </div>
-            <IconButton label="패널 접기" onClick={() => right(false)}>
-              <X />
-            </IconButton>
+            <button
+              type="button"
+              className={ui.iconBtnSm}
+              aria-label="패널 접기"
+              title="패널 접기"
+              onClick={() => right(false)}
+            >
+              <X size={16} />
+            </button>
           </div>
           {aside && <Notes tab={tab} request={generate} go={handle} remember={rememberAs} />}
           <Composer
@@ -777,7 +852,7 @@ export default function WorkspacePage() {
             onStarted={start}
             openSource={openSource}
           />
-        </aside>
+        </div>
       </div>
       {mobile && view === 'compare' && (
         <DiscoveryActions
@@ -895,13 +970,18 @@ export default function WorkspacePage() {
             if (!launching) again(undefined)
           }}
         >
-          <div className="form-stack">
-            <p>{retry.c.angle}</p>
-            <p className="notice">
+          <div className="flex flex-col gap-4">
+            <p className="text-sm text-ink">{retry.c.angle}</p>
+            <p className={ui.notice}>
               {routeName(retry.c.route, app.options)}에 이전 요청과 첨부 자료를 다시 보내며 추가 비용이 발생할
               수 있습니다. 다른 후보는 유지됩니다.
             </p>
-            <button className="primary" disabled={launching} onClick={() => app.safe(rerun)}>
+            <button
+              type="button"
+              className={btn('primary', 'md', 'primary')}
+              disabled={launching}
+              onClick={() => app.safe(rerun)}
+            >
               다시 생성
             </button>
           </div>

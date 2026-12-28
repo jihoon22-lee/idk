@@ -42,10 +42,10 @@ monaco.editor.defineTheme('idk-light', {
   ],
   colors: {
     'editor.background': '#ffffff',
-    'editor.foreground': '#292634',
-    'editor.lineHighlightBackground': '#f7f6ff',
+    'editor.foreground': '#1f1e29',
+    'editor.lineHighlightBackground': '#f7f7fb',
     'editorLineNumber.foreground': '#96939E',
-    'editorLineNumber.activeForeground': '#603AC4',
+    'editorLineNumber.activeForeground': '#6947e9',
     'editor.selectionBackground': '#e6e0ff',
   },
 })
@@ -62,7 +62,7 @@ monaco.editor.defineTheme('idk-dark', {
     'editor.lineHighlightBackground': '#22222c',
     'editorLineNumber.foreground': '#7b798c',
     'editorLineNumber.activeForeground': '#b6a3ff',
-    'editor.selectionBackground': '#32294f',
+    'editor.selectionBackground': '#2e264a',
   },
 })
 
@@ -99,7 +99,11 @@ export default function MonacoPane({
           onSaveRef.current?.()
         })
       }}
-      loading={<div className="bld-empty">편집기를 여는 중…</div>}
+      loading={
+        <div className="flex items-center justify-center h-full p-5 text-center text-muted text-[13px]">
+          편집기를 여는 중…
+        </div>
+      }
       options={{
         ariaLabel: file + ' 코드 편집기',
         fontSize: 13,

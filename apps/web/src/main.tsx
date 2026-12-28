@@ -29,8 +29,9 @@ import './style.css'
 import Recovery from './Recovery.tsx'
 import Appearance from './Appearance.tsx'
 import { AppContext, useApp, useWorkbench } from './state.tsx'
-import { Brand, IconButton, Busy, Modal, Menu, nav, saveFile } from './common.tsx'
+import { Brand, IconButton, Busy, Modal, Menu, nav, saveFile, classNames } from './common.tsx'
 import { Home } from './Home.tsx'
+import { LibrarySkeleton } from './ui/Skeleton.tsx'
 
 const ImportProject = lazy(() => import('./ProjectFile.tsx').then((m) => ({ default: m.ImportProject })))
 const ExportProject = lazy(() => import('./ProjectFile.tsx').then((m) => ({ default: m.ExportProject })))
@@ -42,104 +43,177 @@ const Checkpoints = lazy(() => import('./Checkpoints.tsx'))
 const SettingsModal = lazy(() => import('./Settings.tsx'))
 const Login = lazy(() => import('./Settings.tsx').then((m) => ({ default: m.Login })))
 const WorkspacePage = lazy(() => import('./Workspace.tsx'))
+
+const navItemCls =
+  'nav-item flex h-10 w-full min-w-0 items-center gap-3 rounded-sm px-3 text-left text-sm font-medium text-body transition-colors hover:bg-surface-hover hover:text-ink [&>svg]:text-muted'
+
 function Sidebar() {
   const app = useApp()
+  const closeRef = useRef<HTMLButtonElement>(null)
   const filed = app.projects
     .filter((item) => !item.bucket || item.bucket === 'active')
     .sort((a, b) => Number(!!b.starred) - Number(!!a.starred))
 
+  useEffect(() => {
+    if (app.compact) closeRef.current?.focus()
+  }, [app.compact])
+
+  const shortcut = (key: string) => (/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ ' + key : 'Ctrl ' + key)
+
   return (
     <>
       {app.compact && (
-        <button className="side-backdrop" aria-label="목록 닫기" onClick={() => app.toggle(false)} />
+        <button
+          type="button"
+          className="fixed inset-0 z-[32] block animate-[idk-fade_150ms_ease-out] bg-black/35 backdrop-blur-[2px] dark:bg-black/55"
+          aria-label="목록 닫기"
+          onClick={() => app.toggle(false)}
+        />
       )}
-      <aside className="sidebar">
-        <div className="brand-line">
-          <button className="brand" onClick={() => app.home()} aria-label="idk 홈">
-            <Brand />
+      <aside
+        role={app.compact ? 'dialog' : undefined}
+        aria-modal={app.compact || undefined}
+        aria-label={app.compact ? '탐색 메뉴' : undefined}
+        className={classNames(
+          'sidebar flex h-dvh shrink-0 flex-col border-r border-edge bg-sidebar px-4 pb-3',
+          app.compact
+            ? 'fixed inset-y-0 left-0 z-[33] w-[min(288px,84vw)] shadow-modal'
+            : 'sticky top-0 z-10 w-[213px] min-[1101px]:w-[238px]',
+        )}
+      >
+        <div className="flex h-[78px] shrink-0 items-center justify-between pr-0.5 pl-2">
+          <button
+            type="button"
+            className="flex items-center gap-[7px] text-[28px] leading-none font-bold tracking-[-0.06em] text-ink"
+            onClick={() => app.home()}
+            aria-label="idk 홈"
+          >
+            <Brand className="mt-0.5" />
             idk
           </button>
-          <IconButton label="사이드바 닫기" onClick={() => app.toggle(false)}>
+          <IconButton ref={closeRef} label="사이드바 닫기" onClick={() => app.toggle(false)}>
             <PanelLeft />
           </IconButton>
         </div>
-        <button className="new" onClick={() => app.home()}>
-          <Plus size={18} strokeWidth={2.2} />새 탐색
-          <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
+        <button
+          type="button"
+          className="flex h-[42px] shrink-0 items-center gap-2.5 rounded-md border border-edge bg-panel px-3.5 text-sm font-semibold text-ink shadow-card transition-colors hover:border-accent-edge hover:text-link"
+          onClick={() => app.home()}
+        >
+          <Plus size={18} strokeWidth={2.2} className="text-accent" />새 탐색
+          <kbd className="ml-auto text-muted">{shortcut('K')}</kbd>
         </button>
-        <nav>
-          <button className="nav-item" onClick={() => app.show('search')}>
+        <nav aria-label="주요 메뉴" className="mt-5 flex flex-col gap-0.5">
+          <button type="button" className={navItemCls} onClick={() => app.show('search')}>
             <Search />
-            검색<kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ P' : 'Ctrl P'}</kbd>
+            검색<kbd className="ml-auto text-muted">{shortcut('P')}</kbd>
           </button>
           <button
-            className={'nav-item' + (app.page === 'projects' ? ' highlighted' : '')}
+            type="button"
+            aria-current={app.page === 'projects' ? 'page' : undefined}
+            className={classNames(navItemCls, app.page === 'projects' && 'bg-inset font-semibold text-ink')}
             onClick={() => nav('projects')}
           >
             <Folder />내 프로젝트
           </button>
           <button
-            className={'nav-item' + (app.page === 'examples' ? ' highlighted' : '')}
+            type="button"
+            aria-current={app.page === 'examples' ? 'page' : undefined}
+            className={classNames(navItemCls, app.page === 'examples' && 'bg-inset font-semibold text-ink')}
             onClick={() => nav('examples')}
           >
             <Compass />
             예시 둘러보기
           </button>
         </nav>
-        <div className="sec-head">최근 프로젝트</div>
-        <div className="recent">
-          {app.locals.map((item) => (
-            <button
-              key={item.id}
-              className={'nav-item recent-link ' + (item.id === app.project?.id ? 'highlighted' : '')}
-              onClick={() => nav(item.id)}
-            >
-              <span className="local-indicator">임시</span>
-              <span className="truncate">{item.title}</span>
-            </button>
-          ))}
-          {filed.length || app.locals.length ? (
-            filed.slice(0, 18).map((item) => (
+        <div className="px-3 pt-7 pb-2 text-xs font-semibold text-muted">최근 프로젝트</div>
+        <div className="flex-1 overflow-y-auto [scrollbar-width:thin]">
+          {app.locals.map((item) => {
+            const active = item.id === app.project?.id
+            return (
               <button
+                type="button"
                 key={item.id}
-                className={'nav-item recent-link ' + (item.id === app.project?.id ? 'highlighted' : '')}
-                onClick={() => nav('p/' + item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={classNames(
+                  navItemCls,
+                  'recent-link h-9 text-[13px]',
+                  active && 'bg-inset font-semibold text-ink',
+                )}
+                onClick={() => nav(item.id)}
               >
-                {item.starred && <Star size={13} fill="currentColor" />}
+                <span className="local-indicator">임시</span>
                 <span className="truncate">{item.title}</span>
               </button>
-            ))
+            )
+          })}
+          {filed.length || app.locals.length ? (
+            filed.slice(0, 18).map((item) => {
+              const active = item.id === app.project?.id
+              return (
+                <button
+                  type="button"
+                  key={item.id}
+                  aria-current={active ? 'page' : undefined}
+                  className={classNames(
+                    navItemCls,
+                    'recent-link h-9 text-[13px]',
+                    active && 'bg-inset font-semibold text-ink',
+                  )}
+                  onClick={() => nav('p/' + item.id)}
+                >
+                  {item.starred && <Star size={13} fill="currentColor" className="text-caution" />}
+                  <span className="truncate">{item.title}</span>
+                </button>
+              )
+            })
           ) : (
-            <p className="recent-note">
+            <p className="px-3 py-1 text-[13px] leading-relaxed text-muted [word-break:keep-all]">
               {app.signed
                 ? '첫 프로젝트를 시작해 보세요.'
                 : '로그인하면 탐색한 프로젝트가 여기에 표시됩니다.'}
             </p>
           )}
         </div>
-        <div className="side-foot">
-          <div className="side-prefs">
-            <button className="nav-item" onClick={() => app.show(app.signed ? 'settings' : 'login')}>
+        <div className="shrink-0 pt-3">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              className={classNames(navItemCls, 'min-w-0 flex-1')}
+              onClick={() => app.show(app.signed ? 'settings' : 'login')}
+            >
               <Settings />
               설정
             </button>
             <Appearance />
           </div>
-          <button className="profile" onClick={() => app.show(app.signed ? 'settings' : 'login')}>
-            <span className={'avatar' + (app.signed ? ' member' : '')}>
+          <button
+            type="button"
+            className="mt-2 flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] font-semibold text-body transition-colors hover:bg-surface-hover hover:text-ink"
+            onClick={() => app.show(app.signed ? 'settings' : 'login')}
+          >
+            <span
+              className={classNames(
+                'grid h-8 w-8 flex-none place-items-center rounded-full',
+                app.signed ? 'bg-accent-soft font-bold text-link' : 'bg-inset text-body',
+              )}
+            >
               {app.session.user?.email[0].toUpperCase() || <UserRound size={16} />}
             </span>
-            <span className="truncate">
+            <span className="min-w-0 flex-1 truncate">
               {app.session.user?.email ?? '게스트'}
-              <small>{app.signed ? '개인 작업 공간' : '로그인 또는 가입'}</small>
+              <small className="block text-xs font-normal leading-normal text-muted">
+                {app.signed ? '개인 작업 공간' : '로그인 또는 가입'}
+              </small>
             </span>
-            <ChevronRight size={15} />
+            <ChevronRight size={15} className="ml-auto text-muted" />
           </button>
         </div>
       </aside>
     </>
   )
 }
+
 function Toolbar() {
   const app = useApp()
   const p = app.project
@@ -153,12 +227,20 @@ function Toolbar() {
           </IconButton>
         )}
         {app.compact && !p ? (
-          <button className="brand" onClick={() => app.home()}>
-            <Brand />
+          <button
+            type="button"
+            className="flex items-center gap-1.5 text-[24px] leading-none font-bold tracking-[-0.06em] text-ink"
+            onClick={() => app.home()}
+          >
+            <Brand className="mt-0.5 h-[23px] w-[23px]" />
             idk
           </button>
         ) : (
-          <button className="root-link" onClick={() => app.home()}>
+          <button
+            type="button"
+            className="root-link whitespace-nowrap text-sm font-medium text-muted transition-colors hover:text-link"
+            onClick={() => app.home()}
+          >
             작업 공간
           </button>
         )}
@@ -167,8 +249,8 @@ function Toolbar() {
             <ChevronRight size={14} />
             <Menu
               trigger={
-                <button className="crumb-title">
-                  <strong className="truncate">{p.title}</strong>
+                <button type="button" className="crumb-title">
+                  <strong className="truncate font-semibold">{p.title}</strong>
                   <Ellipsis size={15} />
                 </button>
               }
@@ -214,7 +296,7 @@ function Toolbar() {
             />
             {temporary && (
               <span
-                className="local-indicator"
+                className="local-indicator hidden min-[521px]:inline-flex"
                 title="현재 탭에만 있습니다. 새로고침 전에 파일로 내보내거나 저장하세요."
               >
                 임시
@@ -239,14 +321,18 @@ function Toolbar() {
       </div>
       <div className="top-actions">
         {!app.online && (
-          <span className="offline" title="서버 연결을 확인해 주세요.">
+          <span
+            className="flex items-center gap-1 whitespace-nowrap text-xs text-muted"
+            title="서버 연결을 확인해 주세요."
+          >
             <CloudOff size={15} />
             오프라인
           </span>
         )}
         {!!p?.state.rounds.length && (
           <button
-            className="ghost small notebook-link"
+            type="button"
+            className="ghost small notebook-link max-[780px]:px-1.5"
             aria-label="작업 노트"
             title="작업 노트"
             onClick={() => app.show('notebook')}
@@ -257,6 +343,7 @@ function Toolbar() {
         )}
         {p?.id.startsWith('guest/') && (
           <button
+            type="button"
             className="secondary small"
             disabled={app.creating}
             onClick={() => app.safe(app.saveSample)}
@@ -266,7 +353,8 @@ function Toolbar() {
         )}
         {!p && (
           <button
-            className="ghost small import-idk"
+            type="button"
+            className="ghost small max-[850px]:px-2"
             aria-label="idk 파일 열기"
             title="idk 파일 열기"
             onClick={() => app.show('import')}
@@ -277,7 +365,8 @@ function Toolbar() {
         )}
         {!p && app.page === 'home' && (
           <button
-            className="ghost small open-project"
+            type="button"
+            className="ghost small hidden sm:inline-flex"
             onClick={() => app.show(app.signed ? 'project' : 'login')}
           >
             <FolderGit2 size={16} />
@@ -285,7 +374,11 @@ function Toolbar() {
           </button>
         )}
         {!app.signed && !p && (
-          <button className="dark-button small" onClick={() => app.show('login')}>
+          <button
+            type="button"
+            className="dark-button small rounded-[9px] px-4"
+            onClick={() => app.show('login')}
+          >
             로그인
           </button>
         )}
@@ -298,6 +391,7 @@ function Toolbar() {
     </header>
   )
 }
+
 function ProjectDialog() {
   const app = useApp()
   const [title, set] = useState(app.overlay === 'rename' ? (app.project?.title ?? '') : '')
@@ -310,10 +404,11 @@ function ProjectDialog() {
           ‘{app.project.title}’의 탐색과 실행 기록은 내 프로젝트의 휴지통에서 복원할 수 있습니다.
         </p>
         <div className="row end">
-          <button className="ghost" onClick={close}>
+          <button type="button" className="ghost" onClick={close}>
             취소
           </button>
           <button
+            type="button"
             className="primary danger-fill"
             disabled={!!app.saving || !!app.unsaved}
             onClick={() => app.safe(() => app.removeProject(app.project!.id))}
@@ -368,6 +463,7 @@ function ProjectDialog() {
     </Modal>
   )
 }
+
 function Shell() {
   const app = useApp()
   const appRef = useRef(app)
@@ -375,6 +471,10 @@ function Shell() {
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
       const current = appRef.current
+      if (e.key === 'Escape' && current.sidebar && current.compact && !current.overlay) {
+        current.toggle(false)
+        return
+      }
       if (current.overlay || document.querySelector('[role=dialog],[role=menu]')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
@@ -384,13 +484,18 @@ function Shell() {
         e.preventDefault()
         current.show('search')
       }
-      if (e.key === 'Escape' && current.sidebar && current.compact) current.toggle(false)
     }
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
   }, [])
   return (
-    <div className={'shell ' + (app.sidebar ? 'expanded' : 'collapsed') + ' ' + app.page}>
+    <div className={classNames('shell', app.sidebar ? 'expanded' : 'collapsed', app.page)}>
+      <a
+        href="#idk-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[200] focus:rounded-sm focus:bg-solid focus:px-3.5 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-pop"
+      >
+        본문으로 바로가기
+      </a>
       {app.sidebar && <Sidebar />}
       <div className="main-shell">
         <Toolbar />
@@ -418,6 +523,7 @@ function Shell() {
               </button>
             )}
             <button
+              type="button"
               className="textlink"
               onClick={() =>
                 app.project && saveFile('작업 사본.json', JSON.stringify(app.project), 'application/json')
@@ -426,6 +532,7 @@ function Shell() {
               사본 내보내기
             </button>
             <button
+              type="button"
               className="textlink"
               onClick={() => {
                 if (confirm('저장하지 않은 변경을 버리고 최신본을 열까요?')) location.reload()
@@ -435,21 +542,29 @@ function Shell() {
             </button>
           </div>
         )}
-        <Recovery key={app.project?.id ?? app.page}>
-          {!app.loaded || app.loading ? (
-            <Busy />
-          ) : app.page === 'workspace' && app.project ? (
-            <Suspense fallback={<Busy />}>
-              <WorkspacePage key={app.project.id} />
-            </Suspense>
-          ) : app.page === 'projects' ? (
-            <Suspense fallback={<Busy />}>
-              <Library />
-            </Suspense>
-          ) : (
-            <Home />
-          )}
-        </Recovery>
+        <div id="idk-main" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">
+          <Recovery key={app.project?.id ?? app.page}>
+            {!app.loaded || app.loading ? (
+              <Busy className="h-[65vh]" />
+            ) : app.page === 'workspace' && app.project ? (
+              <Suspense fallback={<Busy className="h-[65vh]" />}>
+                <WorkspacePage key={app.project.id} />
+              </Suspense>
+            ) : app.page === 'projects' ? (
+              <Suspense
+                fallback={
+                  <div className="mx-auto w-[min(1056px,calc(100%-32px))] pt-12 sm:w-[min(1056px,calc(100%-84px))]">
+                    <LibrarySkeleton />
+                  </div>
+                }
+              >
+                <Library />
+              </Suspense>
+            ) : (
+              <Home />
+            )}
+          </Recovery>
+        </div>
       </div>
       <Recovery overlay key={app.overlay ?? 'hidden'}>
         <Suspense fallback={<Busy />}>
@@ -486,6 +601,7 @@ function Shell() {
     </div>
   )
 }
+
 function App() {
   const value = useWorkbench()
   return (
@@ -494,4 +610,5 @@ function App() {
     </AppContext>
   )
 }
+
 createRoot(document.querySelector('#root')!).render(<App />)

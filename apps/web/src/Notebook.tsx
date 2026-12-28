@@ -15,9 +15,8 @@ import { activeRound, uid } from '@idk/engine'
 import { notebook, recordFollowUp } from '@idk/engine/notebook'
 import { actions, formats, type FollowUp, type Round } from '@idk/contracts'
 import { useApp } from './state.tsx'
-import { clean, IconButton, Modal, saveFile, StatusBadge, useLeaveWarning } from './common.tsx'
+import { clean, classNames, IconButton, Modal, saveFile, StatusBadge, useLeaveWarning } from './common.tsx'
 import { Prose } from './Document.tsx'
-import './notebook.css'
 
 const MemoProse = memo(Prose)
 
@@ -25,6 +24,7 @@ const empty = (): FollowUp => ({ note: '', items: [] })
 function next(r: Round) {
   return r.followUp ?? empty()
 }
+
 export default function Notebook() {
   const app = useApp()
   const project = app.project!
@@ -162,8 +162,9 @@ export default function Notebook() {
         if (discard()) app.show(undefined)
       }}
       wide
+      contentClassName="w-[min(710px,94vw)]"
       footer={
-        <div className="notebook-footer">
+        <div className="notebook-footer flex items-center justify-between gap-2.5 border-t border-line px-3.5 py-2.5 min-[781px]:px-6 min-[781px]:py-3.5">
           <div className="inline">
             <IconButton
               label="노트 복사"
@@ -194,17 +195,23 @@ export default function Notebook() {
               <Printer />
             </IconButton>
           </div>
-          <button className="primary small" disabled={busy || !changed} onClick={() => app.safe(save)}>
+          <button
+            type="button"
+            className="primary small"
+            disabled={busy || !changed}
+            onClick={() => app.safe(save)}
+          >
             <Check size={15} />
             {busy ? '저장 중…' : '노트 저장'}
           </button>
         </div>
       }
     >
-      <div className="notebook">
-        <div className="notebook-top">
+      <div className="notebook [container-type:inline-size]">
+        <div className="notebook-top flex items-center justify-between gap-2.5">
           <select
             aria-label="노트 탐색 선택"
+            className="min-w-0 max-w-[65%] flex-1 truncate rounded-[10px] border border-edge bg-panel px-2.5 py-1.5 text-base font-semibold text-ink transition-colors hover:border-edge-strong focus:border-accent sm:text-sm"
             value={r.id}
             disabled={busy}
             onChange={(e) => choose(s.rounds.find((v) => v.id === e.target.value)!)}
@@ -217,54 +224,65 @@ export default function Notebook() {
               ))
               .reverse()}
           </select>
-          <div className="seg">
-            <button aria-pressed={view === 'notes'} onClick={() => show('notes')}>
+          <div className="seg max-[780px]:[&>button]:px-2 max-[780px]:[&>button]:text-xs">
+            <button type="button" aria-pressed={view === 'notes'} onClick={() => show('notes')}>
               기록
             </button>
-            <button aria-pressed={view === 'preview'} onClick={() => show('preview')}>
+            <button type="button" aria-pressed={view === 'preview'} onClick={() => show('preview')}>
               요약 보기
             </button>
           </div>
         </div>
         {view === 'notes' && (
-          <div className="notebook-work">
-            <div className="notebook-title">
-              <small>
+          <div className="notebook-work flex flex-col gap-3.5">
+            <div className="mt-4 break-words">
+              <small className="font-semibold text-link">
                 {position}차 · {formats[r.format]}
               </small>
-              <h3>{r.change || r.goal || '고정한 요소로 탐색'}</h3>
-              {r.review && <p>{r.review}</p>}
+              <h3 className="text-lg font-bold break-words text-ink [word-break:keep-all]">
+                {r.change || r.goal || '고정한 요소로 탐색'}
+              </h3>
+              {r.review && <p className="mt-1 text-sm text-error">{r.review}</p>}
             </div>
-            <fieldset disabled={busy} className="notebook-draft">
+            <fieldset
+              disabled={busy}
+              className="min-w-0 rounded-[15px] border border-line bg-soft p-3 min-[781px]:p-4"
+            >
               <label className="field">
-                <span>
-                  <NotebookPen size={16} />
+                <span className="flex items-center gap-1.5 text-sm text-ink">
+                  <NotebookPen size={16} className="text-accent" />
                   다음에 이어서 할 일
                 </span>
                 <textarea
                   rows={3}
                   maxLength={4000}
                   value={draft.note}
+                  className="resize-y bg-panel text-base sm:text-sm"
                   placeholder="어디까지 했고, 다음에 무엇부터 하면 될까요?"
                   onChange={(e) => type({ ...draft, note: e.target.value })}
                 />
               </label>
-              <div className="notebook-list-head">
+              <div className="mt-3.5 mb-1.5 flex items-center justify-between gap-2 text-sm font-semibold text-ink">
                 직접 확인할 목록{' '}
-                <span>
+                <span className="text-xs font-medium tabular-nums text-muted">
                   {checks} / {draft.items.length}
                 </span>
               </div>
               {draft.items.map((v, i) => (
-                <div key={v.id} className={'notebook-item ' + (v.done ? 'done' : '')}>
+                <div key={v.id} className="flex items-center gap-2.5 py-0.5">
                   <input
                     type="checkbox"
+                    className="h-4 w-4 flex-none accent-accent"
                     aria-label={v.label + ' 확인'}
                     checked={v.done}
                     onChange={(e) => updateTask(v.id, { done: e.target.checked })}
                   />
                   <input
                     type="text"
+                    className={classNames(
+                      'h-8 min-w-0 flex-1 rounded-xs border border-transparent bg-transparent px-1.5 text-base text-ink transition-colors hover:border-edge focus:border-accent focus:bg-panel sm:text-sm',
+                      v.done && 'text-muted line-through',
+                    )}
                     aria-label={i + 1 + '번째 확인 항목'}
                     value={v.label}
                     maxLength={300}
@@ -279,11 +297,12 @@ export default function Notebook() {
                 </div>
               ))}
               {draft.items.length < 30 && (
-                <div className="notebook-input">
+                <div className="mt-1.5 flex items-center gap-2 rounded-[11px] border border-edge bg-panel py-1 pr-1.5 pl-3 transition-colors focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/15 hover:border-edge-strong">
                   <input
                     ref={input}
                     maxLength={300}
                     aria-label="확인 항목 추가"
+                    className="h-8 min-w-0 flex-1 border-0 bg-transparent text-base text-ink sm:text-sm"
                     placeholder="예를 들어, 작은 화면에서 한 손으로 조작해 보기"
                     value={pending}
                     onChange={(e) => task(e.target.value)}
@@ -299,15 +318,25 @@ export default function Notebook() {
                   </IconButton>
                 </div>
               )}
-              <p>개인 기록입니다. AI 요청과 자동 검증 결과에는 반영되지 않습니다.</p>
+              <p className="mt-2.5 text-xs text-muted">
+                개인 기록입니다. AI 요청과 자동 검증 결과에는 반영되지 않습니다.
+              </p>
             </fieldset>
-            <h3>후보와 선택</h3>
-            <div className="notebook-results">
+            <h3 className="text-base font-bold text-ink [word-break:keep-all]">후보와 선택</h3>
+            <div className="notebook-results grid gap-2">
               {rows.map(({ id, name, key, label, reason, feedback, score, build }) => (
-                <button key={id} disabled={busy} onClick={() => go(id)}>
-                  <i>{key}</i>
-                  <span>
-                    <strong>{name}</strong>
+                <button
+                  type="button"
+                  key={id}
+                  disabled={busy}
+                  className="flex min-w-0 items-center gap-2.5 rounded-[13px] border border-edge bg-panel p-3.5 text-left transition-colors hover:border-accent-edge hover:bg-surface-hover"
+                  onClick={() => go(id)}
+                >
+                  <i className="grid h-6.5 w-6.5 flex-none place-items-center rounded-sm bg-accent-soft text-[13px] font-bold not-italic text-link">
+                    {key}
+                  </i>
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-[13px] break-words text-muted">
+                    <strong className="text-[15px] font-semibold text-ink">{name}</strong>
                     <span>
                       {label}
                       {score && ' · ' + score.seen + '회 중 ' + score.chosen + '회 선택'}
@@ -322,14 +351,16 @@ export default function Notebook() {
                       </span>
                     )}
                   </span>
-                  {label === '확정' && <CheckCircle2 size={17} />}
-                  <ArrowUpRight size={17} />
+                  {label === '확정' && <CheckCircle2 size={17} className="text-good" />}
+                  <ArrowUpRight size={17} className="text-accent" />
                 </button>
               ))}
             </div>
           </div>
         )}
-        <div className={'notebook-output paper ' + (view === 'preview' ? 'show' : '')}>
+        <div
+          className={classNames('notebook-output paper px-1 py-6', view === 'preview' ? 'block' : 'hidden')}
+        >
           {outputMarkdown !== null && <MemoProse text={outputMarkdown} />}
         </div>
       </div>
