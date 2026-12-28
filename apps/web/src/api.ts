@@ -154,25 +154,52 @@ export async function details(rows: Job[], tickets: Set<string>, signal?: AbortS
   return result
 }
 
+// Responses for details, the index, cancellation and SSE arrive independently.
+// A run's request is immutable and its lifecycle only moves forward.
+function mergeRun(previous: Job, received: Job): Job {
+  if (previous.projectId !== received.projectId) return previous
+  if (!isActive(previous)) {
+    // Only an expanded copy of the same terminal result can add anything.
+    return previous.deferred && !received.deferred && previous.status === received.status
+      ? received
+      : previous
+  }
+  if (!isActive(received)) {
+    // Keep the live stream open until it brings the full result for a loaded run.
+    return !previous.deferred && received.deferred ? previous : received
+  }
+
+  const stale =
+    (previous.status === 'running' && received.status === 'queued') ||
+    (previous.status === received.status &&
+      (received.updatedAt < previous.updatedAt ||
+        (received.updatedAt === previous.updatedAt && received.logs.length < previous.logs.length)))
+  const newest = stale ? previous : received
+  const details = received.deferred && !previous.deferred ? previous : received
+  const logs = newest.logs.length ? newest.logs : stale ? received.logs : previous.logs
+  const cancelRequested = previous.cancelRequested || received.cancelRequested
+  if (
+    previous.updatedAt === newest.updatedAt &&
+    previous.status === newest.status &&
+    previous.cancelRequested === cancelRequested &&
+    previous.deferred === details.deferred &&
+    previous.logs.length === logs.length &&
+    previous.logs.every((line, i) => line === logs[i])
+  )
+    return previous
+  return { ...details, status: newest.status, updatedAt: newest.updatedAt, logs, cancelRequested }
+}
+
 export function mergeJobs(existing: Job[], next: Job[]) {
+  if (!next.length) return existing
   const map = new Map(existing.map((j) => [j.id, j]))
   let changed = false
   for (const job of next) {
     const prev = map.get(job.id)
-    if (
-      prev &&
-      ((!isActive(prev) && isActive(job)) ||
-        job.updatedAt < prev.updatedAt ||
-        (!prev.deferred && job.deferred) ||
-        (prev.updatedAt === job.updatedAt &&
-          prev.status === job.status &&
-          prev.cancelRequested === job.cancelRequested &&
-          prev.deferred === job.deferred &&
-          prev.logs.length === job.logs.length))
-    )
-      continue
+    const merged = prev ? mergeRun(prev, job) : job
+    if (merged === prev) continue
     changed = true
-    map.set(job.id, job)
+    map.set(job.id, merged)
   }
   return changed
     ? Array.from(map.values()).sort(

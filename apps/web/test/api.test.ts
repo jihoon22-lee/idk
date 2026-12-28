@@ -47,3 +47,40 @@ test('an index entry being hydrated while a progress event arrives can still loa
     true,
   )
 })
+
+test('network reordering keeps progress and cancellation when a slower full request finishes', () => {
+  const queued = { ...job, deferred: true, payload: { ticket: 't' } }
+  const progress = mergeUpdate([queued], { ...update, cancelRequested: true })
+  const ready = mergeJobs(progress, [job])
+  assert.equal(ready[0].payload, job.payload)
+  assert.equal(ready[0].deferred, undefined)
+  assert.equal(ready[0].status, 'running')
+  assert.deepEqual(ready[0].logs, ['starting'])
+  assert.equal(ready[0].cancelRequested, true)
+  assert.equal(ready[0].updatedAt, '1')
+  assert.equal(mergeUpdate(ready, update), ready)
+  assert.equal(mergeJobs(ready, [{ ...job, updatedAt: '1' }]), ready)
+  assert.equal(
+    mergeJobs(ready, [{ ...job, status: 'succeeded', projectId: 'another', updatedAt: '2' }]),
+    ready,
+  )
+  const final: Job = { ...job, status: 'cancelled', updatedAt: '1', cancelRequested: true }
+  assert.deepEqual(mergeJobs(ready, [final]), [final])
+})
+test('a fresh compact active index advances the status while keeping the loaded request and logs', () => {
+  const compact: Job = {
+    ...job,
+    payload: { ticket: 't' },
+    status: 'running',
+    updatedAt: '2',
+    cancelRequested: true,
+    deferred: true,
+  }
+  const loaded = { ...job, logs: ['in queue'] }
+  const [next] = mergeJobs([loaded], [compact])
+  assert.equal(next.payload, job.payload)
+  assert.equal(next.status, 'running')
+  assert.equal(next.deferred, undefined)
+  assert.equal(next.cancelRequested, true)
+  assert.deepEqual(next.logs, loaded.logs)
+})
