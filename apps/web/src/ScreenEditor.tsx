@@ -1,10 +1,9 @@
-import { useLeaveWarning } from './common.tsx'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ArrowRight, RotateCcw } from 'lucide-react'
 import sanitize from 'dompurify'
-import type { Artifact, Candidate, ElementPin } from '@idk/contracts'
+import type { Artifact, Candidate, Constraint, ElementPin } from '@idk/contracts'
 import { byId, contentOf } from '@idk/engine'
-import { Modal, clean } from './common.tsx'
+import { Modal, clean, useLeaveWarning } from './common.tsx'
 import { useApp } from './state.tsx'
 import { PreviewFrame } from './Preview.tsx'
 import type { Request } from './Composer.tsx'
@@ -42,51 +41,75 @@ const canType = (n?: HTMLElement) =>
   !['VIDEO', 'IMG', 'INPUT', 'TEXTAREA', 'EMBED', 'CANVAS', 'SVG', 'BR', 'HR', 'SOURCE', 'LINK'].includes(
     n.tagName,
   )
+
+function applyScreenChanges(html: string, selector: string, form: Inputs, piece?: Constraint) {
+  const node = locate(html, selector)
+  if (!node) return
+  const doc = node.ownerDocument
+  if (piece?.element) {
+    // Copy structure and inline styles only. The receiving candidate keeps its scripts.
+    const fragment = sanitize.sanitize(piece.element.html, {
+      RETURN_DOM_FRAGMENT: true,
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: ['style', 'form', 'iframe', 'object', 'embed', 'link', 'meta', 'base'],
+      FORBID_ATTR: ['src', 'srcset', 'action', 'formaction', 'href', 'autofocus'],
+    })
+    if (!fragment) return
+    const element = fragment.firstElementChild
+    if (!element || fragment.childElementCount !== 1) return
+    node.replaceWith(doc.importNode(element, true))
+  } else {
+    if (form.text !== undefined && canType(node)) node.textContent = form.text
+    if (form.color) node.style.setProperty('color', form.color, 'important')
+    if (form.background) node.style.setProperty('background-color', form.background, 'important')
+    if (form.radius !== undefined) node.style.setProperty('border-radius', form.radius + 'px', 'important')
+  }
+  return '<!doctype html>\n' + doc.documentElement.outerHTML
+}
+
 export default function ScreenEditor({ c, a, target, save, ask, close }: Props) {
   const app = useApp()
   const s = app.project!.state
   const html = a.files[target.file]
   const [form, set] = useState<Inputs>({})
+  const [debouncedForm, setDebouncedForm] = useState<Inputs>(form)
   const [note, request] = useState('')
   const [pending, saving] = useState(false)
   const reference = useMemo(() => locate(html, target.selector), [html, target.selector])
-  const hits = s.pins.filter((p) => {
-    if (!p.element || p.element.file !== target.file || !reference) return false
-    try {
-      const el = reference.ownerDocument.querySelector(p.element.selector)
-      return !!el && (reference.contains(el) || el.contains(reference))
-    } catch {
-      return false
-    }
-  })
-  const components = s.pins.filter((p) => !!p.element && p.candidateId && p.candidateId !== c.id)
+  const hits = useMemo(
+    () =>
+      s.pins.filter((p) => {
+        if (!p.element || p.element.file !== target.file || !reference) return false
+        try {
+          const el = reference.ownerDocument.querySelector(p.element.selector)
+          return !!el && (reference.contains(el) || el.contains(reference))
+        } catch {
+          return false
+        }
+      }),
+    [s.pins, target.file, reference],
+  )
+  const components = useMemo(
+    () => s.pins.filter((p) => !!p.element && p.candidateId && p.candidateId !== c.id),
+    [s.pins, c.id],
+  )
   const piece = components.find((p) => p.id === form.component)
+  const debouncedPiece = components.find((p) => p.id === debouncedForm.component)
   const formText = canType(reference) ? (reference!.textContent ?? '') : ''
+
+  useEffect(() => {
+    if (form.component !== debouncedForm.component || !Object.keys(form).length) {
+      setDebouncedForm(form)
+      return
+    }
+    const timer = window.setTimeout(() => setDebouncedForm(form), 120)
+    return () => window.clearTimeout(timer)
+  }, [form, debouncedForm.component])
+
   const modified = useMemo(() => {
     if (!reference || hits.length) return
-    const node = locate(html, target.selector)
-    if (!node) return
-    const doc = node.ownerDocument
-    if (piece?.element) {
-      // Copy structure and inline styles only. The receiving candidate keeps its scripts.
-      const fragment = sanitize.sanitize(piece.element.html, {
-        RETURN_DOM_FRAGMENT: true,
-        USE_PROFILES: { html: true },
-        FORBID_TAGS: ['style', 'form', 'iframe', 'object', 'embed', 'link', 'meta', 'base'],
-        FORBID_ATTR: ['src', 'srcset', 'action', 'formaction', 'href', 'autofocus'],
-      })
-      if (!fragment) return
-      const element = fragment.firstElementChild
-      if (!element || fragment.childElementCount !== 1) return
-      node.replaceWith(doc.importNode(element, true))
-    } else {
-      if (form.text !== undefined && canType(node)) node.textContent = form.text
-      if (form.color) node.style.setProperty('color', form.color, 'important')
-      if (form.background) node.style.setProperty('background-color', form.background, 'important')
-      if (form.radius !== undefined) node.style.setProperty('border-radius', form.radius + 'px', 'important')
-    }
-    return '<!doctype html>\n' + doc.documentElement.outerHTML
-  }, [form, target.selector, reference, hits.length, piece, html])
+    return applyScreenChanges(html, target.selector, debouncedForm, debouncedPiece)
+  }, [debouncedForm, target.selector, reference, hits.length, debouncedPiece, html])
   const isChanged = Object.keys(form).length > 0
   const dirty = isChanged || !!note.trim()
   useLeaveWarning(dirty)
@@ -216,13 +239,13 @@ export default function ScreenEditor({ c, a, target, save, ask, close }: Props) 
                 className="primary small"
                 disabled={!modified || !isChanged || pending}
                 onClick={() => {
+                  const latest =
+                    form === debouncedForm ? modified : applyScreenChanges(html, target.selector, form, piece)
+                  if (!latest) return
                   saving(true)
                   app.safe(async () => {
                     try {
-                      await save(
-                        { ...a, files: { ...a.files, [target.file]: modified! } },
-                        piece?.candidateId,
-                      )
+                      await save({ ...a, files: { ...a.files, [target.file]: latest } }, piece?.candidateId)
                       close()
                     } finally {
                       saving(false)

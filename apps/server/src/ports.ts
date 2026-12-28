@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Pool } from 'pg'
+import type { StreamDelta } from '@idk/contracts'
 
 export type ServerMode = 'self' | 'public'
 export interface User {
@@ -64,6 +65,7 @@ export interface RunContext {
   runId: string
   signal: AbortSignal
   log(line: string): void
+  onStream?: (delta: StreamDelta) => void
 }
 export interface LogSink {
   error(obj: Record<string, unknown>, msg: string): void

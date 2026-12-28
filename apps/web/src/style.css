@@ -2246,3 +2246,29 @@ button.list-row:hover {
   max-width: 340px;
   word-break: keep-all;
 }
+.recovery-details {
+  width: 100%;
+  text-align: left;
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: var(--soft);
+}
+.recovery-details > summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.recovery-details > pre {
+  margin: 8px 0 4px;
+  max-height: 180px;
+  overflow: auto;
+  font:
+    12px/1.55 ui-monospace,
+    monospace;
+  color: var(--body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}

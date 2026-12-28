@@ -4,6 +4,7 @@ import type { GenerationOptions } from './types.ts'
 import {
   ProviderError,
   Result,
+  combinedPrompt,
   obj,
   rows,
   imageURL,
@@ -73,7 +74,7 @@ export async function codex(p: ProcessChannel, opts: GenerationOptions, req?: In
           threadId: thread,
           effort: req.reasoning,
           input: [
-            { type: 'text', text: req.prompt },
+            { type: 'text', text: combinedPrompt(req) },
             ...(req.images ?? []).map((img) => ({ type: 'image', url: imageURL(img) })),
           ],
         },

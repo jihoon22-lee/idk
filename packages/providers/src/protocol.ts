@@ -151,8 +151,13 @@ export function httpError(
   return new ProviderError(code, status, retryAfterMs !== undefined ? { retryAfterMs } : undefined)
 }
 
+export function combinedPrompt(req: Pick<Input, 'cachePrefix' | 'prompt'>) {
+  return [req.cachePrefix, req.prompt].filter(Boolean).join('\n\n')
+}
+
 export function nativePrompt(req: Input) {
-  return req.system ? req.system + '\n\n' + req.prompt : req.prompt
+  const prompt = combinedPrompt(req)
+  return req.system ? req.system + '\n\n' + prompt : prompt
 }
 
 export function imageURL(image: { data: string; mimeType: string }) {

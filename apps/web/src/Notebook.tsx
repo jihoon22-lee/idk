@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   ArrowUpRight,
   Check,
@@ -18,6 +19,8 @@ import { clean, IconButton, Modal, saveFile, StatusBadge, useLeaveWarning } from
 import { Prose } from './Document.tsx'
 import './notebook.css'
 
+const MemoProse = memo(Prose)
+
 const empty = (): FollowUp => ({ note: '', items: [] })
 function next(r: Round) {
   return r.followUp ?? empty()
@@ -32,17 +35,65 @@ export default function Notebook() {
   const [busy, wait] = useState(false)
   const [view, show] = useState<'notes' | 'preview'>('notes')
   const [pending, task] = useState('')
+  const [printing, setPrinting] = useState(false)
+  const [idleMarkdown, setIdleMarkdown] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
-  const changed = JSON.stringify(draft) !== JSON.stringify(next(r)) || !!pending.trim()
-  const snapshot =
-    pending.trim() && draft.items.length < 30
-      ? { ...draft, items: [...draft.items, { id: 'preview', label: pending.trim(), done: false }] }
-      : draft
-  const { rows, position, markdown } = notebook(
-    project,
-    { ...r, followUp: snapshot.note.trim() || snapshot.items.length ? snapshot : undefined },
-    app.jobs,
+  const changed = useMemo(
+    () => JSON.stringify(draft) !== JSON.stringify(next(r)) || !!pending.trim(),
+    [draft, r, pending],
   )
+  const snapshot = useMemo(
+    () =>
+      pending.trim() && draft.items.length < 30
+        ? { ...draft, items: [...draft.items, { id: 'preview', label: pending.trim(), done: false }] }
+        : draft,
+    [draft, pending],
+  )
+  const { rows, position, markdown } = useMemo(
+    () =>
+      notebook(
+        project,
+        { ...r, followUp: snapshot.note.trim() || snapshot.items.length ? snapshot : undefined },
+        app.jobs,
+      ),
+    [project, r, snapshot, app.jobs],
+  )
+  useEffect(() => {
+    const media = window.matchMedia('print')
+    const onMedia = (e: MediaQueryListEvent) => setPrinting(e.matches)
+    const onBefore = () => setPrinting(true)
+    const onAfter = () => setPrinting(false)
+    if (media.matches) setPrinting(true)
+    media.addEventListener('change', onMedia)
+    window.addEventListener('beforeprint', onBefore)
+    window.addEventListener('afterprint', onAfter)
+    return () => {
+      media.removeEventListener('change', onMedia)
+      window.removeEventListener('beforeprint', onBefore)
+      window.removeEventListener('afterprint', onAfter)
+    }
+  }, [])
+  useEffect(() => {
+    if (view === 'preview' || printing) {
+      setIdleMarkdown(markdown)
+      return
+    }
+    let idleId: number | undefined
+    const timer = window.setTimeout(() => {
+      if ('requestIdleCallback' in window) {
+        idleId = window.requestIdleCallback(() => setIdleMarkdown(markdown))
+      } else {
+        setIdleMarkdown(markdown)
+      }
+    }, 400)
+    return () => {
+      window.clearTimeout(timer)
+      if (idleId !== undefined && 'cancelIdleCallback' in window) {
+        window.cancelIdleCallback(idleId)
+      }
+    }
+  }, [markdown, view, printing])
+  const outputMarkdown = view === 'preview' || printing ? markdown : idleMarkdown
   const controller = useRef(0)
   useEffect(() => {
     const id = ++controller.current
@@ -133,7 +184,13 @@ export default function Notebook() {
             >
               <Download />
             </IconButton>
-            <IconButton label="노트 인쇄" onClick={() => window.print()}>
+            <IconButton
+              label="노트 인쇄"
+              onClick={() => {
+                flushSync(() => setIdleMarkdown(markdown))
+                window.print()
+              }}
+            >
               <Printer />
             </IconButton>
           </div>
@@ -273,7 +330,7 @@ export default function Notebook() {
           </div>
         )}
         <div className={'notebook-output paper ' + (view === 'preview' ? 'show' : '')}>
-          <Prose text={markdown} />
+          {outputMarkdown !== null && <MemoProse text={outputMarkdown} />}
         </div>
       </div>
     </Modal>

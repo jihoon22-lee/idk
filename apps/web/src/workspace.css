@@ -221,6 +221,10 @@
   max-width: 350px;
   min-height: 0;
 }
+.candidate .empty:has(.stream-preview, .stream-disclosure) {
+  width: 100%;
+  max-width: 480px;
+}
 .candidate .empty > svg {
   margin: 0 auto 8px;
 }
@@ -234,6 +238,59 @@
   display: flex;
   width: max-content;
   margin: 14px auto 6px;
+}
+.run-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 12px 0 6px;
+}
+.candidate .empty .run-status-row .pill {
+  margin: 0;
+}
+.run-elapsed {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-weight: 560;
+}
+.stream-preview,
+.stream-logs {
+  width: 100%;
+  max-height: 200px;
+  overflow: auto;
+  text-align: left;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 8px 0 4px;
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.stream-reasoning {
+  color: var(--body);
+}
+.stream-disclosure {
+  width: 100%;
+  text-align: left;
+  margin: 6px 0;
+}
+.stream-disclosure > summary {
+  font-size: 12px;
+  font-weight: 580;
+  color: var(--muted);
+  padding: 4px 2px;
+  user-select: none;
+}
+.stream-disclosure > summary:hover {
+  color: var(--ink);
 }
 .candidate-foot {
   min-height: 61px;

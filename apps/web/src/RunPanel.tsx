@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import {
   AlertTriangle,
   ChevronDown,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { isActive, ticketOf, type Job, type Candidate } from '@idk/contracts'
 import { useApp } from './state.tsx'
+import type { StreamPreview } from './state/types.ts'
 import { Busy, Empty, Pill, StatusBadge, relative, statusNames } from './common.tsx'
 
 const kinds = {
@@ -260,9 +261,67 @@ export function RunPanel({
   )
 }
 
-export function RunPlaceholder({ job, c, onRetry }: { job?: Job; c: Candidate; onRetry: () => void }) {
+const STREAM_DISPLAY_LIMIT = 4000
+
+function tailDisplay(value: string) {
+  return value.length > STREAM_DISPLAY_LIMIT ? '…' + value.slice(-STREAM_DISPLAY_LIMIT) : value
+}
+
+function formatElapsed(seconds: number) {
+  const s = Math.max(0, Math.floor(seconds))
+  const hours = Math.floor(s / 3600)
+  const mins = Math.floor((s % 3600) / 60)
+  const secs = s % 60
+  const mm = String(mins).padStart(2, '0')
+  const ss = String(secs).padStart(2, '0')
+  return hours > 0 ? `${String(hours).padStart(2, '0')}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+function ElapsedTimer({ since }: { since: number }) {
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    setNowMs(Date.now())
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [since])
+  return (
+    <span className="run-elapsed" aria-label="경과 시간">
+      {formatElapsed((nowMs - since) / 1000)}
+    </span>
+  )
+}
+
+export function RunPlaceholder({
+  job,
+  c,
+  onRetry,
+  stream,
+}: {
+  job?: Job
+  c: Candidate
+  onRetry: () => void
+  stream?: StreamPreview
+}) {
   const app = useApp()
   const [recovering, recover] = useState(false)
+  const previewRef = useRef<HTMLPreElement>(null)
+  const previewStick = useRef(true)
+  const reasoningRef = useRef<HTMLPreElement>(null)
+  const reasoningStick = useRef(true)
+  const active = !!job && isActive(job)
+  const previewText = active && stream?.text ? tailDisplay(stream.text) : ''
+  const reasoningText = active && stream?.reasoning ? tailDisplay(stream.reasoning) : ''
+
+  useEffect(() => {
+    const el = previewRef.current
+    if (el && previewStick.current) el.scrollTop = el.scrollHeight
+  }, [previewText])
+
+  useEffect(() => {
+    const el = reasoningRef.current
+    if (el && reasoningStick.current) el.scrollTop = el.scrollHeight
+  }, [reasoningText])
+
   if (!job) {
     const ticket = c.ticket
     const waiting = recovering || (!!ticket && app.sending.includes(ticket))
@@ -296,14 +355,54 @@ export function RunPlaceholder({ job, c, onRetry }: { job?: Job; c: Candidate; o
       </Empty>
     )
   }
-  const active = isActive(job)
+
+  const parsedCreatedAt = Date.parse(job.createdAt)
+  const startedAt = Number.isFinite(parsedCreatedAt) ? parsedCreatedAt : (stream?.startedAt ?? Date.now())
+
   return (
     <Empty
       icon={active ? <LoaderCircle className="spin" /> : <AlertTriangle className="danger" />}
       title={active ? '후보를 만들고 있습니다.' : '생성된 결과가 없습니다.'}
       description={job.error ?? job.logs.at(-1)}
     >
-      <StatusBadge run={job} />
+      <div className="run-status-row">
+        <StatusBadge run={job} />
+        {active && <ElapsedTimer since={startedAt} />}
+      </div>
+      {active && previewText && (
+        <pre
+          ref={previewRef}
+          className="stream-preview"
+          aria-label="실시간 생성 미리보기"
+          onScroll={(e) => {
+            const el = e.currentTarget
+            previewStick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+          }}
+        >
+          {previewText}
+        </pre>
+      )}
+      {active && reasoningText && (
+        <details className="stream-disclosure">
+          <summary>추론 과정 보기</summary>
+          <pre
+            ref={reasoningRef}
+            className="stream-preview stream-reasoning"
+            onScroll={(e) => {
+              const el = e.currentTarget
+              reasoningStick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+            }}
+          >
+            {reasoningText}
+          </pre>
+        </details>
+      )}
+      {job.logs.length > 0 && (
+        <details className="stream-disclosure">
+          <summary>실행 로그 보기 ({job.logs.length})</summary>
+          <pre className="stream-logs">{job.logs.join('\n')}</pre>
+        </details>
+      )}
       {active ? (
         <button
           className="ghost small"

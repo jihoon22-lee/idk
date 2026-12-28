@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useMemo } from 'react'
 import { ArrowRight, ChevronDown, SlidersHorizontal, Sparkles, Pencil } from 'lucide-react'
 import {
   actions,
@@ -14,6 +14,17 @@ import { useApp } from './state.tsx'
 import { clean, connectionFor, Modal, routeName, Switch } from './common.tsx'
 import { ModelForm, RouteSelect } from './ModelForm.tsx'
 import type { Request } from './Composer.tsx'
+
+const emptyAngles: string[] = []
+
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebounced(value), delayMs)
+    return () => window.clearTimeout(timer)
+  }, [value, delayMs])
+  return debounced
+}
 
 export default function Plan({
   request,
@@ -50,19 +61,29 @@ export default function Plan({
         : settings,
   )
   const format = proposing ? 'idea' : preferredFormat
-  const prefs = proposing ? { ...personal, strategy: 'single' as const, count: 1, blind: false } : personal
-  const same = prev && !fresh && (prev.uploads?.length ?? 0) + (prev.urls?.length ?? 0) > 0 ? prev : undefined
-  const uploads = Array.from(
-    new Map([...(reuse && same ? same.uploads : []), ...files].map((f) => [f.id, f])).values(),
+  const prefs = useMemo(
+    () => (proposing ? { ...personal, strategy: 'single' as const, count: 1, blind: false } : personal),
+    [proposing, personal],
   )
-  const addresses = Array.from(new Set([...(reuse && same ? same.urls : []), ...urls]))
+  const same = prev && !fresh && (prev.uploads?.length ?? 0) + (prev.urls?.length ?? 0) > 0 ? prev : undefined
+  const uploads = useMemo(
+    () =>
+      Array.from(new Map([...(reuse && same ? same.uploads : []), ...files].map((f) => [f.id, f])).values()),
+    [reuse, same, files],
+  )
+  const addresses = useMemo(
+    () => Array.from(new Set([...(reuse && same ? same.urls : []), ...urls])),
+    [reuse, same, urls],
+  )
   const [advanced, expand] = useState(false)
   const [pending, wait] = useState(false)
   const source = !fresh && state?.sourceContext?.paths?.length ? state.sourceContext : undefined
   const [includeSource, consent] = useState(false)
   const [useSearch, setSearch] = useState(false)
   const [keep, keepSet] = useState<string[]>(action === 'keep' ? (state?.pins.map((p) => p.id) ?? []) : [])
-  const ds = directions(prefs, format, action, fresh ? 0 : (prev?.nextAlternative ?? 0))
+  const nextAlt = fresh ? 0 : (prev?.nextAlternative ?? 0)
+  const ds = useMemo(() => directions(prefs, format, action, nextAlt), [prefs, format, action, nextAlt])
+  const effectiveRequest = useMemo(() => ({ ...request, action }), [request, action])
   const shown = useRef(false)
   useEffect(() => {
     if (app.overlay) shown.current = true
@@ -386,12 +407,12 @@ export default function Plan({
               directions={ds}
               text={text}
               state={state}
-              request={{ ...request, action }}
+              request={effectiveRequest}
               format={format}
               prefs={prefs}
               files={uploads}
               urls={addresses}
-              angles={proposing ? [] : angles}
+              angles={proposing ? emptyAngles : angles}
               keep={keep}
               includeSource={includeSource}
               useSearch={useSearch}
@@ -468,52 +489,74 @@ function Estimate({
   urls: string[]
 }) {
   const app = useApp()
-  let inputChars = text.length
-  const scope: string[] = []
-  let warning = ''
-  try {
-    const plan = createRound(state ?? empty(prefs), {
-      action: request.action,
-      text,
-      format,
-      jobs: app.jobs,
-      settings: prefs,
-      parentIds: request.parentIds,
-      angles,
-      keepIds: keep,
-      preferences: app.preferences,
-      sourceConsent: includeSource,
-      search: useSearch,
-      uploads: files,
-      urls,
-    })
-    const one = plan.payloads[0]
-    scope.push(
-      ...one.parents.map(
-        (p) => p.title + (Object.keys(p.files).length ? ' · ' + Object.keys(p.files).join(', ') : ''),
-      ),
-    )
-    scope.push(...one.pins.map((p) => p.label + ' · ' + clean(p.value, 120)))
-    if (one.decisions.length) scope.push('확정된 결정 ' + one.decisions.length + '건')
-    if (one.excluded.length) scope.push('제외한 방향 ' + one.excluded.length + '개')
-    if (one.context.length) scope.push('개인 선호 ' + one.context.length + '건')
-    if (one.conversation?.length) scope.push('이전 대화 ' + one.conversation.length + '건')
-    if (one.projectFiles) scope.push('소스 파일 · ' + one.projectFiles.paths.join(', '))
-    scope.push(...files.map((f) => f.name), ...urls)
-    inputChars = JSON.stringify(plan.payloads[0], (k, v) =>
-      typeof v === 'string' && k === 'index.html'
-        ? v.replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, '')
-        : v,
-    ).length
-  } catch (e) {
-    if (ds.every((d) => !!d.route)) warning = e instanceof Error ? e.message : '입력 확인 필요'
-  }
-  const tin = Math.ceil((1300 + inputChars) * 0.65)
-  const tout = ['code', 'prototype'].includes(format) ? 5000 : 1500
-  const prices = ds.map((d) => d.route && connectionFor(app.options, d.route)?.pricing?.[d.route.model])
-  const cost = prices.every(Boolean)
-    ? prices.reduce((sum, p) => sum + (p!.input * tin + p!.output * tout) / 1e6, 0)
-    : undefined
+  const debouncedText = useDebouncedValue(text, 150)
+  const debouncedAngles = useDebouncedValue(angles, 150)
+  const { scope, warning, tin, tout, cost } = useMemo(() => {
+    let inputChars = debouncedText.length
+    const scopeItems: string[] = []
+    let warn = ''
+    try {
+      const plan = createRound(state ?? empty(prefs), {
+        action: request.action,
+        text: debouncedText,
+        format,
+        jobs: app.jobs,
+        settings: prefs,
+        parentIds: request.parentIds,
+        angles: debouncedAngles,
+        keepIds: keep,
+        preferences: app.preferences,
+        sourceConsent: includeSource,
+        search: useSearch,
+        uploads: files,
+        urls,
+      })
+      const one = plan.payloads[0]
+      scopeItems.push(
+        ...one.parents.map(
+          (p) => p.title + (Object.keys(p.files).length ? ' · ' + Object.keys(p.files).join(', ') : ''),
+        ),
+      )
+      scopeItems.push(...one.pins.map((p) => p.label + ' · ' + clean(p.value, 120)))
+      if (one.decisions.length) scopeItems.push('확정된 결정 ' + one.decisions.length + '건')
+      if (one.excluded.length) scopeItems.push('제외한 방향 ' + one.excluded.length + '개')
+      if (one.context.length) scopeItems.push('개인 선호 ' + one.context.length + '건')
+      if (one.conversation?.length) scopeItems.push('이전 대화 ' + one.conversation.length + '건')
+      if (one.projectFiles) scopeItems.push('소스 파일 · ' + one.projectFiles.paths.join(', '))
+      scopeItems.push(...files.map((f) => f.name), ...urls)
+      inputChars = JSON.stringify(plan.payloads[0], (k, v) =>
+        typeof v === 'string' && k === 'index.html'
+          ? v.replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, '')
+          : v,
+      ).length
+    } catch (e) {
+      if (ds.every((d) => !!d.route)) warn = e instanceof Error ? e.message : '입력 확인 필요'
+    }
+    const tokensIn = Math.ceil((1300 + inputChars) * 0.65)
+    const tokensOut = ['code', 'prototype'].includes(format) ? 5000 : 1500
+    const prices = ds.map((d) => d.route && connectionFor(app.options, d.route)?.pricing?.[d.route.model])
+    const estimatedCost = prices.every(Boolean)
+      ? prices.reduce((sum, p) => sum + (p!.input * tokensIn + p!.output * tokensOut) / 1e6, 0)
+      : undefined
+    return { scope: scopeItems, warning: warn, tin: tokensIn, tout: tokensOut, cost: estimatedCost }
+  }, [
+    state,
+    prefs,
+    request.action,
+    request.parentIds,
+    debouncedText,
+    format,
+    app.jobs,
+    debouncedAngles,
+    keep,
+    app.preferences,
+    includeSource,
+    useSearch,
+    files,
+    urls,
+    ds,
+    app.options,
+  ])
   return (
     <div className="notice">
       {!!warning && <p className="error">{warning}</p>}

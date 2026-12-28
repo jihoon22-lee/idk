@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -17,7 +17,7 @@ import {
 } from 'node:fs/promises'
 import { zipSync } from 'fflate'
 import type { Sandbox } from '@vercel/sandbox'
-import { configFromEnv, createExecutor, type BuildRequest } from '../src/index.ts'
+import { configFromEnv, createExecutor, RegistryCache, type BuildRequest } from '../src/index.ts'
 import { CloudBox } from '../src/cloud.ts'
 import {
   archive,
@@ -280,7 +280,7 @@ test('preview keeps bundled assets, strips external resources and rejects malfor
   assert.equal(doc.clipped, true)
   assert.match(doc.preview!, /Content-Security-Policy/)
   assert.match(doc.preview!, /data:text\/javascript/)
-  assert.match(doc.preview!, /data:text\/css/)
+  assert.match(doc.preview!, /<style>a\{color:blue\}<\/style>/)
   assert.doesNotMatch(doc.preview!, /example\.com|<iframe|<base/)
   assert.throws(() => decodeCapture('{"output":{"//other":"test"},"clipped":false}'))
   assert.throws(() => decodeCapture('{}'))
@@ -701,4 +701,70 @@ test('concurrent cloud candidates never share an instance, staged files or teard
     await second.close()
   }
   assert.equal(instances[1].deleted, true)
+})
+
+test('RegistryCache caches verified tarballs and packuments, expires metadata TTL and prunes LRU', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'idk-regcache-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const gzipHeader = Buffer.from([0x1f, 0x8b, 0x08, 0x00])
+  const tgzA = Buffer.concat([gzipHeader, Buffer.alloc(600, 0x41)])
+  const tgzB = Buffer.concat([gzipHeader, Buffer.alloc(600, 0x42)])
+  const tgzC = Buffer.concat([gzipHeader, Buffer.alloc(600, 0x43)])
+  const sha512A = 'sha512-' + createHash('sha512').update(tgzA).digest('base64')
+  const cache = new RegistryCache(dir, 1400, 50)
+  await cache.set('/pkg-a/-/pkg-a-1.0.0.tgz', { status: 200, type: 'application/octet-stream', body: tgzA })
+  const hitA = await cache.get('/pkg-a/-/pkg-a-1.0.0.tgz', sha512A)
+  assert.ok(hitA && hitA.body.equals(tgzA))
+  // Wrong integrity invalidates and evicts corrupted cache entry
+  const badIntegrity = await cache.get('/pkg-a/-/pkg-a-1.0.0.tgz', 'sha512-invalid==')
+  assert.equal(badIntegrity, undefined)
+  assert.equal(await cache.get('/pkg-a/-/pkg-a-1.0.0.tgz'), undefined)
+  // Packument TTL expires cleanly
+  const metaBody = Buffer.from(JSON.stringify({ name: 'pkg-a', versions: {} }))
+  await cache.set('/pkg-a', { status: 200, type: 'application/json', body: metaBody })
+  assert.ok((await cache.get('/pkg-a'))?.body.equals(metaBody))
+  await new Promise((r) => setTimeout(r, 70))
+  assert.equal(await cache.get('/pkg-a'), undefined)
+  // LRU eviction when exceeding maxBytes (1400 B)
+  await cache.set('/pkg-a/-/pkg-a-1.0.0.tgz', { status: 200, type: 'application/octet-stream', body: tgzA })
+  await new Promise((r) => setTimeout(r, 15))
+  await cache.set('/pkg-b/-/pkg-b-1.0.0.tgz', { status: 200, type: 'application/octet-stream', body: tgzB })
+  await new Promise((r) => setTimeout(r, 15))
+  await cache.set('/pkg-c/-/pkg-c-1.0.0.tgz', { status: 200, type: 'application/octet-stream', body: tgzC })
+  assert.equal(await cache.get('/pkg-a/-/pkg-a-1.0.0.tgz'), undefined)
+  assert.ok(await cache.get('/pkg-c/-/pkg-c-1.0.0.tgz'))
+})
+
+test('toPreview inlines CSS as <style> without double-base64, supports extended MIME types and static dynamic imports', () => {
+  const bundle: Tree = new Map([
+    [
+      '/index.html',
+      Buffer.from(
+        '<!doctype html><html><head><link rel="stylesheet" href="/app.css" media="screen"></head>' +
+          '<body><video src="/clip.mp4"></video><script type="module" src="/main.js"></script></body></html>',
+      ),
+    ],
+    [
+      '/app.css',
+      Buffer.from(
+        'body { color: #111; content: "</style><script>x</script>"; background: url("/font.otf"); }',
+      ),
+    ],
+    ['/font.otf', Buffer.from('OTTO-font-bytes')],
+    ['/clip.mp4', Buffer.from('mp4-bytes')],
+    [
+      '/main.js',
+      Buffer.from('export async function go(){ const m = await import("./lazy.js"); return m.val }'),
+    ],
+    ['/lazy.js', Buffer.from('export const val = 42')],
+  ])
+  const out = toPreview(bundle)
+  assert.equal(out.clipped, false)
+  assert.ok(out.preview)
+  assert.ok(!out.preview.includes('data:text/css;base64,'), 'CSS should inline into <style> without base64')
+  assert.ok(out.preview.includes('<style media="screen">'))
+  assert.ok(!out.preview.includes('</style><script>x</script>'), 'closing style tag must be escaped')
+  assert.ok(out.preview.includes('data:font/otf;base64,'))
+  assert.ok(out.preview.includes('data:video/mp4;base64,'))
+  assert.ok(out.preview.includes('"@idk/preview-1"'), 'static-literal dynamic import should be mapped')
 })

@@ -18,6 +18,7 @@ import { KeyStore } from './oauth.ts'
 import type { Integration, Services } from './ports.ts'
 import { getProject, projectRoutes } from './projects.ts'
 import { runRoutes } from './run-routes.ts'
+import { StreamBus } from './stream-bus.ts'
 import { MAX_FILE_BYTES, Uploads, type BlobStore } from './uploads.ts'
 import { Worker } from './worker.ts'
 
@@ -77,7 +78,7 @@ export async function createServer(options: ServerOptions) {
     options.pool ??
     new Pool({
       connectionString: cfg.databaseUrl,
-      max: Math.min(20, Math.max(6, cfg.quotas.parallel + 4)),
+      max: cfg.dbPoolMax,
       connectionTimeoutMillis: 5000,
       idleTimeoutMillis: 30_000,
       statement_timeout: 15_000,
@@ -100,10 +101,19 @@ export async function createServer(options: ServerOptions) {
     getProject: (u, id) => getProject(pool, u, id),
     getRun: (u, id) => jobs.get(u, id),
   }
+  const streamBus = new StreamBus({
+    databaseUrl: cfg.databaseUrl,
+    pool,
+    logger: app.log,
+  })
   const worker =
     options.startWorker === false
       ? undefined
-      : new Worker(jobs, services, integration, cfg.quotas.parallel, app.log)
+      : new Worker(jobs, services, integration, cfg.quotas.parallel, app.log, streamBus)
+  streamBus.setHandlers({
+    onWake: () => worker?.wake(),
+    onCancel: (runId) => worker?.cancel(runId),
+  })
   let cleanup: NodeJS.Timeout | undefined
   let sweepPromise: Promise<void> | undefined
   let draining = false
@@ -140,6 +150,7 @@ export async function createServer(options: ServerOptions) {
   }
   app.addHook('onClose', async () => {
     await drain()
+    await streamBus.close()
     uploads.close()
     if (!options.pool) await pool.end()
   })
@@ -197,7 +208,7 @@ export async function createServer(options: ServerOptions) {
     credentials.routes(app, services, options.exchangeOpenRouter)
     uploads.routes(app, services)
     projectRoutes(app, services, cfg.quotas.historyBytes)
-    runRoutes(app, services, jobs, worker)
+    runRoutes(app, services, jobs, worker, streamBus)
     await integration.register(app, services)
     const web = cfg.webDir
     const serve = Boolean(web && existsSync(join(web, 'index.html')))
@@ -221,6 +232,7 @@ export async function createServer(options: ServerOptions) {
       return reply.code(err.statusCode).send({ error: err.message, code: err.code })
     })
     await app.ready()
+    await streamBus.start()
     cleanup = setInterval(() => void sweep(), 300_000)
     cleanup.unref()
     worker?.start()

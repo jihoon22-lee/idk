@@ -187,6 +187,7 @@ export type Build = {
   brokenImages?: string[]
   a11yViolations?: A11yViolationSummary[]
 }
+export type StreamDelta = { text?: string; reasoning?: string }
 export type Outcome = {
   usage?: Usage
   artifact?: Artifact

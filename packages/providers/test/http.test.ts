@@ -13,6 +13,7 @@ import {
   parseRetryAfter,
   probe,
   ProviderError,
+  sanitizeGeminiSchema,
   type ProviderConfig,
 } from '../src/index.ts'
 import { beginOpenRouter, exchangeOpenRouter } from '../src/oauth.ts'
@@ -861,4 +862,175 @@ test('capabilities align with contracts extended fields and allow ACP image nego
   const anthropicCaps = capabilitiesFor('anthropic')
   assert.equal(anthropicCaps.structuredOutput, true)
   assert.equal(anthropicCaps.promptCaching, true)
+})
+
+test('prompt caching and structured outputs serialize correctly for Anthropic, OpenAI, Gemini, OpenRouter and compatible', async (t) => {
+  const captured: Record<string, Record<string, unknown>> = {}
+  const baseURL = await server(t, (req, res, raw) => {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const key =
+      req.url === '/v1/messages'
+        ? 'anthropic'
+        : req.url === '/v1/responses'
+          ? 'openai'
+          : req.url?.startsWith('/v1/models/')
+            ? 'gemini'
+            : 'provider' in parsed
+              ? 'openrouter'
+              : 'compatible'
+    captured[key] = parsed
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+    const type = key === 'openrouter' ? 'compatible' : (key as keyof typeof streams)
+    res.end(streams[type].map(evt).join('') + (type === 'compatible' ? 'data: [DONE]\n\n' : ''))
+  })
+
+  const schema = {
+    name: 'idk_artifact_prototype',
+    schema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      properties: {
+        title: { type: 'string', minLength: 1 },
+        note: { type: ['string', 'null'], description: 'optional' },
+        files: {
+          type: 'object',
+          properties: { 'index.html': { type: 'string' } },
+          required: ['index.html'],
+          additionalProperties: { type: 'string' },
+        },
+      },
+      required: ['title', 'files'],
+      additionalProperties: false,
+    },
+  }
+  const cachePrefix = 'SHARED ROUND CONTEXT'
+  const cacheKey = 'idk-round-key-123'
+
+  for (const provider of ['anthropic', 'openai', 'gemini', 'openrouter', 'compatible'] as const) {
+    const config: ProviderConfig = {
+      timeoutMs: 4000,
+      connections: { [provider]: { baseURL, apiKey: testKey, models: ['m'] } },
+    }
+    const res = await generate(
+      config,
+      {
+        ...body,
+        provider,
+        images: [img],
+        cachePrefix,
+        cacheKey,
+        schema,
+      },
+      { signal: signal() },
+    )
+    assert.equal(res.text, '한글')
+  }
+
+  // Anthropic: ephemeral cache_control on system and cachePrefix block before prompt + images
+  assert.deepEqual(captured.anthropic.system, [
+    { type: 'text', text: body.system, cache_control: { type: 'ephemeral' } },
+  ])
+  assert.deepEqual(captured.anthropic.messages, [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: cachePrefix, cache_control: { type: 'ephemeral' } },
+        { type: 'text', text: body.prompt },
+        { type: 'image', source: { type: 'base64', media_type: img.mimeType, data: img.data } },
+      ],
+    },
+  ])
+
+  // OpenAI: prompt_cache_key, joined prefix+prompt, and text.format json_schema with strict: false
+  assert.equal(captured.openai.prompt_cache_key, cacheKey)
+  assert.deepEqual(captured.openai.text, {
+    format: {
+      type: 'json_schema',
+      name: schema.name,
+      schema: schema.schema,
+      strict: false,
+    },
+  })
+  const oaiInput = captured.openai.input as Array<{ content: Array<{ type: string; text?: string }> }>
+  assert.equal(oaiInput[0].content[0].text, `${cachePrefix}\n\n${body.prompt}`)
+
+  // Gemini: responseMimeType + sanitized responseSchema (no additionalProperties / $schema, nullable converted)
+  const gemCfg = captured.gemini.generationConfig as Record<string, unknown>
+  assert.equal(gemCfg.responseMimeType, 'application/json')
+  const gemSchema = gemCfg.responseSchema as Record<string, unknown>
+  assert.equal('additionalProperties' in gemSchema, false)
+  assert.equal('$schema' in gemSchema, false)
+  const gemProps = gemSchema.properties as Record<string, Record<string, unknown>>
+  assert.deepEqual(gemProps.note, { type: 'string', nullable: true, description: 'optional' })
+  assert.equal('additionalProperties' in gemProps.files, false)
+  assert.deepEqual(gemProps.files.required, ['index.html'])
+  const gemContents = captured.gemini.contents as Array<{ parts: Array<{ text?: string }> }>
+  assert.equal(gemContents[0].parts.at(-1)?.text, `${cachePrefix}\n\n${body.prompt}`)
+
+  // OpenRouter: response_format json_schema + joined prompt
+  assert.deepEqual(captured.openrouter.response_format, {
+    type: 'json_schema',
+    json_schema: { name: schema.name, schema: schema.schema },
+  })
+  const orMsgs = captured.openrouter.messages as Array<{ role: string; content: Array<{ text?: string }> }>
+  assert.equal(orMsgs[1].content[0].text, `${cachePrefix}\n\n${body.prompt}`)
+
+  // Compatible: joined prompt, NO response_format because structuredOutput capability is false
+  assert.equal('response_format' in captured.compatible, false)
+  const compMsgs = captured.compatible.messages as Array<{ role: string; content: Array<{ text?: string }> }>
+  assert.equal(compMsgs[1].content[0].text, `${cachePrefix}\n\n${body.prompt}`)
+})
+
+test('sanitizeGeminiSchema strips unsupported keywords and converts unions, const, refs and empty objects', () => {
+  const sanitized = sanitizeGeminiSchema({
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    $defs: {
+      Tag: { type: 'string', minLength: 1, pattern: '^[a-z]+$' },
+    },
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      kind: { const: 'artifact' },
+      tag: { $ref: '#/$defs/Tag' },
+      maybeNum: { anyOf: [{ type: 'number', minimum: 0, exclusiveMaximum: 10 }, { type: 'null' }] },
+      either: { oneOf: [{ type: 'string' }, { type: 'integer' }] },
+      tags: { type: 'array', items: { type: 'string' }, uniqueItems: true, minItems: 1 },
+      dynamicMap: { type: 'object', additionalProperties: { type: 'string' } },
+      emptyObj: { type: 'object', properties: {} },
+    },
+    required: ['kind', 'tag', 'nonExistentField'],
+  })
+
+  assert.deepEqual(sanitized, {
+    type: 'object',
+    properties: {
+      kind: { type: 'string', enum: ['artifact'] },
+      tag: { type: 'string', minLength: 1, pattern: '^[a-z]+$' },
+      maybeNum: { type: 'number', minimum: 0, nullable: true },
+      either: { anyOf: [{ type: 'string' }, { type: 'integer' }] },
+      tags: { type: 'array', items: { type: 'string' }, minItems: 1 },
+      dynamicMap: { type: 'object' },
+      emptyObj: { type: 'object' },
+    },
+    required: ['kind', 'tag'],
+  })
+})
+
+test('validate rejects malformed schema names and control characters in cacheKey', async () => {
+  const config: ProviderConfig = {
+    timeoutMs: 2000,
+    connections: { openai: { baseURL: 'http://127.0.0.1:1/v1', apiKey: testKey, models: ['m'] } },
+  }
+  await assert.rejects(
+    generate(
+      config,
+      { ...body, provider: 'openai', schema: { name: 'bad name!', schema: { type: 'object' } } },
+      { signal: signal() },
+    ),
+    { code: 'invalid' },
+  )
+  await assert.rejects(
+    generate(config, { ...body, provider: 'openai', cacheKey: 'bad\nkey' }, { signal: signal() }),
+    { code: 'invalid' },
+  )
 })

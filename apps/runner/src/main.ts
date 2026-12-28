@@ -2,7 +2,7 @@ import { WebSocket } from 'ws'
 import { hostname } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
-import { RELEASE, VERSION, jobSchema, type RunInput } from '@idk/contracts'
+import { RELEASE, VERSION, jobSchema, type RunInput, type StreamDelta } from '@idk/contracts'
 import { createRuntime } from '@idk/engine/node'
 import { z } from 'zod'
 
@@ -230,6 +230,89 @@ function connect() {
     const job: Active = { controller, ws }
     jobs.set(id, job)
     job.done = (async () => {
+      const DELTA_FLUSH_MS = 120
+      const MAX_DELTA_FRAME_CHARS = 16_384
+      const MAX_DELTA_BUFFER_CHARS = 32_768
+      const MAX_WS_BUFFERED_BYTES = 512 * 1024
+      let pendingText = ''
+      let pendingReasoning = ''
+      let deltaSeq = 0
+      let deltaTimer: NodeJS.Timeout | undefined
+      const scheduleDelta = () => {
+        if (deltaTimer || job.cancelNotified) return
+        deltaTimer = setTimeout(() => {
+          deltaTimer = undefined
+          flushDelta(false)
+        }, DELTA_FLUSH_MS)
+        deltaTimer.unref()
+      }
+      const flushDelta = (force: boolean) => {
+        if (deltaTimer) {
+          clearTimeout(deltaTimer)
+          deltaTimer = undefined
+        }
+        if (!pendingText && !pendingReasoning) return
+        if (job.cancelNotified || ws.readyState !== WebSocket.OPEN) {
+          pendingText = ''
+          pendingReasoning = ''
+          return
+        }
+        const maxFrames = force ? 4 : 1
+        for (let sent = 0; sent < maxFrames && (pendingText || pendingReasoning); sent++) {
+          if (ws.bufferedAmount >= MAX_WS_BUFFERED_BYTES) {
+            if (force) {
+              pendingText = ''
+              pendingReasoning = ''
+            } else {
+              scheduleDelta()
+            }
+            return
+          }
+          const text = pendingText.slice(0, MAX_DELTA_FRAME_CHARS)
+          const reasoning = pendingReasoning.slice(0, MAX_DELTA_FRAME_CHARS)
+          pendingText = pendingText.slice(text.length)
+          pendingReasoning = pendingReasoning.slice(reasoning.length)
+          try {
+            send({
+              id,
+              type: 'delta',
+              seq: ++deltaSeq,
+              ...(text ? { text } : {}),
+              ...(reasoning ? { reasoning } : {}),
+            })
+          } catch {
+            // Never fail a run due to streaming delta transport backpressure or size limits.
+            pendingText = ''
+            pendingReasoning = ''
+            return
+          }
+        }
+        if ((pendingText || pendingReasoning) && !force) scheduleDelta()
+      }
+      const onStream = (delta: StreamDelta) => {
+        if (job.cancelNotified || ws.readyState !== WebSocket.OPEN) return
+        if (typeof delta.text === 'string' && delta.text.length > 0) {
+          pendingText += delta.text
+          if (pendingText.length > MAX_DELTA_BUFFER_CHARS) {
+            pendingText = pendingText.slice(-MAX_DELTA_BUFFER_CHARS)
+          }
+        }
+        if (typeof delta.reasoning === 'string' && delta.reasoning.length > 0) {
+          pendingReasoning += delta.reasoning
+          if (pendingReasoning.length > MAX_DELTA_BUFFER_CHARS) {
+            pendingReasoning = pendingReasoning.slice(-MAX_DELTA_BUFFER_CHARS)
+          }
+        }
+        if (!pendingText && !pendingReasoning) return
+        if (
+          (pendingText.length >= MAX_DELTA_FRAME_CHARS || pendingReasoning.length >= MAX_DELTA_FRAME_CHARS) &&
+          ws.bufferedAmount < MAX_WS_BUFFERED_BYTES
+        ) {
+          flushDelta(false)
+        } else {
+          scheduleDelta()
+        }
+      }
       try {
         const input = msg.type === 'run' ? runInput.parse(msg.input) : undefined
         if (input && input.payload.via !== 'runner') throw new Error('실행 위치가 일치하지 않습니다.')
@@ -255,11 +338,13 @@ function connect() {
           ? await runtime.run(input, {
               signal,
               log,
+              onStream,
               approvePublish: (summary, buildId) => consent(input, signal, undefined, { summary, buildId }),
             })
           : Buffer.from(
               await runtime.archive(download!.user, download!.project, download!.buildId, signal),
             ).toString('base64')
+        flushDelta(true)
         if (!job.cancelNotified) send({ id, type: 'done', result })
       } catch (e) {
         if (job.cancelNotified) return
@@ -275,6 +360,10 @@ function connect() {
                 : '실행할 수 없는 요청입니다.',
           })
       } finally {
+        clearTimeout(deltaTimer)
+        deltaTimer = undefined
+        pendingText = ''
+        pendingReasoning = ''
         jobs.delete(id)
         remember(recentDispatches, id)
         if (job.ticket) remember(recentTickets, job.ticket)

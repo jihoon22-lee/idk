@@ -1,5 +1,3 @@
-import Recovery from './Recovery.tsx'
-import Appearance from './Appearance.tsx'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -23,10 +21,17 @@ import {
   CloudOff,
   History,
   Star,
+  UserRound,
 } from 'lucide-react'
+import '@fontsource-variable/manrope'
+import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css'
+import './style.css'
+import Recovery from './Recovery.tsx'
+import Appearance from './Appearance.tsx'
 import { AppContext, useApp, useWorkbench } from './state.tsx'
 import { Brand, IconButton, Busy, Modal, Menu, nav, saveFile } from './common.tsx'
 import { Home } from './Home.tsx'
+
 const ImportProject = lazy(() => import('./ProjectFile.tsx').then((m) => ({ default: m.ImportProject })))
 const ExportProject = lazy(() => import('./ProjectFile.tsx').then((m) => ({ default: m.ExportProject })))
 const Notebook = lazy(() => import('./Notebook.tsx'))
@@ -36,9 +41,6 @@ const SearchLibrary = lazy(() => import('./Library.tsx').then((m) => ({ default:
 const Checkpoints = lazy(() => import('./Checkpoints.tsx'))
 const SettingsModal = lazy(() => import('./Settings.tsx'))
 const Login = lazy(() => import('./Settings.tsx').then((m) => ({ default: m.Login })))
-import '@fontsource-variable/manrope'
-import '@fontsource-variable/pretendard'
-import './style.css'
 const WorkspacePage = lazy(() => import('./Workspace.tsx'))
 function Sidebar() {
   const app = useApp()
@@ -138,7 +140,6 @@ function Sidebar() {
     </>
   )
 }
-import { UserRound } from 'lucide-react'
 function Toolbar() {
   const app = useApp()
   const p = app.project

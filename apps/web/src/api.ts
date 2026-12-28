@@ -11,6 +11,7 @@ import {
   type Payload,
   type Options,
   type Attachment,
+  type StreamDelta,
 } from '@idk/contracts'
 import { versionedPayload } from '@idk/engine'
 let identity: string | undefined
@@ -231,8 +232,30 @@ export function mergeUpdate(rows: Job[], update: RunUpdate) {
   ])
 }
 
+export type RunDelta = StreamDelta & { id: string; seq: number }
+
+function parseDelta(id: string, data: string): RunDelta | undefined {
+  let raw: unknown
+  try {
+    raw = JSON.parse(data)
+  } catch {
+    return undefined
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const frame = raw as Record<string, unknown>
+  if (frame.id !== id) return undefined
+  if (typeof frame.seq !== 'number' || !Number.isFinite(frame.seq) || frame.seq < 0) return undefined
+  if (frame.text !== undefined && typeof frame.text !== 'string') return undefined
+  if (frame.reasoning !== undefined && typeof frame.reasoning !== 'string') return undefined
+  if (frame.text === undefined && frame.reasoning === undefined) return undefined
+  const delta: RunDelta = { id, seq: frame.seq }
+  if (typeof frame.text === 'string') delta.text = frame.text
+  if (typeof frame.reasoning === 'string') delta.reasoning = frame.reasoning
+  return delta
+}
+
 export const progress = (id: string) => api<RunUpdate>('runs/' + encodeURIComponent(id) + '?view=progress')
-export function watch(id: string, onRun: (run: RunUpdate) => void) {
+export function watch(id: string, onRun: (run: RunUpdate) => void, onDelta?: (delta: RunDelta) => void) {
   const path = '/api/runs/' + encodeURIComponent(id) + '/events?view=progress'
   let closed = false
   let alive = 0
@@ -242,7 +265,16 @@ export function watch(id: string, onRun: (run: RunUpdate) => void) {
     events.close()
   }
   events.addEventListener('alive', () => {
+    if (!closed) alive = Date.now()
+  })
+  events.addEventListener('delta', (e) => {
+    if (closed) return
+    const data = (e as MessageEvent<unknown>).data
+    if (typeof data !== 'string') return
+    const delta = parseDelta(id, data)
+    if (!delta) return
     alive = Date.now()
+    onDelta?.(delta)
   })
   events.onmessage = (e) => {
     if (closed) return

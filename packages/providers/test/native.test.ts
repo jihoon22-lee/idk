@@ -65,6 +65,13 @@ test('generic ACP chooses server model and suppresses updates from another sessi
   )
   assert.equal(text, '한글')
   assert.deepEqual(output, { text: '한글', model: 'm', usage: { input: 1, output: 2 } })
+
+  const cached = await generate(
+    cfg,
+    { provider: 'acp', model: 'm', cachePrefix: '공유 컨텍스트', prompt: '후보 관점' },
+    { signal: AbortSignal.timeout(6000) },
+  )
+  assert.equal(cached.text, '공유 컨텍스트\n\n후보 관점')
 })
 
 test('cancelling an active subprocess generation waits for cleanup', async (t) => {

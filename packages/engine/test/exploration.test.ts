@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import type { Artifact, Format, Route, Settings, Workspace } from '@idk/contracts'
 import { actions, formats, jobSchema } from '@idk/contracts'
 import {
+  DEFAULT_IMAGE_TOKENS,
   activeRound,
   byId,
   confirmCandidate,
@@ -11,6 +12,9 @@ import {
   directions,
   editVersion,
   empty,
+  estimateImageTokens,
+  estimateTextTokens,
+  estimateTokens,
   handoff,
   mark,
   now,
@@ -24,7 +28,14 @@ import {
   uid,
 } from '../src/index.ts'
 import type { Job } from '@idk/contracts'
-import { createPrompt, readOutput, repeatedDirection } from '../src/prompt.ts'
+import {
+  artifactJsonSchema,
+  createPrompt,
+  extractLargestJsonObject,
+  formatFullPrompt,
+  readOutput,
+  repeatedDirection,
+} from '../src/prompt.ts'
 
 const route: Route = { provider: 'compatible', model: 'local-fixture', via: 'server' }
 const settings: Settings = { ...defaultSettings(), route }
@@ -134,10 +145,11 @@ for (const action of ['reset', 'keep', 'rethink'] as const) {
       const p = jobSchema.parse(raw)
       assert.equal(p.kind, 'generate')
       assert.ok(!JSON.stringify(p).includes('PAST_'))
-      const { prompt } = createPrompt(raw, material)
-      assert.doesNotMatch(prompt, /PAST_/)
-      assert.equal(prompt.includes('KEEP_ME'), action === 'keep')
-      assert.match(prompt, /WRITE_NEW/)
+      const built = createPrompt(raw, material)
+      const full = formatFullPrompt(built)
+      assert.doesNotMatch(full, /PAST_/)
+      assert.equal(full.includes('KEEP_ME'), action === 'keep')
+      assert.match(full, /WRITE_NEW/)
     }
     const old = setFocus(fresh.state, s.active)
     assert.equal(old.pins.length, 2)
@@ -170,8 +182,8 @@ test('other direction never includes refused content as an example or a hypothes
       assert.ok(repeatedDirection(g, old.content!))
     }
     assert.equal(repeatedDirection(g, candidate('다른 방향')), false)
-    const prompt = createPrompt(g, material).prompt
-    assert.doesNotMatch(prompt, /PAST_GUESS|PAST_DECISION|PAST_ROOT|PAST_FILE|<div>/)
+    const full = formatFullPrompt(createPrompt(g, material))
+    assert.doesNotMatch(full, /PAST_GUESS|PAST_DECISION|PAST_ROOT|PAST_FILE|<div>/)
   }
 })
 test('only explicitly approved source scopes reach the model, independent of project selection', () => {
@@ -427,8 +439,8 @@ test('rethink never tells the model to inspect stripped prior results', () => {
   }
   const fresh = createRound(s, { action: 'rethink', format: 'prototype', text: '새 문제', jobs: [] })
   for (const p of fresh.payloads) {
-    const { prompt } = createPrompt(p, material)
-    assert.doesNotMatch(prompt, /이미 본 결과/)
+    const full = formatFullPrompt(createPrompt(p, material))
+    assert.doesNotMatch(full, /이미 본 결과/)
     assert.deepEqual(p.parents, [])
     assert.deepEqual(p.excluded, [])
   }
@@ -543,4 +555,215 @@ test('research strips trailing punctuation from URLs before checking against sup
   assert.ok(parsed.artifact.markdown.includes(`느낌표 ${good}! 물음표 ${good}?`))
   assert.ok(parsed.artifact.markdown.includes(`큰따옴표 "${good}" 작은따옴표 '${good}'`))
   assert.ok(parsed.artifact.markdown.includes(`둥근따옴표 “${good}” ‘${good}’`))
+})
+
+test('createPrompt places identical shared context in cachePrefix and candidate angle/role at the end in prompt', () => {
+  const { s, a } = setup()
+  const round = createRound(
+    { ...s, selection: [a.id] },
+    {
+      action: 'refine',
+      format: 'prototype',
+      text: '버튼 대비를 높여 주세요',
+      jobs: [],
+      settings: { ...settings, strategy: 'team', count: 3 },
+    },
+  )
+  const prompts = round.payloads.map((p) => createPrompt(p, material))
+  assert.equal(prompts.length, 3)
+  // system and cachePrefix are byte-for-byte identical across all candidates in the round
+  assert.equal(prompts[0].system, prompts[1].system)
+  assert.equal(prompts[1].system, prompts[2].system)
+  assert.equal(prompts[0].cachePrefix, prompts[1].cachePrefix)
+  assert.equal(prompts[1].cachePrefix, prompts[2].cachePrefix)
+  // Shared context lives in cachePrefix
+  assert.match(prompts[0].cachePrefix, /PAST_GOAL/)
+  assert.match(prompts[0].cachePrefix, /버튼 대비를 높여 주세요/)
+  assert.match(prompts[0].cachePrefix, /KEEP_ME/)
+  assert.match(prompts[0].cachePrefix, /PAST_DECISION/)
+  assert.match(prompts[0].cachePrefix, /PAST_EXCLUSION/)
+  assert.match(prompts[0].cachePrefix, /=== PARENT: PAST_CANDIDATE_0 ===/)
+  // Candidate-specific role + angle live at the end in prompt and differ across candidates
+  assert.notEqual(prompts[0].prompt, prompts[1].prompt)
+  assert.match(prompts[0].prompt, /역할: 기획자/)
+  assert.match(prompts[1].prompt, /역할: 디자이너/)
+  assert.match(prompts[2].prompt, /역할: 개발자/)
+  assert.doesNotMatch(prompts[0].cachePrefix, /이번 후보에서 탐색할 관점/)
+  assert.ok(formatFullPrompt(prompts[0]).endsWith(prompts[0].prompt))
+})
+
+test('createPrompt uses delimited parent and file sections without double-escaped JSON strings', () => {
+  const multiLineCode = [
+    'export function greet(name: string) {',
+    '  const msg = "Hello, " + name + "\\nWelcome!";',
+    '  return msg;',
+    '}',
+  ].join('\n')
+  const multiLineMd = '# 제목\n\n"따옴표"가 포함된 본문\n- 항목 1\n- 항목 2'
+  const base = createRound(empty(settings), {
+    action: 'new',
+    format: 'code',
+    text: '코드를 개선해 줘',
+    jobs: [],
+  }).payloads[0]
+  const gen = {
+    ...base,
+    parents: [
+      {
+        id: 'parent-1',
+        title: '기존 구현',
+        summary: '초기 버전',
+        markdown: multiLineMd,
+        files: { 'src/greet.ts': multiLineCode, 'src/index.ts': 'export * from "./greet.ts"\n' },
+      },
+    ],
+  }
+  const built = createPrompt(gen, {
+    sources: [{ url: 'https://example.org/spec', title: '스펙', quote: '원문 인용' }],
+    documents: [{ name: 'notes.txt', coverage: '전체', text: '메모 1줄\n메모 2줄' }],
+    projectFiles: { 'package.json': '{\n  "name": "demo"\n}' },
+  })
+  assert.ok(built.cachePrefix.includes('=== PARENT: 기존 구현 ==='))
+  assert.ok(built.cachePrefix.includes('--- MARKDOWN ---\n' + multiLineMd + '\n--- END MARKDOWN ---'))
+  assert.ok(built.cachePrefix.includes('--- FILE: src/greet.ts ---\n' + multiLineCode + '\n--- END FILE ---'))
+  assert.ok(
+    built.cachePrefix.includes('--- FILE: package.json ---\n{\n  "name": "demo"\n}\n--- END FILE ---'),
+  )
+  assert.ok(built.cachePrefix.includes('=== SOURCE: 스펙 ==='))
+  assert.ok(built.cachePrefix.includes('=== DOCUMENT: notes.txt ==='))
+  // Raw multiline content is preserved directly, not double-escaped as JSON string literals
+  assert.ok(!built.cachePrefix.includes('\\"Hello, \\"'))
+})
+
+test('artifactJsonSchema returns format- and action-specific structured output schemas', () => {
+  const proto = artifactJsonSchema('prototype', 'new')
+  assert.equal(proto.name, 'idk_artifact_prototype')
+  assert.deepEqual(proto.schema.required, ['title', 'summary', 'markdown', 'parts', 'files'])
+  const protoProps = proto.schema.properties as Record<string, Record<string, unknown>>
+  assert.deepEqual(protoProps.files.required, ['index.html'])
+
+  const code = artifactJsonSchema('code', 'implement')
+  assert.equal(code.name, 'idk_artifact_code')
+  const codeProps = code.schema.properties as Record<string, unknown>
+  assert.ok('deletePaths' in codeProps)
+  assert.ok('files' in codeProps)
+
+  const decision = artifactJsonSchema('decision', 'new')
+  assert.deepEqual(decision.schema.required, ['title', 'summary', 'markdown', 'parts', 'table'])
+  const decTable = (decision.schema.properties as Record<string, Record<string, unknown>>).table
+  assert.ok('weights' in (decTable.properties as Record<string, unknown>))
+
+  const propose = artifactJsonSchema('idea', 'propose')
+  assert.equal(propose.name, 'idk_proposal')
+  assert.deepEqual(propose.schema.required, ['title', 'summary', 'markdown', 'parts', 'proposal'])
+})
+
+test('readOutput and extractLargestJsonObject recover balanced JSON inside prose, fences, escapes and stray braces', () => {
+  // 1. Prose before & after JSON, with braces and escaped quotes inside string values
+  const embedded = [
+    '요청하신 결과입니다. 참고 예시: {"tiny": 1}',
+    '```json',
+    JSON.stringify({
+      title: '대화형 시안',
+      summary: '문자열 안의 중괄호 } 와 "따옴표" 처리',
+      markdown: '설명 본문',
+      parts: [{ label: '핵심', value: '구조' }],
+      files: {
+        'index.html':
+          '<!doctype html><html><style>body { color: #111; }</style><script>const s = "}"; console.log("ok\\\\");</script><h1>완료</h1></html>',
+      },
+    }),
+    '```',
+    '추가 수정이 필요하면 말씀해 주세요.',
+  ].join('\n')
+  const parsed = readOutput(embedded, 'prototype', [])
+  assert.equal(parsed.artifact.title, '대화형 시안')
+  assert.match(parsed.artifact.files['index.html'], /const s = "\}"/)
+  assert.equal(parsed.warnings.length, 0)
+
+  // 2. Stray unclosed '{' in leading prose does not break balanced recovery
+  const strayBrace =
+    'Here is a { stray brace before JSON:\n' +
+    JSON.stringify({
+      title: '복구된 문서',
+      summary: '요약',
+      markdown: '완전한 본문',
+      parts: [{ label: '포인트', value: '값' }],
+    })
+  const recovered = readOutput(strayBrace, 'document', [])
+  assert.equal(recovered.artifact.title, '복구된 문서')
+  assert.equal(recovered.artifact.markdown, '완전한 본문')
+
+  // 3. Direct extractLargestJsonObject picks largest valid object and skips invalid brace blocks
+  const largest = extractLargestJsonObject(
+    'noise { not: valid } small {"a": 1} big {"a": 1, "b": "val { } \\"x\\""} tail',
+  )
+  assert.deepEqual(largest, { a: 1, b: 'val { } "x"' })
+
+  // 4. Raw HTML prototype with embedded JSON in <script> still falls back to HTML cleanly
+  const rawHtml =
+    '<!doctype html><html><body><h1>직접 HTML</h1><script>window.__CFG = {"mode":"demo"};</script></body></html>'
+  const htmlRes = readOutput(rawHtml, 'prototype', [])
+  assert.equal(htmlRes.artifact.files['index.html'], rawHtml)
+
+  // 5. Plain markdown document containing an unrelated JSON snippet still falls back to markdown
+  const plainMd = '# API 설정 가이드\n\n```json\n{"timeout": 5000, "retries": 3}\n```'
+  const mdRes = readOutput(plainMd, 'document', [])
+  assert.equal(mdRes.artifact.markdown, plainMd)
+  assert.ok(mdRes.warnings.length > 0)
+})
+
+test('calibrated token estimation differentiates English, Korean, code, and raster images', () => {
+  assert.equal(estimateTextTokens(''), 0)
+
+  // English ASCII: ~0.25 tokens/char
+  const english = 'The quick brown fox jumps over the lazy dog. '.repeat(20) // 900 chars
+  const enTokens = estimateTextTokens(english)
+  assert.equal(enTokens, Math.ceil(english.length * 0.25))
+  assert.ok(enTokens < Buffer.byteLength(english) / 3)
+
+  // Korean Hangul: ~0.75 tokens/char (higher per char than English, much lower than 3x UTF-8 bytes)
+  const korean = '가나다라마바사아자차'.repeat(90) // 900 Hangul chars (2700 UTF-8 bytes)
+  const koTokens = estimateTextTokens(korean)
+  assert.equal(koTokens, Math.ceil(korean.length * 0.75))
+  assert.ok(koTokens > enTokens * 2.5)
+  assert.ok(koTokens < Buffer.byteLength(korean) / 3)
+
+  // Code (ASCII TypeScript): ~0.25 tokens/char
+  const code = 'export function sum(xs: number[]): number { return xs.reduce((a, b) => a + b, 0) }\n'.repeat(
+    10,
+  )
+  assert.equal(estimateTextTokens(code), Math.ceil(code.length * 0.25))
+
+  // Image token estimation: numeric count, unknown header fallback, and real PNG dimensions
+  assert.equal(estimateImageTokens(0), 0)
+  assert.equal(estimateImageTokens(2), 2 * DEFAULT_IMAGE_TOKENS)
+  assert.equal(estimateImageTokens([{ data: 'AAAA', mimeType: 'image/png' }]), DEFAULT_IMAGE_TOKENS)
+
+  // Build minimal valid 24-byte PNG headers for 200x200 and 1920x1080
+  const makePngHeader = (w: number, h: number) => {
+    const buf = Buffer.alloc(24)
+    buf.writeUInt32BE(0x89504e47, 0)
+    buf.writeUInt32BE(0x0d0a1a0a, 4)
+    buf.writeUInt32BE(13, 8)
+    buf.write('IHDR', 12, 'ascii')
+    buf.writeUInt32BE(w, 16)
+    buf.writeUInt32BE(h, 20)
+    return buf.toString('base64')
+  }
+  const smallPngTokens = estimateImageTokens([{ data: makePngHeader(200, 200), mimeType: 'image/png' }])
+  const hdPngTokens = estimateImageTokens([{ data: makePngHeader(1920, 1080), mimeType: 'image/png' }])
+  assert.ok(smallPngTokens >= 258 && smallPngTokens <= 600)
+  assert.ok(hdPngTokens > smallPngTokens && hdPngTokens <= 2400)
+
+  // estimateTokens(generation) uses calibrated tokens, far below raw UTF-8 byte count
+  const gen = createRound(empty(settings), {
+    action: 'new',
+    format: 'document',
+    text: '한글 요청과 English context를 함께 테스트합니다. '.repeat(20),
+    jobs: [],
+  }).payloads[0]
+  const rawBytes = Buffer.byteLength(JSON.stringify(gen))
+  const calibrated = estimateTokens(gen)
+  assert.ok(calibrated > 0 && calibrated < rawBytes * 0.5)
 })

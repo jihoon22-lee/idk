@@ -414,7 +414,7 @@ export function createRound(
           valid.error.issues[0].path.join(' · ') +
           ')',
       )
-    if (estimateTokens(input) > 5_800_000)
+    if (new TextEncoder().encode(JSON.stringify(input)).length > 5_800_000)
       throw new Error('선택한 후보의 용량을 줄이세요. 한 요청은 5.8MB까지 가능합니다.')
   }
   if (discussion && prev) {
@@ -526,9 +526,131 @@ export function baseJob(settings: Settings, explorationId: string, ticket: strin
   }
 }
 
-export function estimateTokens(gen: Generation) {
+export const DEFAULT_IMAGE_TOKENS = 1_200
+
+/**
+ * Calibrated token estimator differentiating ASCII/Latin (~0.25 tokens/char)
+ * from CJK and other non-ASCII scripts (~0.75 tokens/char).
+ */
+export function estimateTextTokens(text: string): number {
+  if (!text) return 0
+  let latinChars = 0
+  let nonAsciiChars = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) <= 0x024f) latinChars++
+    else nonAsciiChars++
+  }
+  return Math.ceil(latinChars * 0.25 + nonAsciiChars * 0.75)
+}
+
+function decodeBase64Prefix(data: string, maxBytes: number): Uint8Array | undefined {
+  try {
+    const maxChars = Math.ceil(maxBytes / 3) * 4
+    const slice = data.slice(0, maxChars)
+    const aligned = slice.slice(0, slice.length - (slice.length % 4))
+    if (!aligned) return undefined
+    const bin = atob(aligned)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return bytes
+  } catch {
+    return undefined
+  }
+}
+
+function asciiAt(bytes: Uint8Array, start: number, end: number): string {
+  let out = ''
+  for (let i = start; i < end; i++) out += String.fromCharCode(bytes[i])
+  return out
+}
+
+function rasterDimensions(data: string, mimeType: string): { width: number; height: number } | undefined {
+  const bytes = decodeBase64Prefix(data, 65_536)
+  if (!bytes || bytes.length < 10) return undefined
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (mimeType === 'image/png' && bytes.length >= 24 && view.getUint32(0, false) === 0x89504e47) {
+    const width = view.getUint32(16, false)
+    const height = view.getUint32(20, false)
+    if (width > 0 && height > 0) return { width, height }
+  }
+  if (mimeType === 'image/gif' && bytes.length >= 10 && asciiAt(bytes, 0, 3) === 'GIF') {
+    const width = view.getUint16(6, true)
+    const height = view.getUint16(8, true)
+    if (width > 0 && height > 0) return { width, height }
+  }
+  if (
+    mimeType === 'image/webp' &&
+    bytes.length >= 30 &&
+    asciiAt(bytes, 0, 4) === 'RIFF' &&
+    asciiAt(bytes, 8, 12) === 'WEBP'
+  ) {
+    const chunk = asciiAt(bytes, 12, 16)
+    if (chunk === 'VP8X' && bytes.length >= 30) {
+      const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16))
+      const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16))
+      if (width > 0 && height > 0) return { width, height }
+    } else if (chunk === 'VP8 ' && bytes.length >= 30) {
+      const width = view.getUint16(26, true) & 0x3fff
+      const height = view.getUint16(28, true) & 0x3fff
+      if (width > 0 && height > 0) return { width, height }
+    } else if (chunk === 'VP8L' && bytes.length >= 25) {
+      const bits = view.getUint32(21, true)
+      const width = (bits & 0x3fff) + 1
+      const height = ((bits >> 14) & 0x3fff) + 1
+      if (width > 0 && height > 0) return { width, height }
+    }
+  }
+  if (mimeType === 'image/jpeg' && bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let offset = 2
+    while (offset + 9 < bytes.length) {
+      if (bytes[offset] !== 0xff) break
+      const marker = bytes[offset + 1]
+      if (marker === 0xd9 || marker === 0xda) break
+      const len = view.getUint16(offset + 2, false)
+      if (len < 2) break
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        const height = view.getUint16(offset + 5, false)
+        const width = view.getUint16(offset + 7, false)
+        if (width > 0 && height > 0) return { width, height }
+        break
+      }
+      offset += 2 + len
+    }
+  }
+  return undefined
+}
+
+export function estimateImageTokens(
+  images: number | ReadonlyArray<{ data: string; mimeType: string }>,
+): number {
+  if (typeof images === 'number') {
+    return Math.max(0, Math.floor(images)) * DEFAULT_IMAGE_TOKENS
+  }
+  let total = 0
+  for (const img of images) {
+    const dims = rasterDimensions(img.data, img.mimeType)
+    if (!dims) {
+      total += DEFAULT_IMAGE_TOKENS
+      continue
+    }
+    const scale = Math.min(1, 1568 / Math.max(dims.width, dims.height))
+    const w = Math.max(1, Math.round(dims.width * scale))
+    const h = Math.max(1, Math.round(dims.height * scale))
+    const areaTokens = Math.ceil((w * h) / 750)
+    const tileTokens = Math.ceil(w / 512) * Math.ceil(h / 512) * 170 + 85
+    total += Math.max(258, Math.min(2_400, Math.max(areaTokens, tileTokens)))
+  }
+  return total
+}
+
+export function estimateTokens(gen: Generation): number {
   const { version: _v, limits: _l, estimate: _e, ...body } = gen
-  return new TextEncoder().encode(JSON.stringify(body)).length
+  return estimateTextTokens(JSON.stringify(body))
 }
 export function setFocus(s: Workspace, id: string): Workspace {
   const r = s.rounds.find((v) => v.id === id)

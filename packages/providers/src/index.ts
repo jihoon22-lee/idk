@@ -16,6 +16,7 @@ import {
 } from './types.ts'
 
 export { capabilitiesFor, configFromEnv, listProviders } from './config.ts'
+export { sanitizeGeminiSchema } from './http.ts'
 export { ProviderError, httpError, parseRetryAfter, type ProviderErrorCode } from './protocol.ts'
 export type * from './types.ts'
 
@@ -33,9 +34,39 @@ function validate(id: ProviderId, connection: Connection, input: GenerationReque
   if (
     typeof input.prompt !== 'string' ||
     !input.prompt.trim() ||
-    (input.system !== undefined && typeof input.system !== 'string')
+    (input.system !== undefined && typeof input.system !== 'string') ||
+    (input.cachePrefix !== undefined && typeof input.cachePrefix !== 'string') ||
+    (input.cacheKey !== undefined &&
+      (typeof input.cacheKey !== 'string' ||
+        input.cacheKey.length > 256 ||
+        /[\x00-\x1f]/.test(input.cacheKey)))
   )
     throw new ProviderError('invalid')
+  const cachePrefix = input.cachePrefix?.trim() ? input.cachePrefix : undefined
+  const cacheKey = input.cacheKey?.trim() || undefined
+  let schema: GenerationRequest['schema']
+  let schemaBytes = 0
+  if (input.schema !== undefined) {
+    if (
+      !input.schema ||
+      typeof input.schema !== 'object' ||
+      Array.isArray(input.schema) ||
+      typeof input.schema.name !== 'string' ||
+      !input.schema.name ||
+      input.schema.name.length > 128 ||
+      !/^[a-zA-Z0-9_-]+$/.test(input.schema.name) ||
+      !input.schema.schema ||
+      typeof input.schema.schema !== 'object' ||
+      Array.isArray(input.schema.schema)
+    )
+      throw new ProviderError('invalid')
+    try {
+      schemaBytes = Buffer.byteLength(JSON.stringify(input.schema))
+    } catch {
+      throw new ProviderError('invalid')
+    }
+    schema = { name: input.schema.name, schema: input.schema.schema }
+  }
   if (input.maxTokens !== undefined && !capabilitiesFor(id).tokenLimit) throw new ProviderError('unsupported')
   if (
     input.maxTokens !== undefined &&
@@ -52,7 +83,11 @@ function validate(id: ProviderId, connection: Connection, input: GenerationReque
   if (input.images && (!Array.isArray(input.images) || input.images.length > 12))
     throw new ProviderError('invalid')
   if (input.images?.length && !caps.images) throw new ProviderError('unsupported')
-  let size = Buffer.byteLength(input.prompt) + Buffer.byteLength(input.system ?? '')
+  let size =
+    Buffer.byteLength(input.prompt) +
+    Buffer.byteLength(input.system ?? '') +
+    Buffer.byteLength(cachePrefix ?? '') +
+    schemaBytes
   const images = input.images?.map((img) => {
     if (
       !img ||
@@ -74,6 +109,9 @@ function validate(id: ProviderId, connection: Connection, input: GenerationReque
     prompt: input.prompt,
     system: input.system,
     maxTokens: input.maxTokens,
+    ...(cachePrefix ? { cachePrefix } : {}),
+    ...(cacheKey ? { cacheKey } : {}),
+    ...(schema ? { schema } : {}),
   }
 }
 

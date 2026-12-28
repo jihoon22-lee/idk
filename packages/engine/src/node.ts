@@ -1,5 +1,5 @@
 import { jobSchema } from '@idk/contracts'
-import type { Citation, Generation, Outcome, RunInput } from '@idk/contracts'
+import type { Citation, Generation, Outcome, RunInput, StreamDelta } from '@idk/contracts'
 import { configFromEnv as providerConfig, generate, listProviders } from '@idk/providers'
 import {
   configFromEnv as executionConfig,
@@ -8,17 +8,24 @@ import {
   publishBuild,
   type PublishApproval,
 } from '@idk/execution'
+import { estimateImageTokens, estimateTextTokens } from './index.ts'
 import { readAttachment, search, site } from './material.ts'
-import { createPrompt, readOutput, repeatedDirection } from './prompt.ts'
+import { artifactJsonSchema, createPrompt, readOutput, repeatedDirection } from './prompt.ts'
 import { ensurePins, prepareMaterial } from './preservation.ts'
 import { createHash } from 'node:crypto'
 
-type RunOptions = {
+export type RunOptions = {
   approvePublish?: PublishApproval
   signal: AbortSignal
   log: (line: string) => void
+  onStream?: (delta: StreamDelta) => void
   openRouterKey?: string
   userPrices?: Record<string, { input: number; output: number }>
+}
+
+export const MAX_OUTPUT_TOKENS = 32_768
+export function defaultOutputTokens(format: Generation['format']): number {
+  return format === 'code' || format === 'prototype' ? 16_384 : 8_192
 }
 export function ownerId(owner: string, project: string) {
   return createHash('sha256')
@@ -61,8 +68,8 @@ export function mergeParentCodeFiles(
   for (const [path, value] of Object.entries(generated)) merged[path] = value
   return merged
 }
-function quoteEstimate(inputBytes: number, outputTokens: number, price?: { input: number; output: number }) {
-  return price ? (price.input * inputBytes + price.output * outputTokens) / 1e6 : undefined
+function quoteEstimate(inputTokens: number, outputTokens: number, price?: { input: number; output: number }) {
+  return price ? (price.input * inputTokens + price.output * outputTokens) / 1e6 : undefined
 }
 
 export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal' | 'paired') {
@@ -180,31 +187,41 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       }
     }
     const pricing = provider.pricing?.[p.route.model]
-    if (images.length && (p.limits.maxCostUsd || p.limits.maxTokens))
-      throw new Error('이미지 토큰 상한을 확인할 수 없습니다. 별도의 한도 설정을 사용하세요.')
     if (p.limits.maxCostUsd && !pricing) throw new Error('연결의 단가를 확인할 수 없습니다.')
     const material = prepareMaterial(p, projectFiles)
+    const imageTokens = estimateImageTokens(images)
+    const defaultOutput = defaultOutputTokens(p.format)
     function prepare(sources: Citation[]) {
-      const { system, prompt } = createPrompt(material.generation, {
+      const { system, cachePrefix, prompt } = createPrompt(material.generation, {
         sources,
         documents,
         projectFiles: material.files,
       })
-      const inputBytes = Buffer.byteLength(system) + Buffer.byteLength(prompt) + 512
-      if (inputBytes > 900000) throw new Error('요청이 너무 큽니다. 참조할 내용이나 파일을 줄여 주세요.')
-      // Conservative, per UTF-8 byte. Reserve a margin for request framing.
-      let output = Math.min(16384, p.limits.maxTokens ? p.limits.maxTokens - inputBytes : 8192)
+      const inputBytes =
+        Buffer.byteLength(system) + Buffer.byteLength(cachePrefix) + Buffer.byteLength(prompt) + 512
+      if (inputBytes > 900_000) throw new Error('요청이 너무 큽니다. 참조할 내용이나 파일을 줄여 주세요.')
+      // Calibrated token estimate across text and images, plus framing margin.
+      const inputTokens =
+        estimateTextTokens(system) +
+        estimateTextTokens(cachePrefix) +
+        estimateTextTokens(prompt) +
+        imageTokens +
+        256
+      let output = Math.min(
+        MAX_OUTPUT_TOKENS,
+        p.limits.maxTokens ? p.limits.maxTokens - inputTokens : defaultOutput,
+      )
       if (output < 256) throw new Error('입력을 포함한 토큰 예산이 부족합니다.')
       if (p.limits.maxCostUsd && pricing) {
         if (pricing.output > 0)
           output = Math.min(
             output,
-            Math.floor((p.limits.maxCostUsd * 1e6 - pricing.input * inputBytes) / pricing.output),
+            Math.floor((p.limits.maxCostUsd * 1e6 - pricing.input * inputTokens) / pricing.output),
           )
-        if (output < 256 || quoteEstimate(inputBytes, output, pricing)! > p.limits.maxCostUsd)
+        if (output < 256 || quoteEstimate(inputTokens, output, pricing)! > p.limits.maxCostUsd)
           throw new Error('입력과 최소 출력을 합친 비용이 상한을 초과합니다.')
       }
-      return { system, prompt, output }
+      return { system, cachePrefix, prompt, output }
     }
     // Reject invalid inputs and impossible budgets before contacting research services.
     if (p.search && !searchKey) throw new Error('이 실행기에 검색 키가 설정되지 않았습니다.')
@@ -234,34 +251,87 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       for (const source of parent.sources ?? []) {
         if (!verified.some((s) => s.url === source.url)) verified.push(source)
       }
-    const { system, prompt, output } = prepare(sources)
+    const { system, cachePrefix, prompt, output } = prepare(sources)
     signal.throwIfAborted()
     log('선택한 실행기로 요청 전송')
-    let last = 0,
-      total = 0
-    const response = await generate(
-      providers(options.openRouterKey),
-      {
-        provider: p.route.provider,
-        model: p.route.model,
-        reasoning: p.route.reasoning,
-        prompt,
-        system,
-        images: images.length ? images : undefined,
-        maxTokens: provider.capabilities.tokenLimit ? output : undefined,
-      },
-      {
-        signal,
-        onDelta: (t) => {
-          total += t.length
-          if (Date.now() - last > 2500) {
-            last = Date.now()
-            log('결과 수신 중 · ' + total.toLocaleString() + '자')
-          }
+    const cacheKey =
+      'idk-' +
+      createHash('sha256')
+        .update(JSON.stringify([owner, p.explorationId]))
+        .digest('hex')
+        .slice(0, 32)
+    let last = 0
+    let total = 0
+    let pendingText = ''
+    let pendingReasoning = ''
+    let flushTimer: NodeJS.Timeout | undefined
+    const flushStream = () => {
+      if (flushTimer) {
+        clearTimeout(flushTimer)
+        flushTimer = undefined
+      }
+      if (!options.onStream || (!pendingText && !pendingReasoning)) return
+      const delta: StreamDelta = {}
+      if (pendingText) {
+        delta.text = pendingText
+        pendingText = ''
+      }
+      if (pendingReasoning) {
+        delta.reasoning = pendingReasoning
+        pendingReasoning = ''
+      }
+      options.onStream(delta)
+    }
+    const scheduleFlush = () => {
+      if (!options.onStream || flushTimer) return
+      flushTimer = setTimeout(flushStream, 120)
+      flushTimer.unref()
+    }
+    let response
+    try {
+      response = await generate(
+        providers(options.openRouterKey),
+        {
+          provider: p.route.provider,
+          model: p.route.model,
+          reasoning: p.route.reasoning,
+          prompt,
+          cachePrefix,
+          cacheKey,
+          system,
+          schema: provider.capabilities.structuredOutput ? artifactJsonSchema(p.format, p.action) : undefined,
+          images: images.length ? images : undefined,
+          maxTokens: provider.capabilities.tokenLimit ? output : undefined,
         },
-      },
-    )
-    signal.throwIfAborted()
+        {
+          signal,
+          onDelta: (t) => {
+            total += t.length
+            if (Date.now() - last > 2500) {
+              last = Date.now()
+              log('결과 수신 중 · ' + total.toLocaleString() + '자')
+            }
+            if (options.onStream && t) {
+              pendingText += t
+              scheduleFlush()
+            }
+          },
+          onReasoningDelta: (t) => {
+            if (options.onStream && t) {
+              pendingReasoning += t
+              scheduleFlush()
+            }
+          },
+        },
+      )
+      signal.throwIfAborted()
+      flushStream()
+    } finally {
+      if (flushTimer) {
+        clearTimeout(flushTimer)
+        flushTimer = undefined
+      }
+    }
     const parsed = readOutput(response.text, p.format, verified, p.action)
     parsed.artifact = material.restore(parsed.artifact)
     if (p.format === 'code' && p.parents.some((parent) => Object.keys(parent.files).length > 0))

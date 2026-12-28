@@ -5,7 +5,7 @@ import type { ExecutionConfig } from './types.ts'
 export const defaultImage = 'node@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202'
 
 function positive(value: string | undefined, normal: number, max: number, min = 1): number {
-  const n = Number(value || normal)
+  const n = value === undefined || value === '' ? normal : Number(value)
   if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error('Invalid execution limit')
   return n
 }
@@ -33,6 +33,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ExecutionCo
     dockerBin: env.IDK_DOCKER_BIN || 'docker',
     memoryMiB: positive(env.IDK_DOCKER_MEMORY_MIB, 768, 4096, 384),
     storageMiB: positive(env.IDK_EXECUTION_STORAGE_MIB, 512, 65_536),
+    registryCacheMiB: positive(env.IDK_REGISTRY_CACHE_MIB, 512, 8_192, 0),
+    registryMaxMiB: positive(env.IDK_REGISTRY_MAX_MIB, 320, 2_048, 64),
+    registryMaxRequests: positive(env.IDK_REGISTRY_MAX_REQUESTS, 800, 4_000, 100),
     timeoutMs: positive(env.IDK_EXECUTION_TIMEOUT_MS, 120_000, 600_000),
     maxParallel: positive(env.IDK_EXECUTION_PARALLEL, 2, 6),
     browserBin: env.IDK_CHROMIUM_PATH || undefined,

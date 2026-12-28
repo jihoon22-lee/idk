@@ -15,6 +15,7 @@ export interface ServerConfig {
   dataDir: string
   webDir: string | false
   databaseUrl: string
+  dbPoolMax: number
   secret: Buffer
   trustProxy?: number | string[]
   admin?: { email: string; password: string }
@@ -134,6 +135,13 @@ export async function serverConfig(env: NodeJS.ProcessEnv = process.env): Promis
       }
     }
   }
+  const parallel = integer('IDK_WORKERS', env.IDK_WORKERS, 4, 64)
+  const dbPoolMax = integer(
+    'IDK_DB_POOL_MAX',
+    env.IDK_DB_POOL_MAX,
+    Math.min(40, Math.max(16, parallel * 3)),
+    100,
+  )
   return {
     mode,
     origin: base.origin,
@@ -146,6 +154,7 @@ export async function serverConfig(env: NodeJS.ProcessEnv = process.env): Promis
         ? false
         : resolve(env.IDK_WEB_DIR || fileURLToPath(new URL('../../web/dist', import.meta.url))),
     databaseUrl: env.DATABASE_URL || 'postgresql://127.0.0.1:5432/idk',
+    dbPoolMax,
     trustProxy: parseTrustProxy(env.IDK_TRUST_PROXY),
     secret: env.IDK_SECRET
       ? createHash('sha256').update(env.IDK_SECRET).digest()
@@ -166,7 +175,7 @@ export async function serverConfig(env: NodeJS.ProcessEnv = process.env): Promis
         integer('IDK_STORAGE_MB', env.IDK_STORAGE_MB, mode === 'self' ? 1024 : 100, 1048576) * 1024 * 1024,
       historyBytes:
         integer('IDK_HISTORY_MB', env.IDK_HISTORY_MB, mode === 'self' ? 2048 : 512, 1048576) * 1024 * 1024,
-      parallel: integer('IDK_WORKERS', env.IDK_WORKERS, 4, 64),
+      parallel,
       perUserParallel: integer('IDK_USER_PARALLEL', env.IDK_USER_PARALLEL, 3, 64),
       pending: integer('IDK_PENDING_RUNS', env.IDK_PENDING_RUNS, 24, 4096),
       runsPerDay: integer('IDK_RUNS_PER_DAY', env.IDK_RUNS_PER_DAY, mode === 'self' ? 1000 : 100, 100000),

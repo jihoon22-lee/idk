@@ -1,4 +1,13 @@
-import { createContext, useContext, useState, useRef, useEffect, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import type {
   ProjectMatch,
   ExecutionRequest,
@@ -25,25 +34,21 @@ import * as api from './api.ts'
 import { snapshotBytes } from './snapshot-size.ts'
 import { noOptions, nav, failText, selectDefault, useNarrow } from './common.tsx'
 import { example, samples, type Sample } from './samples.ts'
+import { RunStreamStore, StreamProvider, useStreamForRun } from './state/streams.tsx'
+import type { Front, Overlay, StreamBuffer } from './state/types.ts'
 
-type Overlay =
-  | 'import'
-  | 'export'
-  | 'direct'
-  | 'notebook'
-  | 'checkpoints'
-  | 'account'
-  | 'settings'
-  | 'search'
-  | 'login'
-  | 'rename'
-  | 'delete'
-  | 'preferences'
-  | 'uploads'
-  | 'project'
-type Front = 'home' | 'examples' | 'projects' | 'workspace'
+export { StreamProvider, useStreamForRun }
+export type { Front, Overlay, StreamBuffer }
+
 const anonymous: Session = { mode: 'self', user: null, canRegister: true, openrouter: false }
+
+function checkSize(next: Project) {
+  if (snapshotBytes(next) > 6 * 1024 * 1024 - 1024)
+    throw new Error('작업 공간 용량을 초과합니다. 결과를 내보내거나 새 탐색을 시작하세요.')
+}
+
 export function useWorkbench() {
+  const [streams] = useState(() => new RunStreamStore())
   const [session, sessionSet] = useState(anonymous)
   const [options, setOptions] = useState<Options>(noOptions)
   const [preferences, setPreferences] = useState<string[]>([])
@@ -93,167 +98,218 @@ export function useWorkbench() {
   const binding = useRef<Promise<void> | undefined>(undefined)
   const watchers = useRef(new Map<string, ReturnType<typeof api.watch>>())
   const signed = !!session.user
-  function notify(s: string) {
+
+  // Refs synced on render so stable callbacks always read fresh state without churn.
+  const jobsRef = useRef(jobs)
+  jobsRef.current = jobs
+  const sessionRef = useRef(session)
+  sessionRef.current = session
+  const signedRef = useRef(signed)
+  signedRef.current = signed
+  const optionsRef = useRef(options)
+  optionsRef.current = options
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
+  const compactRef = useRef(compact)
+  compactRef.current = compact
+  const sendingRef = useRef(sending)
+  sendingRef.current = sending
+  const conflictRef = useRef(conflict)
+  conflictRef.current = conflict
+  const recoveringRef = useRef(recovering)
+  recoveringRef.current = recovering
+
+  const notify = useCallback((s: string) => {
     setToast(s)
     clearTimeout(timeout.current)
     timeout.current = window.setTimeout(() => setToast(''), 5200)
-  }
-  function problem(e: unknown) {
-    if (e instanceof api.ClientError && e.status === 401) show('login')
-    notify(failText(e))
-  }
-  function safe(f: () => Promise<unknown>) {
-    void f().catch(problem)
-  }
-  async function refreshProjects() {
+  }, [])
+
+  const problem = useCallback(
+    (e: unknown) => {
+      if (e instanceof api.ClientError && e.status === 401) show('login')
+      notify(failText(e))
+    },
+    [notify],
+  )
+
+  const safe = useCallback(
+    (f: () => Promise<unknown>) => {
+      void f().catch(problem)
+    },
+    [problem],
+  )
+
+  const refreshProjects = useCallback(async () => {
     const res = await api.list()
     setProjects(res.projects)
-  }
-  async function connections() {
+  }, [])
+
+  const connections = useCallback(async () => {
     const result = await api.options()
     knownConnections.current = result
     setOptions(result)
     setSettings((s) => selectDefault(s, result))
     return result
-  }
-  async function userData(s: Session) {
-    if (s.user) {
-      const [, prefs] = await Promise.all([refreshProjects(), api.preferences(), connections()])
-      setPreferences(prefs.items)
-    } else {
-      knownConnections.current = noOptions
-      setProjects([])
-      setOptions(noOptions)
-      setSettings(defaultSettings())
-      setPreferences([])
-    }
-  }
-  function loadProject(p: Project | undefined, runs: Job[] = []) {
-    saveOnLogin.current = undefined
-    detailsInFlight.current.clear()
-    watchers.current.forEach((w) => w.close())
-    watchers.current.clear()
-    record([])
-    setJobs(runs)
-    activeJobs.current = runs
-    current.current = p
-    base.current = p
-    version.current++
-    outstanding.current = undefined
-    setConflict(false)
-    recoveringSet(false)
-    broken.current = ''
-    interrupted.current = false
-    setUnsaved('')
-    setProject(p)
-    setSaving(0)
-    creatingSet(false)
-    creatingEpoch.current = -1
-    save.current = Promise.resolve()
-    binding.current = undefined
-  }
-  function rememberLocal(p: Project) {
+  }, [])
+
+  const userData = useCallback(
+    async (s: Session) => {
+      if (s.user) {
+        const [, prefs] = await Promise.all([refreshProjects(), api.preferences(), connections()])
+        setPreferences(prefs.items)
+      } else {
+        knownConnections.current = noOptions
+        setProjects([])
+        setOptions(noOptions)
+        setSettings(defaultSettings())
+        setPreferences([])
+      }
+    },
+    [refreshProjects, connections],
+  )
+
+  const loadProject = useCallback(
+    (p: Project | undefined, runs: Job[] = []) => {
+      saveOnLogin.current = undefined
+      detailsInFlight.current.clear()
+      watchers.current.forEach((w) => w.close())
+      watchers.current.clear()
+      streams.clearAll()
+      record([])
+      setJobs(runs)
+      activeJobs.current = runs
+      current.current = p
+      base.current = p
+      version.current++
+      outstanding.current = undefined
+      setConflict(false)
+      recoveringSet(false)
+      broken.current = ''
+      interrupted.current = false
+      setUnsaved('')
+      setProject(p)
+      setSaving(0)
+      creatingSet(false)
+      creatingEpoch.current = -1
+      save.current = Promise.resolve()
+      binding.current = undefined
+    },
+    [streams],
+  )
+
+  const rememberLocal = useCallback((p: Project) => {
     if (!localRef.current.has(p.id) && localRef.current.size >= 8)
       throw new Error('임시 비교가 8개 열려 있습니다. 하나를 저장하거나 닫고 다시 시도하세요.')
     localRef.current.delete(p.id)
     localRef.current.set(p.id, p)
     setLocals([...localRef.current.values()].reverse())
-  }
-  function discardLocal(id: string) {
+  }, [])
+
+  const discardLocal = useCallback((id: string) => {
     if (!localRef.current.delete(id)) return
     setLocals([...localRef.current.values()].reverse())
     if (current.current?.id === id) nav('home')
-  }
-  function openLocal(title: string, state: Workspace) {
-    if (broken.current || saving) throw new Error('현재 작업을 먼저 저장하세요.')
-    const id = 'guest/local-' + uid()
-    const item = {
-      id,
-      title,
-      state: { ...state, settings: selectDefault(state.settings, knownConnections.current) },
-      revision: 0,
-      updatedAt: now(),
-    }
-    checkSize(item)
-    rememberLocal(item)
-    show(undefined)
-    nav(id)
-  }
-  async function refresh(s: Session) {
-    opening.current?.abort()
-    const fetchController = (opening.current = new AbortController())
-    const pos = ++token.current
-    const route = location.hash.slice(1)
-    if (route.startsWith('guest/local-') || localRef.current.has(route)) {
-      const local = localRef.current.get(route)
-      if (local) {
-        if (current.current?.id !== route) loadProject(local)
-        setPage('workspace')
-      } else {
-        loadProject(undefined)
-        setPage('home')
-        history.replaceState(null, '', '#home')
-        notify('이 탭의 임시 비교를 찾을 수 없습니다. 내보낸 파일이 있다면 idk 파일 열기에서 불러오세요.')
+  }, [])
+
+  const openLocal = useCallback(
+    (title: string, state: Workspace) => {
+      if (broken.current || saving) throw new Error('현재 작업을 먼저 저장하세요.')
+      const id = 'guest/local-' + uid()
+      const item = {
+        id,
+        title,
+        state: { ...state, settings: selectDefault(state.settings, knownConnections.current) },
+        revision: 0,
+        updatedAt: now(),
       }
-      busy(false)
-      return
-    }
-    if (!route.startsWith('p/')) {
-      const sample = samples.find((item) => route === 'guest/' + item.id)
-      if (sample) {
-        if (current.current?.id !== route) {
-          busy(true)
-          try {
-            const state = await example(sample)
-            if (pos !== token.current) return
-            state.settings = selectDefault(state.settings, knownConnections.current)
-            loadProject({ id: route, title: sample.title, state, revision: 0, updatedAt: now() })
-          } catch (e) {
-            problem(e)
-            nav('home')
-            return
-          }
+      checkSize(item)
+      rememberLocal(item)
+      show(undefined)
+      nav(id)
+    },
+    [rememberLocal, saving],
+  )
+
+  const refresh = useCallback(
+    async (s: Session) => {
+      opening.current?.abort()
+      const fetchController = (opening.current = new AbortController())
+      const pos = ++token.current
+      const route = location.hash.slice(1)
+      if (route.startsWith('guest/local-') || localRef.current.has(route)) {
+        const local = localRef.current.get(route)
+        if (local) {
+          if (current.current?.id !== route) loadProject(local)
+          setPage('workspace')
+        } else {
+          loadProject(undefined)
+          setPage('home')
+          history.replaceState(null, '', '#home')
+          notify('이 탭의 임시 비교를 찾을 수 없습니다. 내보낸 파일이 있다면 idk 파일 열기에서 불러오세요.')
         }
+        busy(false)
+        return
+      }
+      if (!route.startsWith('p/')) {
+        const sample = samples.find((item) => route === 'guest/' + item.id)
+        if (sample) {
+          if (current.current?.id !== route) {
+            busy(true)
+            try {
+              const state = await example(sample)
+              if (pos !== token.current) return
+              state.settings = selectDefault(state.settings, knownConnections.current)
+              loadProject({ id: route, title: sample.title, state, revision: 0, updatedAt: now() })
+            } catch (e) {
+              problem(e)
+              nav('home')
+              return
+            }
+          }
+          setPage('workspace')
+        } else {
+          loadProject(undefined)
+          if (route === 'examples' || route === 'projects') setPage(route)
+          else setPage('home')
+        }
+        busy(false)
+        return
+      }
+      if (!s.user) {
+        setPage('home')
+        show('login')
+        return
+      }
+      const id = route.slice(2)
+      if (current.current?.id === id) {
         setPage('workspace')
-      } else {
-        loadProject(undefined)
-        if (route === 'examples' || route === 'projects') setPage(route)
-        else setPage('home')
+        busy(false)
+        return
       }
-      busy(false)
-      return
-    }
-    if (!s.user) {
-      setPage('home')
-      show('login')
-      return
-    }
-    const id = route.slice(2)
-    if (current.current?.id === id) {
-      setPage('workspace')
-      busy(false)
-      return
-    }
-    busy(true)
-    try {
-      const [next, rows] = await Promise.all([api.get(id), api.jobs(id, 'index', fetchController.signal)])
-      if (pos !== token.current) return
-      if (next.state.version !== 1 || !Array.isArray(next.state.rounds))
-        throw new Error('이 프로젝트 형식은 현재 버전에서 열 수 없습니다.')
-      const records = await api.details(rows, visibleTickets(next.state), fetchController.signal)
-      if (pos !== token.current) return
-      loadProject(next, api.mergeJobs(rows, records))
-      setPage('workspace')
-    } catch (e) {
-      if (pos === token.current) {
-        problem(e)
-        nav('home')
+      busy(true)
+      try {
+        const [next, rows] = await Promise.all([api.get(id), api.jobs(id, 'index', fetchController.signal)])
+        if (pos !== token.current) return
+        if (next.state.version !== 1 || !Array.isArray(next.state.rounds))
+          throw new Error('이 프로젝트 형식은 현재 버전에서 열 수 없습니다.')
+        const records = await api.details(rows, visibleTickets(next.state), fetchController.signal)
+        if (pos !== token.current) return
+        loadProject(next, api.mergeJobs(rows, records))
+        setPage('workspace')
+      } catch (e) {
+        if (pos === token.current) {
+          problem(e)
+          nav('home')
+        }
+      } finally {
+        if (pos === token.current) busy(false)
       }
-    } finally {
-      if (pos === token.current) busy(false)
-    }
-  }
-  async function bootstrap() {
+    },
+    [loadProject, notify, problem],
+  )
+
+  const bootstrap = useCallback(async () => {
     let s = anonymous
     try {
       s = await api.session()
@@ -271,21 +327,24 @@ export function useWorkbench() {
           updates.close()
         }
       }
-    } catch (e) {
+    } catch {
       setOnline(false)
     } finally {
       load(true)
       await refresh(s)
     }
-  }
+  }, [notify, refresh, userData])
+
   useEffect(() => {
     void bootstrap()
     return () => {
       opening.current?.abort()
       watchers.current.forEach((w) => w.close())
+      streams.clearAll()
       clearTimeout(timeout.current)
     }
-  }, [])
+  }, [bootstrap, streams])
+
   useEffect(() => {
     function handler() {
       saveOnLogin.current = undefined
@@ -306,8 +365,333 @@ export function useWorkbench() {
     if (!loaded) return
     addEventListener('hashchange', handler)
     return () => removeEventListener('hashchange', handler)
-  }, [loaded, session, compact])
+  }, [loaded, session, compact, notify, refresh])
+
   useEffect(() => toggle(!compact), [compact])
+
+  useEffect(() => {
+    if (!creating && !saving && !unsaved && !locals.length) return
+    const beforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => window.removeEventListener('beforeunload', beforeUnload)
+  }, [creating, saving, unsaved, locals.length])
+
+  const receive = useCallback(
+    (job: api.RunUpdate) => {
+      if (job.projectId !== current.current?.id) return
+      if (!isActive(job)) streams.clear(job.id)
+      setJobs((list) => api.mergeUpdate(list, job))
+    },
+    [streams],
+  )
+
+  const hydrate = useCallback(async (tickets: Iterable<string | undefined>) => {
+    const projectId = current.current?.id
+    if (!projectId) return
+    const map = detailsInFlight.current
+    const needed = new Set(tickets)
+    const missing = jobsRef.current.filter((j) => j.deferred && needed.has(ticketOf(j)))
+    const pending = missing.filter((j) => !map.has(j.id))
+    if (pending.length) {
+      const promise = api
+        .details(pending, new Set(pending.map(ticketOf)))
+        .then((full) => {
+          if (projectId === current.current?.id) setJobs((rows) => api.mergeJobs(rows, full))
+        })
+        .finally(() => {
+          for (const j of pending) if (map.get(j.id) === promise) map.delete(j.id)
+        })
+      for (const j of pending) map.set(j.id, promise)
+    }
+    await Promise.all(missing.map((j) => map.get(j.id)))
+    if (projectId !== current.current?.id) throw new Error('프로젝트가 바뀌어 불러오기를 멈췄습니다.')
+  }, [])
+
+  useEffect(() => {
+    const map = watchers.current
+    const running = jobs.filter(isActive)
+    activeJobs.current = running
+    const activeIds = new Set(running.map((r) => r.id))
+    // Leave two HTTP/1.1 connections free for navigation and cancellation.
+    const watched = running.slice(0, 4)
+    for (const [id, stream] of map)
+      if (!watched.some((r) => r.id === id)) {
+        stream.close()
+        map.delete(id)
+        if (!activeIds.has(id)) streams.clear(id)
+      }
+    for (const r of watched) {
+      if (!map.has(r.id)) {
+        const projectId = r.projectId
+        map.set(
+          r.id,
+          api.watch(r.id, receive, (delta) => {
+            if (current.current?.id === projectId) streams.append(delta)
+          }),
+        )
+      }
+    }
+  }, [jobs, receive, streams])
+
+  const hasActiveJobs = signed && jobs.some(isActive)
+  useEffect(() => {
+    if (!hasActiveJobs) return
+    let pending = false
+    const timer = setInterval(async () => {
+      if (pending) return
+      pending = true
+      try {
+        const active = activeJobs.current.filter((j) => isActive(j) && !watchers.current.get(j.id)?.healthy())
+        for (let i = 0; i < active.length; i += 2) {
+          if (current.current?.id !== active[i].projectId) break
+          await Promise.all(
+            active.slice(i, i + 2).map((r) =>
+              api
+                .progress(r.id)
+                .then(receive)
+                .catch(() => {}),
+            ),
+          )
+        }
+      } finally {
+        pending = false
+      }
+    }, 8500)
+    return () => clearInterval(timer)
+  }, [hasActiveJobs, receive])
+
+  const rememberProject = useCallback((info: ProjectInfo) => {
+    setProjects((list) =>
+      [info, ...list.filter((m) => m.id !== info.id)].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    )
+  }, [])
+
+  const register = useCallback(
+    (p: Project) => {
+      const { state: _, ...info } = p
+      rememberProject(info)
+    },
+    [rememberProject],
+  )
+
+  const markFailed = useCallback((e: unknown) => {
+    const reason = failText(e)
+    broken.current = reason
+    if (e instanceof api.ClientError && e.status === 409) setConflict(true)
+    interrupted.current =
+      !(e instanceof api.ClientError) &&
+      (e instanceof TypeError ||
+        !navigator.onLine ||
+        (e instanceof DOMException && e.name === 'TimeoutError'))
+    if (interrupted.current) setOnline(false)
+    setUnsaved(reason)
+  }, [])
+
+  const deliver = useCallback(
+    async (next: Project, epoch: number) => {
+      if (epoch !== version.current || !base.current || next.id !== base.current.id)
+        throw new Error('저장할 프로젝트가 바뀌었습니다.')
+      // If only the response was lost, replay exactly that receipt before sending newer edits.
+      for (let step = 0; step < 2; step++) {
+        const saved: Project = base.current!
+        if (!outstanding.current && saved.state === next.state && saved.title === next.title) return
+        const attempt: { change: ReturnType<typeof api.mutation>; snapshot: Project } =
+          outstanding.current ?? {
+            snapshot: next,
+            change: api.mutation(saved, next),
+          }
+        outstanding.current = attempt
+        const info = await api.update(attempt.snapshot.id, attempt.change)
+        if (epoch !== version.current || current.current?.id !== info.id)
+          throw new Error('저장할 프로젝트가 바뀌었습니다.')
+        const snapshot: Project = { ...attempt.snapshot, ...info }
+        base.current = snapshot
+        const latest = current.current
+        current.current =
+          latest.state === attempt.snapshot.state && latest.title === attempt.snapshot.title
+            ? snapshot
+            : { ...latest, revision: info.revision }
+        setProject(current.current)
+        outstanding.current = undefined
+        rememberProject(info)
+        setOnline(true)
+        if (attempt.snapshot === next || (next.state === snapshot.state && next.title === snapshot.title))
+          return
+      }
+    },
+    [rememberProject],
+  )
+
+  const update = useCallback(
+    async (change: Partial<Workspace> | ((s: Workspace) => Workspace), title?: string) => {
+      const original = version.current
+      if (creatingEpoch.current === original)
+        throw new Error('사본을 저장하고 있습니다. 잠시 후 다시 시도하세요.')
+      while (binding.current) await binding.current
+      if (original !== version.current) throw new Error('프로젝트가 변경됐습니다.')
+      const p = current.current
+      if (!p) throw new Error('프로젝트를 열어주세요.')
+      if (broken.current) throw new Error(broken.current)
+      const state = typeof change === 'function' ? change(p.state) : patchWorkspace(p.state, change)
+      const next = { ...p, title: title ?? p.title, state, updatedAt: now() }
+      checkSize(next)
+      if (p.id.startsWith('guest/')) rememberLocal(next)
+      setProject(next)
+      current.current = next
+      if (p.id.startsWith('guest/')) return
+      const epoch = version.current
+      setSaving((i) => i + 1)
+      const pending = save.current
+        .then(async () => {
+          if (broken.current) throw new Error(broken.current)
+          try {
+            await deliver(next, epoch)
+          } catch (e) {
+            if (version.current === epoch) markFailed(e)
+            throw e
+          }
+        })
+        .finally(() => {
+          if (version.current === epoch) setSaving((i) => Math.max(0, i - 1))
+        })
+      save.current = pending.catch(() => {})
+      return pending
+    },
+    [deliver, markFailed, rememberLocal],
+  )
+
+  const retrySave = useCallback(async () => {
+    const epoch = version.current
+    if (recoveringRef.current || conflictRef.current || retryEpoch.current === epoch) return
+    retryEpoch.current = epoch
+    recoveringSet(true)
+    try {
+      await save.current
+      const local = current.current
+      if (!local || version.current !== epoch) return
+      await deliver(local, epoch)
+      interrupted.current = false
+      broken.current = ''
+      setUnsaved('')
+      setConflict(false)
+      notify('이 탭의 변경을 저장했습니다.')
+    } catch (e) {
+      if (version.current === epoch) markFailed(e)
+      throw e
+    } finally {
+      if (retryEpoch.current === epoch) retryEpoch.current = -1
+      if (version.current === epoch) recoveringSet(false)
+    }
+  }, [deliver, markFailed, notify])
+
+  const reloadWorkspace = useCallback(
+    async (p: Project) => {
+      const epoch = version.current
+      const rows = await api.jobs(p.id, 'index')
+      const full = await api.details(rows, visibleTickets(p.state))
+      if (epoch !== version.current || current.current?.id !== p.id) return
+      loadProject(p, api.mergeJobs(rows, full))
+      register(p)
+      show(undefined)
+      setIdentity((v) => v + 1)
+      setOnline(true)
+    },
+    [loadProject, register],
+  )
+
+  const retainLocal = useCallback(async () => {
+    if (recoveringRef.current || !current.current) return
+    const epoch = version.current
+    recoveringSet(true)
+    const local = current.current
+    try {
+      await save.current
+      if (version.current !== epoch) return
+      await api.savePoint(local, '충돌 사본 · ' + new Date().toLocaleString('ko-KR'), true)
+      if (version.current !== epoch) return
+      await reloadWorkspace(await api.get(local.id))
+      notify('내 변경을 저장 지점에 보관하고 최신 버전을 열었습니다.')
+    } finally {
+      if (version.current === epoch) recoveringSet(false)
+    }
+  }, [notify, reloadWorkspace])
+
+  const restorePoint = useCallback(
+    async (id: string) => {
+      const epoch = version.current
+      await save.current
+      const source = current.current
+      if (!source || epoch !== version.current || broken.current)
+        throw new Error('현재 변경을 먼저 저장하세요.')
+      const nextProject = await api.restorePoint(source, id)
+      if (epoch !== version.current) return
+      try {
+        await reloadWorkspace(nextProject)
+      } catch (e) {
+        markFailed(new api.ClientError('복원한 프로젝트를 다시 열어주세요.', 409))
+        throw e
+      }
+      notify('저장 지점을 복원했습니다. 복원 전 상태도 남아 있습니다.')
+    },
+    [markFailed, notify, reloadWorkspace],
+  )
+
+  const persist = useCallback(
+    async (title: string, state: Workspace) => {
+      if (broken.current) throw new Error(broken.current)
+      const epoch = version.current
+      await save.current
+      if (epoch !== version.current || broken.current) throw new Error('현재 작업을 먼저 확인하세요.')
+      if (creatingEpoch.current === epoch) throw new Error('이미 프로젝트를 저장하고 있습니다.')
+      let p: Project
+      creatingEpoch.current = epoch
+      creatingSet(true)
+      try {
+        p = await api.create(title, state)
+      } finally {
+        if (creatingEpoch.current === epoch) {
+          creatingEpoch.current = -1
+          creatingSet(false)
+        }
+      }
+      if (epoch !== version.current) throw new Error('새 프로젝트는 내 프로젝트에서 확인하세요.')
+      const original = current.current
+      loadProject(p)
+      if (original && localRef.current.has(original.id)) discardLocal(original.id)
+      register(p)
+      nav('p/' + p.id)
+      setPage('workspace')
+      return p
+    },
+    [discardLocal, loadProject, register],
+  )
+
+  const clearAccount = useCallback(() => {
+    token.current++
+    opening.current?.abort()
+    localRef.current.clear()
+    setLocals([])
+    loadProject(undefined)
+    setDraft('')
+    setRequested(undefined)
+    focusResult(undefined)
+    setProjects([])
+    setPreferences([])
+    knownConnections.current = noOptions
+    saveOnLogin.current = undefined
+    setOptions(noOptions)
+    setSettings(defaultSettings())
+    setIdentity((i) => i + 1)
+    setPage('home')
+    setToast('')
+    show(undefined)
+    busy(false)
+    history.replaceState(null, '', '#home')
+  }, [loadProject])
+
   useEffect(() => {
     const disconnect = () => setOnline(false)
     const reconnect = () => {
@@ -339,303 +723,32 @@ export function useWorkbench() {
       removeEventListener('offline', disconnect)
       removeEventListener('online', reconnect)
     }
-  }, [session])
-  useEffect(() => {
-    if (!creating && !saving && !unsaved && !locals.length) return
-    const beforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault()
-      e.returnValue = ''
-    }
-    window.addEventListener('beforeunload', beforeUnload)
-    return () => window.removeEventListener('beforeunload', beforeUnload)
-  }, [creating, saving, unsaved, locals.length])
-  function receive(job: api.RunUpdate) {
-    if (job.projectId !== current.current?.id) return
-    setJobs((list) => api.mergeUpdate(list, job))
-  }
+  }, [session, clearAccount, bootstrap, safe, retrySave])
 
-  async function hydrate(tickets: Iterable<string | undefined>) {
-    const projectId = current.current?.id
-    if (!projectId) return
-    const map = detailsInFlight.current
-    const needed = new Set(tickets)
-    const missing = jobs.filter((j) => j.deferred && needed.has(ticketOf(j)))
-    const pending = missing.filter((j) => !map.has(j.id))
-    if (pending.length) {
-      const promise = api
-        .details(pending, new Set(pending.map(ticketOf)))
-        .then((full) => {
-          if (projectId === current.current?.id) setJobs((rows) => api.mergeJobs(rows, full))
-        })
-        .finally(() => {
-          for (const j of pending) if (map.get(j.id) === promise) map.delete(j.id)
-        })
-      for (const j of pending) map.set(j.id, promise)
-    }
-    await Promise.all(missing.map((j) => map.get(j.id)))
-    if (projectId !== current.current?.id) throw new Error('프로젝트가 바뀌어 불러오기를 멈췄습니다.')
-  }
-  useEffect(() => {
-    const map = watchers.current
-    const running = jobs.filter(isActive)
-    activeJobs.current = running
-    // Leave two HTTP/1.1 connections free for navigation and cancellation.
-    const streams = running.slice(0, 4)
-    for (const [id, stream] of map)
-      if (!streams.some((r) => r.id === id)) {
-        stream.close()
-        map.delete(id)
-      }
-    for (const r of streams) if (!map.has(r.id)) map.set(r.id, api.watch(r.id, receive))
-  }, [jobs])
-  useEffect(() => {
-    let pending = false
-    const timer = setInterval(async () => {
-      if (pending) return
-      pending = true
-      try {
-        const active = activeJobs.current.filter((j) => isActive(j) && !watchers.current.get(j.id)?.healthy())
-        for (let i = 0; i < active.length; i += 2) {
-          if (current.current?.id !== active[i].projectId) break
-          await Promise.all(
-            active.slice(i, i + 2).map((r) =>
-              api
-                .progress(r.id)
-                .then(receive)
-                .catch(() => {}),
-            ),
-          )
-        }
-      } finally {
-        pending = false
-      }
-    }, 8500)
-    return () => clearInterval(timer)
-  }, [])
-
-  function rememberProject(info: ProjectInfo) {
-    setProjects((list) =>
-      [info, ...list.filter((m) => m.id !== info.id)].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    )
-  }
-  function register(p: Project) {
-    const { state: _, ...info } = p
-    rememberProject(info)
-  }
-  function markFailed(e: unknown) {
-    const problem = failText(e)
-    broken.current = problem
-    if (e instanceof api.ClientError && e.status === 409) setConflict(true)
-    interrupted.current =
-      !(e instanceof api.ClientError) &&
-      (e instanceof TypeError ||
-        !navigator.onLine ||
-        (e instanceof DOMException && e.name === 'TimeoutError'))
-    if (interrupted.current) setOnline(false)
-    setUnsaved(problem)
-  }
-  async function deliver(next: Project, epoch: number) {
-    if (epoch !== version.current || !base.current || next.id !== base.current.id)
-      throw new Error('저장할 프로젝트가 바뀌었습니다.')
-    // If only the response was lost, replay exactly that receipt before sending newer edits.
-    for (let step = 0; step < 2; step++) {
-      const saved: Project = base.current!
-      if (!outstanding.current && saved.state === next.state && saved.title === next.title) return
-      const attempt: { change: ReturnType<typeof api.mutation>; snapshot: Project } = outstanding.current ?? {
-        snapshot: next,
-        change: api.mutation(saved, next),
-      }
-      outstanding.current = attempt
-      const info = await api.update(attempt.snapshot.id, attempt.change)
-      if (epoch !== version.current || current.current?.id !== info.id)
-        throw new Error('저장할 프로젝트가 바뀌었습니다.')
-      const snapshot: Project = { ...attempt.snapshot, ...info }
-      base.current = snapshot
-      const latest = current.current
-      current.current =
-        latest.state === attempt.snapshot.state && latest.title === attempt.snapshot.title
-          ? snapshot
-          : { ...latest, revision: info.revision }
-      setProject(current.current)
-      outstanding.current = undefined
-      rememberProject(info)
+  const connectAccount = useCallback(
+    async (s: Session) => {
+      // Save only the exact guest snapshot the user approved before opening login.
+      const approved = saveOnLogin.current
+      saveOnLogin.current = undefined
+      if (sessionRef.current.user && sessionRef.current.user.id !== s.user?.id) clearAccount()
+      api.bindAccount(s.user?.id)
+      sessionSet(s)
+      show(undefined)
       setOnline(true)
-      if (attempt.snapshot === next || (next.state === snapshot.state && next.title === snapshot.title))
-        return
-    }
-  }
-  function checkSize(next: Project) {
-    if (snapshotBytes(next) > 6 * 1024 * 1024 - 1024)
-      throw new Error('작업 공간 용량을 초과합니다. 결과를 내보내거나 새 탐색을 시작하세요.')
-  }
-  async function update(change: Partial<Workspace> | ((s: Workspace) => Workspace), title?: string) {
-    const original = version.current
-    if (creatingEpoch.current === original)
-      throw new Error('사본을 저장하고 있습니다. 잠시 후 다시 시도하세요.')
-    while (binding.current) await binding.current
-    if (original !== version.current) throw new Error('프로젝트가 변경됐습니다.')
-    const p = current.current
-    if (!p) throw new Error('프로젝트를 열어주세요.')
-    if (broken.current) throw new Error(broken.current)
-    const state = typeof change === 'function' ? change(p.state) : patchWorkspace(p.state, change)
-    const next = { ...p, title: title ?? p.title, state, updatedAt: now() }
-    checkSize(next)
-    if (p.id.startsWith('guest/')) rememberLocal(next)
-    setProject(next)
-    current.current = next
-    if (p.id.startsWith('guest/')) return
-    const epoch = version.current
-    setSaving((i) => i + 1)
-    const pending = save.current
-      .then(async () => {
-        if (broken.current) throw new Error(broken.current)
-        try {
-          await deliver(next, epoch)
-        } catch (e) {
-          if (version.current === epoch) markFailed(e)
-          throw e
-        }
-      })
-      .finally(() => {
-        if (version.current === epoch) setSaving((i) => Math.max(0, i - 1))
-      })
-    save.current = pending.catch(() => {})
-    return pending
-  }
-  async function retrySave() {
-    const epoch = version.current
-    if (recovering || conflict || retryEpoch.current === epoch) return
-    retryEpoch.current = epoch
-    recoveringSet(true)
-    try {
-      await save.current
-      const local = current.current
-      if (!local || version.current !== epoch) return
-      await deliver(local, epoch)
-      interrupted.current = false
-      broken.current = ''
-      setUnsaved('')
-      setConflict(false)
-      notify('이 탭의 변경을 저장했습니다.')
-    } catch (e) {
-      if (version.current === epoch) markFailed(e)
-      throw e
-    } finally {
-      if (retryEpoch.current === epoch) retryEpoch.current = -1
-      if (version.current === epoch) recoveringSet(false)
-    }
-  }
-  async function reloadWorkspace(p: Project) {
-    const epoch = version.current
-    const rows = await api.jobs(p.id, 'index')
-    const full = await api.details(rows, visibleTickets(p.state))
-    if (epoch !== version.current || current.current?.id !== p.id) return
-    loadProject(p, api.mergeJobs(rows, full))
-    register(p)
-    show(undefined)
-    setIdentity((v) => v + 1)
-    setOnline(true)
-  }
-  async function retainLocal() {
-    if (recovering || !current.current) return
-    const epoch = version.current
-    recoveringSet(true)
-    const local = current.current
-    try {
-      await save.current
-      if (version.current !== epoch) return
-      await api.savePoint(local, '충돌 사본 · ' + new Date().toLocaleString('ko-KR'), true)
-      if (version.current !== epoch) return
-      await reloadWorkspace(await api.get(local.id))
-      notify('내 변경을 저장 지점에 보관하고 최신 버전을 열었습니다.')
-    } finally {
-      if (version.current === epoch) recoveringSet(false)
-    }
-  }
-  async function restorePoint(id: string) {
-    const epoch = version.current
-    await save.current
-    const source = current.current
-    if (!source || epoch !== version.current || broken.current)
-      throw new Error('현재 변경을 먼저 저장하세요.')
-    const target = await api.restorePoint(source, id)
-    if (epoch !== version.current) return
-    try {
-      await reloadWorkspace(target)
-    } catch (e) {
-      markFailed(new api.ClientError('복원한 프로젝트를 다시 열어주세요.', 409))
-      throw e
-    }
-    notify('저장 지점을 복원했습니다. 복원 전 상태도 남아 있습니다.')
-  }
-  async function persist(title: string, state: Workspace) {
-    if (broken.current) throw new Error(broken.current)
-    const epoch = version.current
-    await save.current
-    if (epoch !== version.current || broken.current) throw new Error('현재 작업을 먼저 확인하세요.')
-    if (creatingEpoch.current === epoch) throw new Error('이미 프로젝트를 저장하고 있습니다.')
-    let p: Project
-    creatingEpoch.current = epoch
-    creatingSet(true)
-    try {
-      p = await api.create(title, state)
-    } finally {
-      if (creatingEpoch.current === epoch) {
-        creatingEpoch.current = -1
-        creatingSet(false)
+      await userData(s)
+      if (!current.current?.id.startsWith('guest/')) await refresh(s)
+      else if (s.user && approved && approved === current.current) {
+        await persist(approved.title, {
+          ...approved.state,
+          settings: selectDefault(approved.state.settings, knownConnections.current),
+        })
+        notify('내 프로젝트에 사본을 저장했습니다.')
       }
-    }
-    if (epoch !== version.current) throw new Error('새 프로젝트는 내 프로젝트에서 확인하세요.')
-    const original = current.current
-    loadProject(p)
-    if (original && localRef.current.has(original.id)) discardLocal(original.id)
-    register(p)
-    nav('p/' + p.id)
-    setPage('workspace')
-    return p
-  }
-  function clearAccount() {
-    token.current++
-    opening.current?.abort()
-    localRef.current.clear()
-    setLocals([])
-    loadProject(undefined)
-    setDraft('')
-    setRequested(undefined)
-    focusResult(undefined)
-    setProjects([])
-    setPreferences([])
-    knownConnections.current = noOptions
-    saveOnLogin.current = undefined
-    setOptions(noOptions)
-    setSettings(defaultSettings())
-    setIdentity((i) => i + 1)
-    setPage('home')
-    setToast('')
-    show(undefined)
-    busy(false)
-    history.replaceState(null, '', '#home')
-  }
-  async function connectAccount(s: Session) {
-    // Save only the exact guest snapshot the user approved before opening login.
-    const approved = saveOnLogin.current
-    saveOnLogin.current = undefined
-    if (session.user && session.user.id !== s.user?.id) clearAccount()
-    api.bindAccount(s.user?.id)
-    sessionSet(s)
-    show(undefined)
-    setOnline(true)
-    await userData(s)
-    if (!current.current?.id.startsWith('guest/')) await refresh(s)
-    else if (s.user && approved && approved === current.current) {
-      await persist(approved.title, {
-        ...approved.state,
-        settings: selectDefault(approved.state.settings, knownConnections.current),
-      })
-      notify('내 프로젝트에 사본을 저장했습니다.')
-    }
-  }
-  async function signOut() {
+    },
+    [clearAccount, notify, persist, refresh, userData],
+  )
+
+  const signOut = useCallback(async () => {
     if (
       localRef.current.size &&
       !window.confirm('로그아웃하면 이 탭에서 저장하지 않은 임시 비교가 모두 사라집니다. 로그아웃할까요?')
@@ -649,7 +762,8 @@ export function useWorkbench() {
     const next = await api.session()
     sessionSet(next)
     await userData(next)
-  }
+  }, [clearAccount, userData])
+
   useEffect(() => {
     if (!session.user) return
     const check = () => {
@@ -680,296 +794,416 @@ export function useWorkbench() {
       updates?.close()
       document.removeEventListener('visibilitychange', returning)
     }
-  }, [session])
-  async function saveSample() {
+  }, [session, clearAccount, safe, userData, notify, connections])
+
+  const saveSample = useCallback(async () => {
     const currentSample = current.current
     if (!currentSample?.id.startsWith('guest/')) return
-    if (!signed) {
+    if (!signedRef.current) {
       saveOnLogin.current = currentSample
       show('login')
       return
     }
     await persist(currentSample.title, {
       ...currentSample.state,
-      settings: selectDefault(currentSample.state.settings, options),
+      settings: selectDefault(currentSample.state.settings, optionsRef.current),
     })
     notify('내 프로젝트에 사본을 저장했습니다.')
-  }
-  function openMatch(item: ProjectMatch) {
-    if (!item || broken.current) {
-      if (broken.current) notify(broken.current)
-      return
-    }
-    show(undefined)
-    focusResult(item.roundId ? item : undefined)
-    nav('p/' + item.id)
-  }
-  async function openExample(sample: Sample) {
+  }, [notify, persist])
+
+  const openMatch = useCallback(
+    (item: ProjectMatch) => {
+      if (!item || broken.current) {
+        if (broken.current) notify(broken.current)
+        return
+      }
+      show(undefined)
+      focusResult(item.roundId ? item : undefined)
+      nav('p/' + item.id)
+    },
+    [notify],
+  )
+
+  const openExample = useCallback(async (sample: Sample) => {
     nav('guest/' + sample.id)
-  }
-  function cancelLogin() {
+  }, [])
+
+  const cancelLogin = useCallback(() => {
     saveOnLogin.current = undefined
     show(undefined)
-  }
-  async function fileProject(p: ProjectInfo, change: Parameters<typeof api.fileProject>[1]) {
-    const latest = await api.fileProject(p.id, change)
-    rememberProject(latest)
-    if (current.current?.id === p.id) {
-      if (latest.bucket === 'trash') {
-        loadProject(undefined)
-        nav('projects')
-      } else {
-        current.current = { ...current.current, starred: latest.starred, bucket: latest.bucket }
-        setProject(current.current)
-      }
-    }
-    return latest
-  }
-  async function removeProject(id: string) {
-    await save.current
-    const p = current.current
-    if (!p || p.id !== id || broken.current) throw new Error('현재 변경을 먼저 확인하세요.')
-    await fileProject(p, { bucket: 'trash', revision: p.revision })
-    notify('휴지통으로 이동했습니다. 내 프로젝트에서 복원할 수 있습니다.')
-    show(undefined)
-  }
-  async function purgeProject(p: ProjectInfo) {
-    if (p.bucket !== 'trash') throw new Error('휴지통에서만 영구 삭제할 수 있습니다.')
-    await api.remove(p)
-    setProjects((list) => list.filter((item) => item.id !== p.id))
-    notify('프로젝트를 영구 삭제했습니다.')
-  }
-  async function submitExecution(projectId: string, candidateId: string, request: ExecutionRequest) {
-    if (
-      binding.current ||
-      broken.current ||
-      !projectId ||
-      projectId.startsWith('guest/') ||
-      current.current?.id !== projectId
-    )
-      throw new Error('프로젝트 상태와 진행 중인 저장을 확인하세요.')
-    const epoch = version.current
-    setSaving((n) => n + 1)
-    const pending = save.current.then(async () => {
-      const p = base.current
-      if (
-        !p ||
-        p.id !== projectId ||
-        epoch !== version.current ||
-        broken.current ||
-        p.state !== current.current?.state
-      )
-        throw new Error('현재 변경을 먼저 저장하세요.')
-      const link = { candidateId, revision: p.revision }
-      const payload = { ...request, binding: link }
-      const state = bindExecution(p.state, payload)
-      if (!state) throw new Error('실행할 후보를 다시 확인하세요.')
-      // Only the server can commit this transition. A missing response triggers a read, never a new run.
-      let job: Job
-      try {
-        job = await api.submit(projectId, payload)
-      } catch (e) {
-        if (e instanceof api.ClientError && e.status >= 400 && e.status < 500) {
-          if (e.code === 'REVISION_CONFLICT' && version.current === epoch) markFailed(e)
-          throw e
+  }, [])
+
+  const fileProject = useCallback(
+    async (p: ProjectInfo, change: Parameters<typeof api.fileProject>[1]) => {
+      const latest = await api.fileProject(p.id, change)
+      rememberProject(latest)
+      if (current.current?.id === p.id) {
+        if (latest.bucket === 'trash') {
+          loadProject(undefined)
+          nav('projects')
+        } else {
+          current.current = { ...current.current, starred: latest.starred, bucket: latest.bucket }
+          setProject(current.current)
         }
-        const index = await api.jobs(projectId, 'index')
-        const full = await api.details(index, new Set([payload.ticket]))
-        const registered = full.find((r) => ticketOf(r) === payload.ticket)
-        if (!registered)
-          throw new Error(
-            '실행 등록을 확인하지 못했습니다. 실행 기록을 확인하세요. 자동으로 재전송하지 않습니다.',
-          )
-        job = registered
       }
-      if (version.current !== epoch || current.current?.id !== projectId)
-        throw new Error('작업 공간이 변경됐습니다.')
-      const bound = job.payload.binding as ExecutionRequest['binding']
+      return latest
+    },
+    [loadProject, rememberProject],
+  )
+
+  const removeProject = useCallback(
+    async (id: string) => {
+      await save.current
+      const p = current.current
+      if (!p || p.id !== id || broken.current) throw new Error('현재 변경을 먼저 확인하세요.')
+      await fileProject(p, { bucket: 'trash', revision: p.revision })
+      notify('휴지통으로 이동했습니다. 내 프로젝트에서 복원할 수 있습니다.')
+      show(undefined)
+    },
+    [fileProject, notify],
+  )
+
+  const purgeProject = useCallback(
+    async (p: ProjectInfo) => {
+      if (p.bucket !== 'trash') throw new Error('휴지통에서만 영구 삭제할 수 있습니다.')
+      await api.remove(p)
+      setProjects((list) => list.filter((item) => item.id !== p.id))
+      notify('프로젝트를 영구 삭제했습니다.')
+    },
+    [notify],
+  )
+
+  const submitExecution = useCallback(
+    async (projectId: string, candidateId: string, request: ExecutionRequest) => {
       if (
-        job.projectId !== projectId ||
-        ticketOf(job) !== payload.ticket ||
-        job.payload.kind !== request.kind ||
-        bound?.revision !== p.revision ||
-        bound.candidateId !== candidateId
-      ) {
-        throw new Error('요청과 등록한 실행의 버전을 확인할 수 없습니다. 새로고침 후 실행 기록을 확인하세요.')
-      }
-      const committed = { ...current.current, state, revision: p.revision + 1, updatedAt: job.createdAt }
-      base.current = committed
-      current.current = committed
-      setProject(committed)
-      register(committed)
+        binding.current ||
+        broken.current ||
+        !projectId ||
+        projectId.startsWith('guest/') ||
+        current.current?.id !== projectId
+      )
+        throw new Error('프로젝트 상태와 진행 중인 저장을 확인하세요.')
+      const epoch = version.current
+      setSaving((n) => n + 1)
+      const pending = save.current.then(async () => {
+        const p = base.current
+        if (
+          !p ||
+          p.id !== projectId ||
+          epoch !== version.current ||
+          broken.current ||
+          p.state !== current.current?.state
+        )
+          throw new Error('현재 변경을 먼저 저장하세요.')
+        const link = { candidateId, revision: p.revision }
+        const payload = { ...request, binding: link }
+        const state = bindExecution(p.state, payload)
+        if (!state) throw new Error('실행할 후보를 다시 확인하세요.')
+        // Only the server can commit this transition. A missing response triggers a read, never a new run.
+        let job: Job
+        try {
+          job = await api.submit(projectId, payload)
+        } catch (e) {
+          if (e instanceof api.ClientError && e.status >= 400 && e.status < 500) {
+            if (e.code === 'REVISION_CONFLICT' && version.current === epoch) markFailed(e)
+            throw e
+          }
+          const index = await api.jobs(projectId, 'index')
+          const full = await api.details(index, new Set([payload.ticket]))
+          const registered = full.find((r) => ticketOf(r) === payload.ticket)
+          if (!registered)
+            throw new Error(
+              '실행 등록을 확인하지 못했습니다. 실행 기록을 확인하세요. 자동으로 재전송하지 않습니다.',
+            )
+          job = registered
+        }
+        if (version.current !== epoch || current.current?.id !== projectId)
+          throw new Error('작업 공간이 변경됐습니다.')
+        const bound = job.payload.binding as ExecutionRequest['binding']
+        if (
+          job.projectId !== projectId ||
+          ticketOf(job) !== payload.ticket ||
+          job.payload.kind !== request.kind ||
+          bound?.revision !== p.revision ||
+          bound.candidateId !== candidateId
+        ) {
+          throw new Error(
+            '요청과 등록한 실행의 버전을 확인할 수 없습니다. 새로고침 후 실행 기록을 확인하세요.',
+          )
+        }
+        const committed = { ...current.current, state, revision: p.revision + 1, updatedAt: job.createdAt }
+        base.current = committed
+        current.current = committed
+        setProject(committed)
+        register(committed)
+        receive(job)
+        return job
+      })
+      const barrier = pending
+        .then(
+          () => {},
+          () => {},
+        )
+        .finally(() => {
+          if (epoch === version.current) {
+            binding.current = undefined
+            setSaving((n) => Math.max(0, n - 1))
+          }
+        })
+      binding.current = barrier
+      save.current = barrier
+      return pending
+    },
+    [markFailed, receive, register],
+  )
+
+  const submit = useCallback(
+    async (p: Payload, id?: string) => {
+      const targetId = id ?? current.current?.id
+      if (!targetId || targetId.startsWith('guest/')) throw new Error('내 프로젝트에 저장해 주세요.')
+      const job = await api.submit(targetId, p)
       receive(job)
       return job
-    })
-    const barrier = pending
-      .then(
-        () => {},
-        () => {},
-      )
-      .finally(() => {
-        if (epoch === version.current) {
-          binding.current = undefined
-          setSaving((n) => Math.max(0, n - 1))
-        }
-      })
-    binding.current = barrier
-    save.current = barrier
-    return pending
-  }
-  async function submit(p: Payload, id?: string) {
-    const target = id ?? current.current?.id
-    if (!target || target.startsWith('guest/')) throw new Error('내 프로젝트에 저장해 주세요.')
-    const job = await api.submit(target, p)
-    receive(job)
-    return job
-  }
-  async function cancel(job: Job) {
-    receive(await api.cancel(job.id))
-  }
-  async function launch(payloads: Payload[], id: string) {
-    const tickets = payloads.map((p) => p.ticket)
-    record((list) => [...new Set([...list, ...tickets])])
-    try {
-      const submitted = await Promise.allSettled(payloads.map((p) => submit(p, id)))
-      if (current.current?.id !== id) return submitted
-      const accepted = new Set(
-        submitted.flatMap((r) => (r.status === 'fulfilled' ? [ticketOf(r.value)] : [])),
-      )
-      const failures: Record<string, string> = {}
-      if (submitted.some((v) => v.status === 'rejected')) {
-        // The server may already have accepted a request whose HTTP response was lost.
-        try {
-          const index = await api.jobs(id, 'index')
-          const recent = await api.details(index, new Set(tickets))
-          recent.forEach((j) => {
-            receive(j)
-            accepted.add(ticketOf(j))
+    },
+    [receive],
+  )
+
+  const cancel = useCallback(
+    async (job: Job) => {
+      receive(await api.cancel(job.id))
+    },
+    [receive],
+  )
+
+  const launch = useCallback(
+    async (payloads: Payload[], id: string) => {
+      const tickets = payloads.map((p) => p.ticket)
+      record((list) => [...new Set([...list, ...tickets])])
+      try {
+        const submitted = await Promise.allSettled(payloads.map((p) => submit(p, id)))
+        if (current.current?.id !== id) return submitted
+        const accepted = new Set(
+          submitted.flatMap((r) => (r.status === 'fulfilled' ? [ticketOf(r.value)] : [])),
+        )
+        const failures: Record<string, string> = {}
+        if (submitted.some((v) => v.status === 'rejected')) {
+          // The server may already have accepted a request whose HTTP response was lost.
+          try {
+            const index = await api.jobs(id, 'index')
+            const recent = await api.details(index, new Set(tickets))
+            recent.forEach((j) => {
+              receive(j)
+              accepted.add(ticketOf(j))
+            })
+          } catch {}
+          submitted.forEach((r, i) => {
+            const k = payloads[i].ticket
+            if (r.status === 'rejected' && !accepted.has(k)) failures[k] = failText(r.reason)
           })
-        } catch {}
-        submitted.forEach((r, i) => {
-          const k = payloads[i].ticket
-          if (r.status === 'rejected' && !accepted.has(k)) failures[k] = failText(r.reason)
-        })
+        }
+        if (current.current?.id === id) {
+          await update((s) => acknowledge(s, [...accepted], failures))
+          if (Object.keys(failures).length) notify([...new Set(Object.values(failures))].join(' · '))
+        }
+        return submitted
+      } finally {
+        record((list) => list.filter((k) => !tickets.includes(k)))
       }
-      if (current.current?.id === id) {
-        await update((s) => acknowledge(s, [...accepted], failures))
-        if (Object.keys(failures).length) notify([...new Set(Object.values(failures))].join(' · '))
+    },
+    [notify, receive, submit, update],
+  )
+
+  const recover = useCallback(
+    async (ticket: string) => {
+      const p = current.current
+      if (!p || sendingRef.current.includes(ticket)) return
+      const index = await api.jobs(p.id, 'index')
+      const request = p.state.unconfirmed?.find((d) => d.targets.some((t) => t.ticket === ticket))
+      const wanted = visibleTickets(p.state)
+      for (const id of request?.parentIds ?? []) {
+        const t = p.state.rounds.flatMap((r) => r.candidates).find((c) => c.id === id)?.ticket
+        if (t) wanted.add(t)
       }
-      return submitted
-    } finally {
-      record((list) => list.filter((k) => !tickets.includes(k)))
-    }
-  }
-  async function recover(ticket: string) {
-    const p = current.current
-    if (!p || sending.includes(ticket)) return
-    const index = await api.jobs(p.id, 'index')
-    const request = p.state.unconfirmed?.find((d) => d.targets.some((t) => t.ticket === ticket))
-    const wanted = visibleTickets(p.state)
-    for (const id of request?.parentIds ?? []) {
-      const t = p.state.rounds.flatMap((r) => r.candidates).find((c) => c.id === id)?.ticket
-      if (t) wanted.add(t)
-    }
-    wanted.add(ticket)
-    const full = await api.details(index, wanted)
-    if (current.current?.id !== p.id) return
-    const list = api.mergeJobs(index, full)
-    setJobs((rows) => api.mergeJobs(rows, list))
-    if (list.some((j) => ticketOf(j) === ticket)) {
-      await update((s) => acknowledge(s, [ticket]))
-      return
-    }
-    const original = dispatchFor(p.state, list, ticket)
-    await launch([original], p.id)
-  }
-  function home(prompt = '') {
+      wanted.add(ticket)
+      const full = await api.details(index, wanted)
+      if (current.current?.id !== p.id) return
+      const list = api.mergeJobs(index, full)
+      setJobs((rows) => api.mergeJobs(rows, list))
+      if (list.some((j) => ticketOf(j) === ticket)) {
+        await update((s) => acknowledge(s, [ticket]))
+        return
+      }
+      const original = dispatchFor(p.state, list, ticket)
+      await launch([original], p.id)
+    },
+    [launch, update],
+  )
+
+  const home = useCallback((prompt = '') => {
     setDraft(prompt)
     pulse((n) => n + 1)
     nav('home')
     show(undefined)
-    if (compact) toggle(false)
-  }
-  function ask(query: string) {
-    setRequested(query)
-    home(query)
-  }
-  async function newBlank(title = '새 프로젝트') {
-    if (!signed) return show('login')
-    await persist(title, empty(selectDefault(settings, options)))
-  }
-  return {
-    signed,
-    online,
-    loaded,
-    cancelLogin,
-    identity,
-    sending,
-    recover,
-    hydrate,
-    session,
-    options,
-    projects,
-    project,
-    jobs,
-    page,
-    loading,
-    toast,
-    notify,
-    problem,
-    safe,
-    home,
-    openExample,
-    locals,
-    openLocal,
-    discardLocal,
-    openMatch,
-    target,
-    focusResult,
-    update,
-    persist,
-    submit,
-    submitExecution,
-    cancel,
-    launch,
-    saving,
-    creating,
-    unsaved,
-    setProjects,
-    show,
-    overlay,
-    sidebar,
-    toggle,
-    compact,
-    connectAccount,
-    signOut,
-    connections,
-    refreshProjects,
-    fileProject,
-    purgeProject,
-    removeProject,
-    retrySave,
-    retainLocal,
-    restorePoint,
-    conflict,
-    recovering,
-    newBlank,
-    saveSample,
-    preferences,
-    setPreferences,
-    settings,
-    setSettings,
-    draft,
-    setDraft,
-    requested,
-    ask,
-    homePulse,
-    current,
-  }
+    if (compactRef.current) toggle(false)
+  }, [])
+
+  const ask = useCallback(
+    (query: string) => {
+      setRequested(query)
+      home(query)
+    },
+    [home],
+  )
+
+  const newBlank = useCallback(
+    async (title = '새 프로젝트') => {
+      if (!signedRef.current) return show('login')
+      await persist(title, empty(selectDefault(settingsRef.current, optionsRef.current)))
+    },
+    [persist],
+  )
+
+  return useMemo(
+    () => ({
+      streams,
+      signed,
+      online,
+      loaded,
+      cancelLogin,
+      identity,
+      sending,
+      recover,
+      hydrate,
+      session,
+      options,
+      projects,
+      project,
+      jobs,
+      page,
+      loading,
+      toast,
+      notify,
+      problem,
+      safe,
+      home,
+      openExample,
+      locals,
+      openLocal,
+      discardLocal,
+      openMatch,
+      target,
+      focusResult,
+      update,
+      persist,
+      submit,
+      submitExecution,
+      cancel,
+      launch,
+      saving,
+      creating,
+      unsaved,
+      setProjects,
+      show,
+      overlay,
+      sidebar,
+      toggle,
+      compact,
+      connectAccount,
+      signOut,
+      connections,
+      refreshProjects,
+      fileProject,
+      purgeProject,
+      removeProject,
+      retrySave,
+      retainLocal,
+      restorePoint,
+      conflict,
+      recovering,
+      newBlank,
+      saveSample,
+      preferences,
+      setPreferences,
+      settings,
+      setSettings,
+      draft,
+      setDraft,
+      requested,
+      ask,
+      homePulse,
+      current,
+    }),
+    [
+      streams,
+      signed,
+      online,
+      loaded,
+      cancelLogin,
+      identity,
+      sending,
+      recover,
+      hydrate,
+      session,
+      options,
+      projects,
+      project,
+      jobs,
+      page,
+      loading,
+      toast,
+      notify,
+      problem,
+      safe,
+      home,
+      openExample,
+      locals,
+      openLocal,
+      discardLocal,
+      openMatch,
+      target,
+      update,
+      persist,
+      submit,
+      submitExecution,
+      cancel,
+      launch,
+      saving,
+      creating,
+      unsaved,
+      overlay,
+      sidebar,
+      compact,
+      connectAccount,
+      signOut,
+      connections,
+      refreshProjects,
+      fileProject,
+      purgeProject,
+      removeProject,
+      retrySave,
+      retainLocal,
+      restorePoint,
+      conflict,
+      recovering,
+      newBlank,
+      saveSample,
+      preferences,
+      settings,
+      draft,
+      requested,
+      homePulse,
+    ],
+  )
 }
+
 export type Controller = ReturnType<typeof useWorkbench>
 const Context = createContext<Controller | null>(null)
 export const useApp = () => useContext(Context)!
 export function AppContext({ value, children }: { value: Controller; children: ReactNode }) {
-  return <Context.Provider value={value}>{children}</Context.Provider>
+  return (
+    <StreamProvider store={value.streams}>
+      <Context.Provider value={value}>{children}</Context.Provider>
+    </StreamProvider>
+  )
 }
+export const AppProvider = AppContext

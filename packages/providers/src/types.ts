@@ -31,6 +31,11 @@ export interface ProviderInfo {
   pricing?: Pricing
 }
 
+export interface StructuredOutputSchema {
+  name: string
+  schema: Record<string, unknown>
+}
+
 export interface GenerationRequest {
   provider: string
   model?: string
@@ -40,6 +45,9 @@ export interface GenerationRequest {
   maxTokens?: number
   reasoning?: string
   onReasoningDelta?: (text: string) => void
+  schema?: StructuredOutputSchema
+  cachePrefix?: string
+  cacheKey?: string
 }
 
 export interface GenerationOptions {

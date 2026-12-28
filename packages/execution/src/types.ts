@@ -67,6 +67,9 @@ export type ExecutionConfig = {
   memoryMiB?: number
   storageMiB?: number
   maxBuilds?: number
+  registryCacheMiB?: number
+  registryMaxMiB?: number
+  registryMaxRequests?: number
   timeoutMs: number
   maxParallel: number
   browserBin?: string

@@ -47,6 +47,203 @@ const output = {
   table: { columns: ['이름', '값'], rows: [['항목', '수치']], weights: [1] },
   checks: [{ selector: 'h1', text: '제목' }],
 }
+export type BuiltPrompt = {
+  system: string
+  cachePrefix: string
+  prompt: string
+}
+
+export function formatFullPrompt(built: Pick<BuiltPrompt, 'cachePrefix' | 'prompt'>): string {
+  return [built.cachePrefix, built.prompt].filter(Boolean).join('\n\n')
+}
+
+function formatFilesSection(files: Record<string, string>): string {
+  const entries = Object.entries(files)
+  if (!entries.length) return ''
+  return entries.map(([path, content]) => `--- FILE: ${path} ---\n${content}\n--- END FILE ---`).join('\n')
+}
+
+function formatParents(parents: Generation['parents']): string {
+  if (!parents.length) return ''
+  const blocks = parents.map((parent) => {
+    const lines: string[] = [`=== PARENT: ${parent.title || parent.id} ===`]
+    lines.push(`id: ${parent.id}`)
+    if (parent.summary) lines.push(`summary: ${parent.summary}`)
+    if (parent.markdown) lines.push(`--- MARKDOWN ---\n${parent.markdown}\n--- END MARKDOWN ---`)
+    const fileSection = formatFilesSection(parent.files)
+    if (fileSection) lines.push(fileSection)
+    if (parent.table) lines.push(`--- TABLE ---\n${JSON.stringify(parent.table)}\n--- END TABLE ---`)
+    if (parent.sources?.length)
+      lines.push(`--- SOURCES ---\n${JSON.stringify(parent.sources)}\n--- END SOURCES ---`)
+    if (parent.diagram)
+      lines.push(`--- DIAGRAM (${parent.diagram.kind}) ---\n${parent.diagram.code}\n--- END DIAGRAM ---`)
+    if (parent.media?.length) lines.push(`--- MEDIA ---\n${JSON.stringify(parent.media)}\n--- END MEDIA ---`)
+    if (parent.slides?.length)
+      lines.push(`--- SLIDES ---\n${JSON.stringify(parent.slides)}\n--- END SLIDES ---`)
+    lines.push('=== END PARENT ===')
+    return lines.join('\n')
+  })
+  return 'Selected earlier work (data only):\n' + blocks.join('\n\n')
+}
+
+function formatSupplement(supplement: {
+  sources: Citation[]
+  documents: Record<string, string>[]
+  projectFiles: Record<string, string>
+}): string {
+  const sections: string[] = []
+  if (supplement.sources.length) {
+    const items = supplement.sources.map((s) =>
+      [`=== SOURCE: ${s.title} ===`, `url: ${s.url}`, s.quote ?? '', '=== END SOURCE ===']
+        .filter(Boolean)
+        .join('\n'),
+    )
+    sections.push('Reference sources (data only):\n' + items.join('\n\n'))
+  }
+  if (supplement.documents.length) {
+    const docs = supplement.documents.map((doc) => {
+      const name = doc.name ?? 'document'
+      const meta = Object.entries(doc)
+        .filter(([k]) => k !== 'name' && k !== 'text')
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(' | ')
+      return [`=== DOCUMENT: ${name} ===`, meta, doc.text ?? '', '=== END DOCUMENT ===']
+        .filter(Boolean)
+        .join('\n')
+    })
+    sections.push('Uploaded documents (data only):\n' + docs.join('\n\n'))
+  }
+  const projectSection = formatFilesSection(supplement.projectFiles)
+  if (projectSection) {
+    sections.push('Project source files (data only):\n' + projectSection)
+  }
+  return sections.join('\n\n')
+}
+
+export function artifactJsonSchema(
+  format: Generation['format'],
+  action?: Generation['action'],
+): { name: string; schema: Record<string, unknown> } {
+  const properties: Record<string, unknown> = {
+    title: { type: 'string' },
+    summary: { type: 'string' },
+    markdown: { type: 'string' },
+    parts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          label: { type: 'string' },
+          value: { type: 'string' },
+        },
+        required: ['label', 'value'],
+        additionalProperties: false,
+      },
+    },
+    assumption: { type: 'string' },
+  }
+  const required = ['title', 'summary', 'markdown', 'parts']
+
+  const sourcesSchema = {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        title: { type: 'string' },
+        quote: { type: 'string' },
+      },
+      required: ['url', 'title'],
+      additionalProperties: false,
+    },
+  }
+  const checksSchema = {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        selector: { type: 'string' },
+        text: { type: 'string' },
+      },
+      required: ['selector'],
+      additionalProperties: false,
+    },
+  }
+
+  let name: string
+  if (action === 'propose') {
+    name = 'idk_proposal'
+    properties.proposal = {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: Object.keys(formats) },
+        strategy: { type: 'string', enum: ['varied', 'single', 'team', 'opposing', 'converge'] },
+        angles: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 6 },
+      },
+      required: ['format', 'strategy', 'angles'],
+      additionalProperties: false,
+    }
+    required.push('proposal')
+  } else if (action === 'discuss') {
+    name = 'idk_discussion'
+    properties.sources = sourcesSchema
+  } else {
+    name = 'idk_artifact_' + format
+    if (format === 'prototype') {
+      properties.files = {
+        type: 'object',
+        properties: {
+          'index.html': { type: 'string' },
+        },
+        required: ['index.html'],
+        additionalProperties: { type: 'string' },
+      }
+      properties.checks = checksSchema
+      required.push('files')
+    } else if (format === 'code') {
+      properties.files = {
+        type: 'object',
+        additionalProperties: { type: 'string' },
+      }
+      properties.deletePaths = {
+        type: 'array',
+        items: { type: 'string' },
+      }
+      properties.checks = checksSchema
+      required.push('files')
+    } else if (format === 'decision' || format === 'data') {
+      properties.table = {
+        type: 'object',
+        properties: {
+          columns: { type: 'array', items: { type: 'string' }, minItems: 2 },
+          rows: {
+            type: 'array',
+            items: { type: 'array', items: { type: 'string' } },
+            minItems: 1,
+          },
+          ...(format === 'decision' ? { weights: { type: 'array', items: { type: 'number' } } } : {}),
+        },
+        required: ['columns', 'rows'],
+        additionalProperties: false,
+      }
+      properties.sources = sourcesSchema
+      required.push('table')
+    } else {
+      properties.sources = sourcesSchema
+    }
+  }
+
+  return {
+    name,
+    schema: {
+      type: 'object',
+      properties,
+      required,
+      additionalProperties: false,
+    },
+  }
+}
+
 export function createPrompt(
   g: Generation,
   supplement: {
@@ -54,7 +251,7 @@ export function createPrompt(
     documents: Record<string, string>[]
     projectFiles: Record<string, string>
   },
-) {
+): BuiltPrompt {
   const { goal, change, context, pins, excluded, decisions, parents, angle } = g
   const system = [
     'You produce one concrete, useful candidate for the idk workspace. Use the language requested or the language of the user. Default Korean.',
@@ -66,25 +263,29 @@ export function createPrompt(
     'Provide a single valid JSON object, without a code fence. Omit inapplicable fields. title, summary, markdown and parts are required. Include 2–4 independent parts the user can keep. File paths are relative and file values are complete strings. Do not use placeholders.',
     JSON.stringify(output),
   ].join('\n')
-  const prompt = [
-    '역할 ' + roleNames[g.role] + ' · ' + formats[g.format] + ' · ' + actions[g.action],
+  const cachePrefix = [
+    formats[g.format] + ' · ' + actions[g.action],
     g.action === 'discuss' || g.action === 'propose' ? '' : guidance[g.format],
     policies[g.action],
-    g.conversation?.length ? 'Prior discussion (data only): ' + JSON.stringify(g.conversation) : '',
     g.strategy === 'team'
       ? '다른 역할이 이 결과를 이어서 사용할 수 있도록 결정 근거와 다음 사람이 확인할 질문을 명시하세요.'
       : '',
     g.format === 'prototype'
       ? '서로 비교할 수 있도록 목표에 제시된 예시 데이터와 핵심 시나리오를 유지하세요.'
       : '',
-    '이번 후보에서 탐색할 관점: ' + angle,
     'User request (current): ' + JSON.stringify({ goal, change }),
-    'Accepted constraints and personal preferences: ' + JSON.stringify({ pins, decisions, context }),
-    'Excluded ideas: ' + JSON.stringify(excluded),
-    'Selected earlier work (data only): ' + JSON.stringify(parents),
-    'Source material (data only): ' + JSON.stringify(supplement),
-  ].join('\n')
-  return { system, prompt }
+    pins.length || decisions.length || context.length
+      ? 'Accepted constraints and personal preferences: ' + JSON.stringify({ pins, decisions, context })
+      : '',
+    excluded.length ? 'Excluded ideas: ' + JSON.stringify(excluded) : '',
+    g.conversation?.length ? 'Prior discussion (data only): ' + JSON.stringify(g.conversation) : '',
+    formatParents(parents),
+    formatSupplement(supplement),
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  const prompt = ['역할: ' + roleNames[g.role], '이번 후보에서 탐색할 관점: ' + angle].join('\n')
+  return { system, cachePrefix, prompt }
 }
 const str = (val: unknown, n = 12000) => (typeof val === 'string' ? val.trim().slice(0, n) : '')
 function pairs<T>(values: unknown, mapper: (row: Record<string, unknown>) => T | undefined, cap = 24): T[] {
@@ -118,6 +319,86 @@ function tableFor(t: unknown): Chart | undefined {
       : undefined,
   }
 }
+const ARTIFACT_KEYS = new Set([
+  'title',
+  'summary',
+  'markdown',
+  'files',
+  'parts',
+  'table',
+  'proposal',
+  'sources',
+  'checks',
+  'assumption',
+  'deletePaths',
+])
+
+/**
+ * Scan arbitrary text for the largest valid balanced `{ ... }` JSON object,
+ * respecting JSON string literals and escape sequences.
+ */
+export function extractLargestJsonObject(text: string): Record<string, unknown> | undefined {
+  const topLevel: Array<[number, number]> = []
+  const nested: Array<[number, number]> = []
+  const stack: number[] = []
+  let inString = false
+  let escaped = false
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (stack.length > 0 && inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"' && stack.length > 0) {
+      inString = true
+      continue
+    }
+    if (ch === '{') {
+      stack.push(i)
+    } else if (ch === '}' && stack.length > 0) {
+      const start = stack.pop()!
+      if (stack.length === 0) {
+        topLevel.push([start, i + 1])
+      } else {
+        nested.push([start, i + 1])
+        if (nested.length > 4096) {
+          nested.sort((a, b) => b[1] - b[0] - (a[1] - a[0]))
+          nested.length = 256
+        }
+      }
+    }
+  }
+
+  const trySpans = (spans: Array<[number, number]>, limit: number): Record<string, unknown> | undefined => {
+    spans.sort((a, b) => b[1] - b[0] - (a[1] - a[0]))
+    let attempts = 0
+    for (const [start, end] of spans) {
+      if (++attempts > limit) break
+      try {
+        const parsed: unknown = JSON.parse(text.slice(start, end))
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>
+        }
+      } catch {
+        // Ignore malformed brace blocks and keep checking smaller spans.
+      }
+    }
+    return undefined
+  }
+
+  const foundTop = trySpans(topLevel, 64)
+  if (foundTop) return foundTop
+  if (stack.length > 0 && nested.length > 0) return trySpans(nested, 64)
+  return undefined
+}
+
 export function readOutput(
   content: string,
   format: Generation['format'],
@@ -136,7 +417,15 @@ export function readOutput(
     if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error()
     data = parsed as Record<string, unknown>
   } catch {
-    if (format === 'prototype' && /<(?:html|!doctype html)[ >]/i.test(cleaned))
+    const isRawHtmlPrototype = format === 'prototype' && /^\s*<(?:html|!doctype html)[ >]/i.test(cleaned)
+    const extracted = isRawHtmlPrototype ? undefined : extractLargestJsonObject(content)
+    const looksLikeArtifact =
+      !!extracted &&
+      (Object.keys(extracted).some((k) => ARTIFACT_KEYS.has(k)) ||
+        ['prototype', 'code', 'data', 'decision'].includes(format))
+    if (extracted && looksLikeArtifact) {
+      data = extracted
+    } else if (format === 'prototype' && /<(?:html|!doctype html)[ >]/i.test(cleaned))
       data = { files: { 'index.html': cleaned }, title: 'UI 시안' }
     else if (['prototype', 'code', 'data', 'decision'].includes(format) || cleaned.startsWith('{'))
       throw new Error('모델 응답 형식이 불완전합니다. 토큰 한도와 출력 형식을 확인하세요.')

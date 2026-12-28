@@ -1,8 +1,9 @@
 import type { Generation, GenerationOptions } from './types.ts'
-import { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_TTFB_TIMEOUT_MS } from './config.ts'
+import { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_TTFB_TIMEOUT_MS, capabilitiesFor } from './config.ts'
 import {
   ProviderError,
   Result,
+  combinedPrompt,
   httpError,
   imageURL,
   jsonResponse,
@@ -22,8 +23,150 @@ export interface HttpTimeouts {
   idleTimeoutMs?: number
 }
 
+const GEMINI_SCHEMA_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object'])
+
+function resolveLocalRef(ref: string, root: Record<string, unknown>): Record<string, unknown> | undefined {
+  const match = /^#\/(\$defs|definitions)\/([^/]+)$/.exec(ref)
+  if (!match) return undefined
+  const defs = root[match[1]]
+  if (!defs || typeof defs !== 'object' || Array.isArray(defs)) return undefined
+  const target = (defs as Record<string, unknown>)[match[2]]
+  return target && typeof target === 'object' && !Array.isArray(target)
+    ? (target as Record<string, unknown>)
+    : undefined
+}
+
+/**
+ * Sanitize a standard JSON Schema into the OpenAPI 3.0 Schema subset accepted by
+ * Gemini's `generationConfig.responseSchema` (strips `additionalProperties`, `$schema`,
+ * `$defs`, unsupported validation keywords, and converts nullable/oneOf/const cleanly).
+ */
+export function sanitizeGeminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const visit = (
+    node: Record<string, unknown>,
+    depth: number,
+    seenRefs: Set<string>,
+  ): Record<string, unknown> => {
+    if (depth > 32) return {}
+    if (typeof node.$ref === 'string') {
+      if (seenRefs.has(node.$ref)) return {}
+      const resolved = resolveLocalRef(node.$ref, schema)
+      if (resolved) {
+        const nextSeen = new Set(seenRefs)
+        nextSeen.add(node.$ref)
+        return visit(resolved, depth + 1, nextSeen)
+      }
+    }
+
+    const out: Record<string, unknown> = {}
+
+    if (typeof node.type === 'string') {
+      if (GEMINI_SCHEMA_TYPES.has(node.type)) out.type = node.type
+    } else if (Array.isArray(node.type)) {
+      const types = node.type.filter((t): t is string => typeof t === 'string')
+      if (types.includes('null')) out.nullable = true
+      const nonNull = types.filter((t) => t !== 'null' && GEMINI_SCHEMA_TYPES.has(t))
+      if (nonNull.length === 1) out.type = nonNull[0]
+      else if (nonNull.length > 1) out.anyOf = nonNull.map((t) => ({ type: t }))
+    }
+
+    if (typeof node.const === 'string') {
+      if (!out.type) out.type = 'string'
+      out.enum = [node.const]
+    }
+
+    for (const key of ['format', 'title', 'description', 'pattern'] as const) {
+      if (typeof node[key] === 'string') out[key] = node[key]
+    }
+    if (typeof node.nullable === 'boolean') out.nullable = node.nullable
+    if (Array.isArray(node.enum)) {
+      const vals = node.enum.filter((v): v is string => typeof v === 'string')
+      if (vals.length) {
+        out.enum = vals
+        if (!out.type) out.type = 'string'
+      }
+    }
+    for (const key of [
+      'minItems',
+      'maxItems',
+      'minLength',
+      'maxLength',
+      'minProperties',
+      'maxProperties',
+      'minimum',
+      'maximum',
+    ] as const) {
+      if (typeof node[key] === 'number' && Number.isFinite(node[key])) out[key] = node[key]
+    }
+    if (Array.isArray(node.propertyOrdering)) {
+      const ordering = node.propertyOrdering.filter((v): v is string => typeof v === 'string')
+      if (ordering.length) out.propertyOrdering = ordering
+    }
+
+    const union = Array.isArray(node.anyOf) ? node.anyOf : Array.isArray(node.oneOf) ? node.oneOf : undefined
+    if (union) {
+      let hasNull = false
+      const branches: Record<string, unknown>[] = []
+      for (const entry of union) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+        const branch = entry as Record<string, unknown>
+        if (branch.type === 'null') {
+          hasNull = true
+          continue
+        }
+        const sanitized = visit(branch, depth + 1, seenRefs)
+        if (Object.keys(sanitized).length) branches.push(sanitized)
+      }
+      if (hasNull) out.nullable = true
+      if (branches.length === 1 && !out.type && !out.anyOf) {
+        Object.assign(out, branches[0], hasNull ? { nullable: true } : {})
+      } else if (branches.length > 0 && !out.anyOf) {
+        out.anyOf = branches
+      }
+    }
+
+    if (node.items && typeof node.items === 'object' && !Array.isArray(node.items)) {
+      out.items = visit(node.items as Record<string, unknown>, depth + 1, seenRefs)
+    }
+
+    if (node.properties && typeof node.properties === 'object' && !Array.isArray(node.properties)) {
+      const props: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(node.properties as Record<string, unknown>)) {
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          props[k] = visit(v as Record<string, unknown>, depth + 1, seenRefs)
+        }
+      }
+      if (Object.keys(props).length > 0) {
+        out.properties = props
+        if (Array.isArray(node.required)) {
+          const req = node.required.filter(
+            (r): r is string => typeof r === 'string' && Object.hasOwn(props, r),
+          )
+          if (req.length) out.required = req
+        }
+      }
+    }
+
+    return out
+  }
+  return visit(schema, 0, new Set())
+}
+
 function remote(connection: Connection, request: Input, includeStreamOptions: boolean) {
-  const { provider, model, system, prompt, images = [], maxTokens = 8192, reasoning } = request
+  const {
+    provider,
+    model,
+    system,
+    prompt,
+    cachePrefix,
+    cacheKey,
+    schema,
+    images = [],
+    maxTokens = 8192,
+    reasoning,
+  } = request
+  const caps = capabilitiesFor(provider)
+  const userPrompt = combinedPrompt(request)
   const headers = new Headers({ Accept: 'text/event-stream', 'Content-Type': 'application/json' })
   const key = connection.apiKey
   let path: string
@@ -33,21 +176,26 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
     path = '/messages'
     headers.set('x-api-key', key!)
     headers.set('anthropic-version', '2023-06-01')
+    const imageBlocks = images.map(({ mimeType: media_type, data }) => ({
+      type: 'image',
+      source: { type: 'base64', media_type, data },
+    }))
+    const userContent = cachePrefix
+      ? [
+          { type: 'text', text: cachePrefix, cache_control: { type: 'ephemeral' } },
+          { type: 'text', text: prompt },
+          ...imageBlocks,
+        ]
+      : [...imageBlocks, { type: 'text', text: prompt }]
     payload = {
       model,
       stream: true,
       max_tokens: maxTokens,
-      system,
+      ...(system ? { system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] } : {}),
       messages: [
         {
           role: 'user',
-          content: [
-            ...images.map(({ mimeType: media_type, data }) => ({
-              type: 'image',
-              source: { type: 'base64', media_type, data },
-            })),
-            { type: 'text', text: prompt },
-          ],
+          content: userContent,
         },
       ],
       ...(reasoning ? { output_config: { effort: reasoning } } : {}),
@@ -58,11 +206,17 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
     payload = {
       ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
       contents: [
-        { role: 'user', parts: [...images.map((inlineData) => ({ inlineData })), { text: prompt }] },
+        { role: 'user', parts: [...images.map((inlineData) => ({ inlineData })), { text: userPrompt }] },
       ],
       generationConfig: {
         maxOutputTokens: maxTokens,
         ...(reasoning ? { thinkingConfig: { thinkingLevel: reasoning.toUpperCase() } } : {}),
+        ...(schema && caps.structuredOutput
+          ? {
+              responseMimeType: 'application/json',
+              responseSchema: sanitizeGeminiSchema(schema.schema),
+            }
+          : {}),
       },
     }
   } else if (provider === 'openai') {
@@ -78,11 +232,24 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
         {
           role: 'user',
           content: [
-            { type: 'input_text', text: prompt },
+            { type: 'input_text', text: userPrompt },
             ...images.map((image) => ({ type: 'input_image', image_url: imageURL(image), detail: 'auto' })),
           ],
         },
       ],
+      ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
+      ...(schema && caps.structuredOutput
+        ? {
+            text: {
+              format: {
+                type: 'json_schema',
+                name: schema.name,
+                schema: schema.schema,
+                strict: false,
+              },
+            },
+          }
+        : {}),
       ...(reasoning ? { reasoning: { effort: reasoning } } : {}),
     }
   } else {
@@ -90,9 +257,9 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
     if (key) headers.set('Authorization', 'Bearer ' + key)
     const content =
       images.length === 0
-        ? prompt
+        ? userPrompt
         : [
-            { type: 'text', text: prompt },
+            { type: 'text', text: userPrompt },
             ...images.map((image) => ({ type: 'image_url', image_url: { url: imageURL(image) } })),
           ]
     payload = {
@@ -104,7 +271,18 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
         : {}),
       messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content }],
       ...(provider === 'openrouter'
-        ? { provider: { allow_fallbacks: false }, ...(reasoning ? { reasoning: { effort: reasoning } } : {}) }
+        ? {
+            provider: { allow_fallbacks: false },
+            ...(reasoning ? { reasoning: { effort: reasoning } } : {}),
+            ...(schema && caps.structuredOutput
+              ? {
+                  response_format: {
+                    type: 'json_schema',
+                    json_schema: { name: schema.name, schema: schema.schema },
+                  },
+                }
+              : {}),
+          }
         : {}),
     }
   }

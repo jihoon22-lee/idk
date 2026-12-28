@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
+import { z } from 'zod'
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { ServerConfig } from './config.ts'
 import { transaction } from './database.ts'
@@ -13,6 +14,28 @@ import type { LogSink, Services, UploadInfo } from './ports.ts'
 
 export const MAX_FILE_BYTES = 6 * 1024 * 1024
 const checksum = (data: Uint8Array | string) => createHash('sha256').update(data).digest('hex')
+const uploadCursorSchema = z
+  .object({
+    t: z.string().regex(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/),
+    id: z.uuid(),
+  })
+  .strict()
+const listUploadsQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  cursor: z.string().min(1).max(256).optional(),
+})
+
+function encodeUploadCursor(t: string, id: string): string {
+  return Buffer.from(JSON.stringify({ t, id })).toString('base64url')
+}
+
+function decodeUploadCursor(raw: string) {
+  try {
+    return uploadCursorSchema.parse(JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')))
+  } catch {
+    throw new ApiError(400, 'INVALID_CURSOR', '잘못된 페이지 커서입니다.')
+  }
+}
 
 export type BlobStore = {
   backend: string
@@ -249,12 +272,30 @@ export class Uploads {
     })
     app.get('/api/uploads', async (req) => {
       const user = await svc.requireUser(req)
+      const { limit, cursor } = listUploadsQuery.parse(req.query)
+      if (limit === undefined && cursor === undefined) {
+        const q = await this.db.query(
+          `SELECT id,name,mime_type AS "mimeType",size FROM idk_uploads
+           WHERE user_id=$1 AND status='ready' ORDER BY created_at DESC,id DESC`,
+          [user.id],
+        )
+        return { uploads: q.rows }
+      }
+      const decoded = cursor ? decodeUploadCursor(cursor) : undefined
+      const pageSize = limit ?? 50
       const q = await this.db.query(
-        `SELECT id,name,mime_type AS "mimeType",size FROM idk_uploads
-         WHERE user_id=$1 AND status='ready' ORDER BY created_at DESC`,
-        [user.id],
+        `SELECT id,name,mime_type AS "mimeType",size,created_at::text AS "_cursorAt" FROM idk_uploads
+         WHERE user_id=$1 AND status='ready'
+         AND ($2::timestamptz IS NULL OR (created_at, id) < ($2::timestamptz, $3::uuid))
+         ORDER BY created_at DESC,id DESC LIMIT $4`,
+        [user.id, decoded ? decoded.t : null, decoded ? decoded.id : null, pageSize + 1],
       )
-      return { uploads: q.rows }
+      const hasMore = q.rows.length > pageSize
+      const page = q.rows.slice(0, pageSize)
+      const last = page.at(-1)
+      const uploads = page.map(({ _cursorAt, ...row }) => row)
+      const nextCursor = hasMore && last ? encodeUploadCursor(last._cursorAt, last.id) : undefined
+      return { uploads, ...(nextCursor ? { nextCursor } : {}) }
     })
     app.get('/api/uploads/:id', async (req, reply) => {
       const user = await svc.requireUser(req)

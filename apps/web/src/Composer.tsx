@@ -31,6 +31,7 @@ import {
 import { activeRound, forgets, suggestFormat } from '@idk/engine'
 import { useApp } from './state.tsx'
 import { clean, Modal, Menu, routeName, selectDefault } from './common.tsx'
+import Recovery from './Recovery.tsx'
 import * as api from './api.ts'
 const Plan = lazy(() => import('./Plan.tsx'))
 
@@ -361,27 +362,29 @@ export default function Composer({
         </Modal>
       )}
       {plan && (
-        <Suspense fallback={<span role="status">탐색 계획을 여는 중…</span>}>
-          <Plan
-            request={plan}
-            state={state}
-            settings={prefs}
-            files={forgets(plan.action) ? [] : files}
-            urls={forgets(plan.action) ? [] : urls}
-            close={() => showPlan(undefined)}
-            onStarted={() => {
-              if (!nested || plan !== request) {
-                set('')
-                setKind(undefined)
-                setFiles([])
-                setUrls([])
-                custom(undefined)
-              }
-              showPlan(undefined)
-              if (plan.action !== 'discuss') onStarted?.()
-            }}
-          />
-        </Suspense>
+        <Recovery overlay onClose={() => showPlan(undefined)}>
+          <Suspense fallback={<span role="status">탐색 계획을 여는 중…</span>}>
+            <Plan
+              request={plan}
+              state={state}
+              settings={prefs}
+              files={forgets(plan.action) ? [] : files}
+              urls={forgets(plan.action) ? [] : urls}
+              close={() => showPlan(undefined)}
+              onStarted={() => {
+                if (!nested || plan !== request) {
+                  set('')
+                  setKind(undefined)
+                  setFiles([])
+                  setUrls([])
+                  custom(undefined)
+                }
+                showPlan(undefined)
+                if (plan.action !== 'discuss') onStarted?.()
+              }}
+            />
+          </Suspense>
+        </Recovery>
       )}
     </>
   )

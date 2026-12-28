@@ -18,6 +18,8 @@ import { serverConfig } from '../src/config.ts'
 import { migrate } from '../src/database.ts'
 import { rateLimitIp } from '../src/guard.ts'
 import { Jobs } from '../src/jobs.ts'
+import { reconcileUserUsage } from '../src/history.ts'
+import { StreamBus } from '../src/stream-bus.ts'
 import { s3Backend, Uploads } from '../src/uploads.ts'
 import type { Run, Integration } from '../src/ports.ts'
 import { logLine, Worker } from '../src/worker.ts'
@@ -2057,4 +2059,502 @@ test('result verification accepts extended outcome fields and jobs/worker handle
   } finally {
     await w.stop()
   }
+})
+
+test('SSE streams live event: delta frames, supports Last-Event-ID replay, and Bridge caps oversized deltas', async (t) => {
+  // Unit-check StreamBus ring buffer cap (512 chunks / 256 KiB), replay, and LISTEN fallback resilience.
+  const bus = new StreamBus({
+    databaseUrl: 'postgresql://127.0.0.1:1/nonexistent',
+    logger: { warn() {}, error() {} },
+  })
+  await bus.start() // Must never reject on unreachable PG LISTEN target.
+  for (let i = 1; i <= 520; i++) {
+    bus.pushDelta('run-cap', { text: `t${i}` })
+  }
+  const capped = bus.replay('run-cap', 0)
+  assert.equal(capped.length, 512)
+  assert.equal(capped[0].seq, 9)
+  assert.equal(capped.at(-1)?.seq, 520)
+  assert.deepEqual(
+    bus.replay('run-cap', 518).map((c) => c.seq),
+    [519, 520],
+  )
+  // Byte cap (256 KiB): push 25 chunks of 16 KiB each (> 256 KiB) -> oldest evicted.
+  for (let i = 0; i < 25; i++) {
+    bus.pushDelta('run-bytes', { text: 'a'.repeat(16_384) })
+  }
+  const byteCapped = bus.replay('run-bytes', 0)
+  const totalBytes = byteCapped.reduce((acc, c) => acc + Buffer.byteLength(c.text ?? ''), 0)
+  assert.ok(totalBytes <= 256 * 1024, `expected <= 256 KiB, got ${totalBytes}`)
+  assert.ok(byteCapped.length >= 1 && byteCapped.length <= 16)
+  await bus.close()
+
+  // End-to-end SSE streaming + Last-Event-ID replay over real HTTP.
+  const firstClientReady = event()
+  const afterReplayDelta = event()
+  const finishRun = event()
+  t.after(() => {
+    firstClientReady.resolve()
+    afterReplayDelta.resolve()
+    finishRun.resolve()
+  })
+  const waitBarrier = (barrier: Promise<void>, signal: AbortSignal) =>
+    signal.aborted ? Promise.resolve() : Promise.race([barrier, once(signal, 'abort').then(() => {})])
+  const { app, client, services } = await fixture(t, {
+    startWorker: true,
+    integration: {
+      async register() {},
+      async run(ctx) {
+        ctx.onStream?.({ text: 'chunk-1 ' })
+        ctx.onStream?.({ reasoning: 'think-2' })
+        await waitBarrier(firstClientReady.promise, ctx.signal)
+        ctx.signal.throwIfAborted()
+        ctx.onStream?.({ text: 'chunk-3 ' })
+        await waitBarrier(afterReplayDelta.promise, ctx.signal)
+        ctx.signal.throwIfAborted()
+        ctx.onStream?.({ text: 'chunk-4' })
+        await waitBarrier(finishRun.promise, ctx.signal)
+        ctx.signal.throwIfAborted()
+        return generated
+      },
+    },
+  })
+  const a = client()
+  const owner = await a.signup()
+  const p = await a.project()
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+
+  const submitted = await a.call('POST', `/api/projects/${p.id}/runs`, job())
+  assert.equal(submitted.statusCode, 202, submitted.body)
+  const runId = submitted.json().id as string
+  await untilRun(services, owner.id, runId, 'running')
+
+  type SseFrame = { id?: string; event?: string; data: string }
+  function openSse(path: string, extraHeaders: Record<string, string> = {}) {
+    const frames: SseFrame[] = []
+    let buffer = ''
+    let ended = false
+    let resRef: import('node:http').IncomingMessage | undefined
+    const req = request(
+      url + path,
+      { headers: { host: 'idk.test', cookie: a.cookie(), origin: 'https://idk.test', ...extraHeaders } },
+      (res) => {
+        resRef = res
+        res.setEncoding('utf8')
+        res.on('data', (chunk: string) => {
+          buffer += chunk
+          for (;;) {
+            const sep = buffer.indexOf('\n\n')
+            if (sep === -1) break
+            const raw = buffer.slice(0, sep)
+            buffer = buffer.slice(sep + 2)
+            if (!raw.trim() || raw.startsWith(':')) continue
+            const frame: SseFrame = { data: '' }
+            for (const line of raw.split('\n')) {
+              if (line.startsWith('id: ')) frame.id = line.slice(4)
+              else if (line.startsWith('event: ')) frame.event = line.slice(7)
+              else if (line.startsWith('data: ')) frame.data += (frame.data ? '\n' : '') + line.slice(6)
+            }
+            frames.push(frame)
+          }
+        })
+        res.on('end', () => {
+          ended = true
+        })
+      },
+    )
+    req.on('error', () => {})
+    req.end()
+    const waitForFrames = async (pred: (f: SseFrame[]) => boolean, label: string) => {
+      const deadline = Date.now() + 10_000
+      while (!pred(frames) && Date.now() < deadline) await wait(25)
+      assert.ok(pred(frames), `timed out waiting for ${label}: ${JSON.stringify(frames)}`)
+    }
+    const waitEnd = async () => {
+      const deadline = Date.now() + 10_000
+      while (!ended && Date.now() < deadline) await wait(25)
+      assert.equal(ended, true, 'SSE stream did not close on terminal status')
+    }
+    const close = () => {
+      resRef?.destroy()
+      req.destroy()
+    }
+    return { frames, waitForFrames, waitEnd, close }
+  }
+
+  // First client connects, gets snapshot + replayed deltas 1 & 2, then live delta 3.
+  const firstStream = openSse(`/api/runs/${runId}/events?view=progress`)
+  t.after(() => firstStream.close())
+  await firstStream.waitForFrames(
+    (fs) => fs.filter((f) => f.event === 'delta').length >= 2,
+    'initial replayed deltas',
+  )
+  firstClientReady.resolve()
+  await firstStream.waitForFrames((fs) => fs.filter((f) => f.event === 'delta').length >= 3, 'live delta 3')
+  const firstDeltas = firstStream.frames
+    .filter((f) => f.event === 'delta')
+    .map((f) => ({ eventId: f.id, ...JSON.parse(f.data) }))
+  assert.deepEqual(firstDeltas, [
+    { eventId: '1', id: runId, seq: 1, text: 'chunk-1 ' },
+    { eventId: '2', id: runId, seq: 2, reasoning: 'think-2' },
+    { eventId: '3', id: runId, seq: 3, text: 'chunk-3 ' },
+  ])
+  firstStream.close()
+
+  // Emit delta 4 while client is disconnected, then reconnect with Last-Event-ID: 2.
+  afterReplayDelta.resolve()
+  await wait(80)
+  const reconnected = openSse(`/api/runs/${runId}/events?view=progress`, { 'last-event-id': '2' })
+  t.after(() => reconnected.close())
+  await reconnected.waitForFrames(
+    (fs) => fs.filter((f) => f.event === 'delta').length >= 2,
+    'replayed deltas 3 & 4',
+  )
+  const replayed = reconnected.frames
+    .filter((f) => f.event === 'delta')
+    .map((f) => ({ eventId: f.id, ...JSON.parse(f.data) }))
+  assert.deepEqual(replayed, [
+    { eventId: '3', id: runId, seq: 3, text: 'chunk-3 ' },
+    { eventId: '4', id: runId, seq: 4, text: 'chunk-4' },
+  ])
+
+  // Finish the run and confirm terminal full snapshot arrives immediately and closes the stream.
+  finishRun.resolve()
+  await reconnected.waitEnd()
+  const lastSnapshot = reconnected.frames.filter((f) => !f.event).at(-1)
+  assert.ok(lastSnapshot)
+  const finalPayload = JSON.parse(lastSnapshot.data)
+  assert.equal(finalPayload.status, 'succeeded')
+  assert.deepEqual(finalPayload.result, generated)
+
+  // Verify Bridge handles runner delta frames safely and caps text/reasoning at 16_384 chars.
+  const bridge = new Bridge()
+  const receivedDeltas: Array<{ text?: string; reasoning?: string }> = []
+  const bridgeFixture = await fixture(t, {
+    startWorker: true,
+    env: { IDK_MODE: 'self', IDK_ORIGIN: 'http://127.0.0.1:4310' },
+    integration: {
+      async register(instance, svc) {
+        await bridge.attach(instance, svc)
+      },
+      async run(ctx, raw) {
+        return bridge.run(
+          { user: ctx.userId, project: ctx.projectId, payload: raw as Payload, uploads: [] },
+          ctx.signal,
+          ctx.log,
+          (delta) => {
+            receivedDeltas.push(delta)
+            ctx.onStream?.(delta)
+          },
+        )
+      },
+      close() {
+        bridge.close()
+      },
+    },
+  })
+  const bAddr = await bridgeFixture.app.listen({ host: '127.0.0.1', port: 0 })
+  const ba = bridgeFixture.client()
+  const bOwner = await ba.signup()
+  const bp = await ba.project()
+  const pair = await ba.call('POST', '/api/runner/pair')
+  const token = pair.json<{ token: string }>().token
+  const ws = new WebSocket(bAddr.replace(/^http/, 'ws') + '/api/runner/socket', {
+    headers: { host: '127.0.0.1:4310', authorization: `Bearer ${token}` },
+  })
+  t.after(() => ws.terminate())
+  await once(ws, 'open')
+  ws.send(
+    JSON.stringify({
+      type: 'ready',
+      info: {
+        protocol: VERSION,
+        release: RELEASE,
+        label: 'delta-cap-test',
+        local: false,
+        cloud: false,
+        search: false,
+        providers: [],
+      },
+    }),
+  )
+  await wait(50)
+  ws.on('message', (raw) => {
+    const msg = JSON.parse(String(raw))
+    if (msg.type === 'run') {
+      ws.send(
+        JSON.stringify({
+          type: 'delta',
+          id: msg.id,
+          seq: 1,
+          text: 'X'.repeat(20_000),
+          reasoning: 'R'.repeat(20_000),
+        }),
+      )
+      ws.send(JSON.stringify({ type: 'done', id: msg.id, result: generated }))
+    }
+  })
+  const enq = await ba.call(
+    'POST',
+    `/api/projects/${bp.id}/runs`,
+    job({ via: 'runner', route: { provider: 'compatible', via: 'runner', model: 'fake' } }),
+  )
+  assert.equal(enq.statusCode, 202, enq.body)
+  await untilRun(bridgeFixture.services, bOwner.id, enq.json().id, 'succeeded')
+  assert.equal(receivedDeltas.length, 1)
+  assert.equal(receivedDeltas[0].text?.length, 16_384)
+  assert.equal(receivedDeltas[0].reasoning?.length, 16_384)
+})
+
+test('idk_user_usage tracks incremental quotas with rollback, size_bytes trigger, starred lock avoidance, and dbPoolMax', async (t) => {
+  // Verify dbPoolMax config defaults and validation.
+  const cfgDir = join(root, 'pool-cfg')
+  const defCfg = await serverConfig({ IDK_DATA_DIR: cfgDir })
+  assert.equal(defCfg.dbPoolMax, 16)
+  const scaledCfg = await serverConfig({ IDK_DATA_DIR: cfgDir, IDK_WORKERS: '10' })
+  assert.equal(scaledCfg.dbPoolMax, 30)
+  const cappedCfg = await serverConfig({ IDK_DATA_DIR: cfgDir, IDK_WORKERS: '20' })
+  assert.equal(cappedCfg.dbPoolMax, 40)
+  const customCfg = await serverConfig({ IDK_DATA_DIR: cfgDir, IDK_DB_POOL_MAX: '75' })
+  assert.equal(customCfg.dbPoolMax, 75)
+  await assert.rejects(serverConfig({ IDK_DATA_DIR: cfgDir, IDK_DB_POOL_MAX: '101' }), /IDK_DB_POOL_MAX/)
+
+  const { client, sql, config } = await fixture(t, { env: { IDK_HISTORY_MB: '20' } })
+  const a = client()
+  const owner = await a.signup()
+  const p = await a.project()
+  const path = `/api/projects/${p.id}`
+
+  const readUsageRow = async () => {
+    const q = await sql.query(
+      'SELECT projects_bytes, checkpoints_bytes, runs_bytes FROM idk_user_usage WHERE user_id=$1',
+      [owner.id],
+    )
+    assert.equal(q.rowCount, 1)
+    return {
+      projectsBytes: Number(q.rows[0].projects_bytes),
+      checkpointsBytes: Number(q.rows[0].checkpoints_bytes),
+      runsBytes: Number(q.rows[0].runs_bytes),
+    }
+  }
+  const assertMatchesReconciled = async (label: string) => {
+    const incremental = await readUsageRow()
+    const reconciled = await reconcileUserUsage(sql, owner.id)
+    assert.deepEqual(incremental, reconciled, `usage mismatch after ${label}`)
+  }
+
+  await assertMatchesReconciled('project create')
+
+  // Update project via PUT and PATCH.
+  const putRes = await a.call('PUT', path, {
+    title: 'Updated',
+    revision: 1,
+    state: {
+      version: 1,
+      rounds: [{ id: 'r1', goal: '테스트 목표', candidates: [] }],
+      pad: 'z'.repeat(20_000),
+    },
+  })
+  assert.equal(putRes.statusCode, 200, putRes.body)
+  await assertMatchesReconciled('project PUT')
+
+  const patchRes = await a.call('PATCH', path, {
+    title: 'Patched',
+    revision: 2,
+    receipt: randomUUID(),
+    edits: [{ op: 'set', path: ['draft'], value: 'd'.repeat(5_000) }],
+  })
+  assert.equal(patchRes.statusCode, 200, patchRes.body)
+  await assertMatchesReconciled('project PATCH')
+
+  // Create and delete checkpoint.
+  const cpRes = await a.call('POST', `${path}/checkpoints`, { name: 'snap', revision: 3 })
+  assert.equal(cpRes.statusCode, 201, cpRes.body)
+  await assertMatchesReconciled('checkpoint create')
+
+  const cpDel = await a.call('DELETE', `${path}/checkpoints/${cpRes.json().id}`)
+  assert.equal(cpDel.statusCode, 204)
+  await assertMatchesReconciled('checkpoint delete')
+
+  // Enqueue and finish a run; verify size_bytes trigger populated size_bytes and usage matches.
+  const jobs = new Jobs(sql, config.quotas)
+  const run1 = await jobs.enqueue(owner.id, p.id, job())
+  const sizeRow = await sql.query('SELECT size_bytes FROM idk_runs WHERE id=$1', [run1.id])
+  assert.ok(Number(sizeRow.rows[0].size_bytes) > 0, 'size_bytes trigger should populate size_bytes')
+  await assertMatchesReconciled('run enqueue')
+
+  const lease1 = await jobs.claim()
+  assert.equal(lease1?.id, run1.id)
+  assert.equal(await jobs.finish(lease1!, { status: 'succeeded', logs: ['line-1'], result: generated }), true)
+  const sizeAfter = await sql.query('SELECT size_bytes FROM idk_runs WHERE id=$1', [run1.id])
+  assert.ok(Number(sizeAfter.rows[0].size_bytes) > Number(sizeRow.rows[0].size_bytes))
+  await assertMatchesReconciled('run finish')
+
+  // Enqueue and cancel a queued run.
+  const run2 = await jobs.enqueue(owner.id, p.id, job())
+  await assertMatchesReconciled('run2 enqueue')
+  await jobs.cancel(owner.id, run2.id)
+  await assertMatchesReconciled('run2 cancel')
+
+  // Verify over-quota rollback leaves idk_user_usage completely unchanged!
+  const tightFixture = await fixture(t, { env: { IDK_HISTORY_MB: '1' } })
+  const ta = tightFixture.client()
+  const tOwner = await ta.signup()
+  const tp = await ta.project()
+  const beforeTight = (
+    await tightFixture.sql.query(
+      'SELECT projects_bytes, checkpoints_bytes, runs_bytes FROM idk_user_usage WHERE user_id=$1',
+      [tOwner.id],
+    )
+  ).rows[0]
+  const rejected = await ta.call('PUT', `/api/projects/${tp.id}`, {
+    title: 'too-big',
+    revision: 1,
+    state: { version: 1, rounds: [], huge: 'x'.repeat(1024 * 1024 + 100) },
+  })
+  assert.equal(rejected.statusCode, 429)
+  const afterTight = (
+    await tightFixture.sql.query(
+      'SELECT projects_bytes, checkpoints_bytes, runs_bytes FROM idk_user_usage WHERE user_id=$1',
+      [tOwner.id],
+    )
+  ).rows[0]
+  assert.deepEqual(afterTight, beforeTight)
+
+  // Verify PATCH /api/projects/:id/filing { starred } does NOT lock idk_users FOR UPDATE.
+  const lockClient = await sql.connect()
+  try {
+    await lockClient.query('BEGIN')
+    await lockClient.query('SELECT id FROM idk_users WHERE id=$1 FOR UPDATE', [owner.id])
+    const starRes = await Promise.race([
+      a.call('PATCH', `${path}/filing`, { starred: true }),
+      wait(2_000).then(() => 'timed_out' as const),
+    ])
+    if (starRes === 'timed_out') {
+      throw new Error('starred update should not wait on idk_users row lock')
+    }
+    assert.equal(starRes.statusCode, 200)
+    assert.equal(starRes.json().starred, true)
+    await lockClient.query('ROLLBACK')
+  } finally {
+    lockClient.release()
+  }
+
+  // Delete project (with runs) and verify cascaded usage drops to 0.
+  const trashed = await a.call('PATCH', `${path}/filing`, { bucket: 'trash', revision: 3 })
+  assert.equal(trashed.statusCode, 200)
+  const deleted = await a.call('DELETE', path, { revision: trashed.json().revision })
+  assert.equal(deleted.statusCode, 204)
+  assert.deepEqual(await readUsageRow(), { projectsBytes: 0, checkpointsBytes: 0, runsBytes: 0 })
+  await assertMatchesReconciled('project delete cascade')
+})
+
+test('cursor pagination works on GET /api/projects, GET /api/uploads, and POST /api/find while preserving default behavior', async (t) => {
+  const { client } = await fixture(t)
+  const a = client()
+  await a.signup()
+
+  // 1. GET /api/projects pagination
+  const createdProjects: Array<{ id: string; title: string }> = []
+  for (let i = 0; i < 5; i++) {
+    const r = await a.call('POST', '/api/projects', {
+      title: `Pagination Project ${i}`,
+      state: {
+        version: 1,
+        rounds: [
+          {
+            id: `r-${i}`,
+            goal: `Pagination Goal ${i}`,
+            candidates: [{ id: `c-${i}`, notes: `Pagination Note ${i}` }],
+          },
+        ],
+      },
+    })
+    assert.equal(r.statusCode, 201, r.body)
+    createdProjects.push(r.json())
+  }
+
+  const allProjects = (await a.call('GET', '/api/projects')).json()
+  assert.equal(allProjects.projects.length, 5)
+  assert.equal('nextCursor' in allProjects, false)
+
+  const pagedProjectIds: string[] = []
+  let pCursor: string | undefined
+  for (;;) {
+    const qs = pCursor ? `?limit=2&cursor=${encodeURIComponent(pCursor)}` : '?limit=2'
+    const res = await a.call('GET', '/api/projects' + qs)
+    assert.equal(res.statusCode, 200, res.body)
+    const body = res.json()
+    assert.ok(body.projects.length <= 2)
+    for (const proj of body.projects) pagedProjectIds.push(proj.id)
+    pCursor = body.nextCursor
+    if (!pCursor) break
+  }
+  assert.deepEqual(
+    pagedProjectIds,
+    allProjects.projects.map((p: { id: string }) => p.id),
+  )
+  assert.equal((await a.call('GET', '/api/projects?cursor=not-valid-base64')).statusCode, 400)
+
+  // 2. GET /api/uploads pagination
+  for (let i = 0; i < 5; i++) {
+    const file = upload(`payload-${i}`, `file-${i}.txt`, 'text/plain')
+    const r = await a.call('POST', '/api/uploads', file.body, file.headers)
+    assert.equal(r.statusCode, 201, r.body)
+  }
+  const allUploads = (await a.call('GET', '/api/uploads')).json()
+  assert.equal(allUploads.uploads.length, 5)
+  assert.equal('nextCursor' in allUploads, false)
+
+  const pagedUploadIds: string[] = []
+  let uCursor: string | undefined
+  for (;;) {
+    const qs = uCursor ? `?limit=2&cursor=${encodeURIComponent(uCursor)}` : '?limit=2'
+    const res = await a.call('GET', '/api/uploads' + qs)
+    assert.equal(res.statusCode, 200, res.body)
+    const body = res.json()
+    assert.ok(body.uploads.length <= 2)
+    for (const u of body.uploads) pagedUploadIds.push(u.id)
+    uCursor = body.nextCursor
+    if (!uCursor) break
+  }
+  assert.deepEqual(
+    pagedUploadIds,
+    allUploads.uploads.map((u: { id: string }) => u.id),
+  )
+  assert.equal((await a.call('GET', '/api/uploads?cursor=bad-cursor')).statusCode, 400)
+
+  // 3. POST /api/find pagination across title matches (pos=0) and catalog entry matches (pos>0)
+  const allFound = (await a.call('POST', '/api/find', { q: 'Pagination' })).json()
+  // 5 titles + 5 rounds + 5 candidates = 15 matches
+  assert.equal(allFound.items.length, 15)
+  assert.equal(allFound.more, false)
+  assert.equal('nextCursor' in allFound, false)
+
+  const pagedFound: Array<{ id: string; label: string; roundId: string | null; candidateId: string | null }> =
+    []
+  let fCursor: string | undefined
+  let pages = 0
+  for (;;) {
+    const res = await a.call('POST', '/api/find', {
+      q: 'Pagination',
+      limit: 4,
+      ...(fCursor ? { cursor: fCursor } : {}),
+    })
+    assert.equal(res.statusCode, 200, res.body)
+    const body = res.json()
+    pages++
+    assert.ok(body.items.length <= 4)
+    pagedFound.push(...body.items)
+    if (body.more) {
+      assert.ok(typeof body.nextCursor === 'string' && body.nextCursor.length > 0)
+      fCursor = body.nextCursor
+    } else {
+      assert.equal('nextCursor' in body, false)
+      break
+    }
+  }
+  assert.equal(pages, 4)
+  assert.deepEqual(pagedFound, allFound.items)
+  assert.equal((await a.call('POST', '/api/find', { q: 'Pagination', cursor: 'bad-cursor' })).statusCode, 400)
 })

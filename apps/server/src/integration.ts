@@ -106,8 +106,8 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
           err instanceof Error ? err.message : '요청을 확인할 수 없습니다.',
         )
       }
-      if (payload.via === 'runner') return bridge.run(input, ctx.signal, ctx.log)
-      return runtime.run(input, { signal: ctx.signal, log: ctx.log, openRouterKey })
+      if (payload.via === 'runner') return bridge.run(input, ctx.signal, ctx.log, ctx.onStream)
+      return runtime.run(input, { signal: ctx.signal, log: ctx.log, openRouterKey, onStream: ctx.onStream })
     },
     close() {
       bridge.close()

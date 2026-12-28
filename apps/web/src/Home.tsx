@@ -10,6 +10,10 @@ import {
   Asterisk,
   ArrowRight,
   Check,
+  Lightbulb as LightbulbIcon,
+  FileText as FileOutline,
+  PanelsTopLeft as LayoutIcon,
+  PenLine as PenOutline,
 } from 'lucide-react'
 import Composer from './Composer.tsx'
 import { useApp } from './state.tsx'
@@ -254,9 +258,3 @@ export function Home() {
     </main>
   )
 }
-import {
-  Lightbulb as LightbulbIcon,
-  FileText as FileOutline,
-  PanelsTopLeft as LayoutIcon,
-  PenLine as PenOutline,
-} from 'lucide-react'

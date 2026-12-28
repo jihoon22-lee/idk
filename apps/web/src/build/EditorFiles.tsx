@@ -5,13 +5,21 @@ import { checkedPath, sizeLabel, sizeOf } from './shared.ts'
 import type { Artifact } from '@idk/contracts'
 
 const MonacoPane = lazy(() => import('./MonacoPane.tsx'))
-class EditorGuard extends Component<{ children: ReactNode; fallback: ReactNode }, { failed: boolean }> {
-  state = { failed: false }
+class EditorGuard extends Component<
+  { children: ReactNode; fallback: ReactNode; resetKey?: string },
+  { hasError: boolean }
+> {
+  state = { hasError: false }
   static getDerivedStateFromError() {
-    return { failed: true }
+    return { hasError: true }
+  }
+  componentDidUpdate(prevProps: { resetKey?: string }) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false })
+    }
   }
   render() {
-    return this.state.failed ? this.props.fallback : this.props.children
+    return this.state.hasError ? this.props.fallback : this.props.children
   }
 }
 
@@ -117,7 +125,7 @@ export default function EditorFiles({ files, identity, saved, setFiles, file, se
         ) : plain ? (
           fallback
         ) : (
-          <EditorGuard fallback={fallback}>
+          <EditorGuard fallback={fallback} resetKey={identity + ':' + file}>
             <Suspense
               fallback={
                 <div className="bld-empty" role="status">

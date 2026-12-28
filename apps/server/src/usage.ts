@@ -24,7 +24,7 @@ export function usageRoutes(app: FastifyInstance, services: Services, quotas: Se
     )
     // One UTC day boundary for the entire response. Older rows may lack a pre-computed projection.
     const [history, summary] = await Promise.all([
-      historyUsage(sql, user.id),
+      historyUsage(sql, user.id, s.active),
       sql.query<UsageReport['recent'][number]>(
         `WITH details AS (
         SELECT (created_at AT TIME ZONE 'UTC')::date AS day,status,
