@@ -66,7 +66,9 @@ jobs:
         run: pnpm test:public
       - name: Package this commit and exercise the isolated runner archive
         run: |
-          pnpm pack:release
+          # Packaging must work with no pnpm registry metadata after the frozen install.
+          npm_config_cache_dir="$(mktemp -d)" pnpm pack:release
           bundle=$(mktemp -d)
-          tar -xzf dist/idk-runner-*-linux-x64.tar.gz -C "$bundle"
+          version=$(node -p "require('./package.json').version")
+          tar -xzf "dist/idk-runner-$version-linux-x64.tar.gz" -C "$bundle"
           IDK_TEST_RUNNER_DIR="$bundle/idk-runner" node --import tsx --test tests/runner/paired.test.ts

@@ -67,7 +67,7 @@ done
 | `pnpm pack:runner`                        | 현재 플랫폼과 아키텍처의 Node.js 실행기와 운영 의존성을 묶고, 별도 경로에서 압축을 풀어 모듈 로딩 확인                 |
 | `docker compose config --quiet`           | 기본 Compose 구성 검증. [실제 기동](self-host.md)은 별도로 확인                                                        |
 
-`pnpm pack:runner`는 잠금 파일로 의존성을 설치한 뒤 실행한다. 동일 플랫폼의 새 폴더에서 압축을 풀고 [실행기 안내](runner.md)에 따라 연결한다. 압축 해제 후 `IDK_TEST_RUNNER_DIR`를 `idk-runner` 폴더의 절대 경로로 지정하면 `node --import tsx --test tests/runner/paired.test.ts`가 패키지 자체를 별도 프로세스로 기동해 검증한다.
+`pnpm pack:runner`는 잠금 파일로 의존성을 설치한 뒤 실행한다. 임시 작업 공간에 실행기와 그 의존 패키지의 매니페스트를 넣고, 이미 설치한 pnpm 저장소에서 `--frozen-lockfile --offline --prod`로 실행에 필요한 패키지를 가져온다. 레지스트리 버전 목록이 비어 있어도 동작한다. 운영체제와 아키텍처가 바뀌었거나 pnpm 저장소를 비운 경우 먼저 해당 환경에서 `pnpm install --frozen-lockfile`을 다시 실행한다. 동일 플랫폼의 새 폴더에서 압축을 풀고 [실행기 안내](runner.md)에 따라 연결한다. 압축 해제 후 `IDK_TEST_RUNNER_DIR`를 `idk-runner` 폴더의 절대 경로로 지정하면 `node --import tsx --test tests/runner/paired.test.ts`가 패키지 자체를 별도 프로세스로 기동해 검증한다.
 
 ## idk로 idk 첫 화면을 고치는 검사
 
