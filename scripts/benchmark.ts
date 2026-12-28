@@ -143,6 +143,32 @@ try {
       rounds: Array.from({ length: 12 }, (_, i) => ({ id: String(i), body: '반복'.repeat(40_000) })),
     }
     const snapshots = Array.from({ length: 12 }, (_, i) => ({ ...shared, selection: [shared.rounds[i].id] }))
+    // New web clients already hold the state they just submitted. Measure only the response,
+    // then check the persisted data through an independent read from PostgreSQL.
+    async function firstSave(receipt: boolean) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/projects',
+        headers,
+        payload: {
+          title: 'same input',
+          state: snapshots[0],
+          ...(receipt && { creationReceipt: crypto.randomUUID() }),
+        },
+      })
+      assert.equal(res.statusCode, 201)
+      const reply = res.json()
+      assert.equal('state' in reply, !receipt)
+      const stored = await app.inject({ method: 'GET', headers, url: '/api/projects/' + reply.id })
+      assert.equal(stored.statusCode, 200)
+      assert.deepEqual(stored.json().state, snapshots[0])
+      assert.deepEqual({ ...reply, state: snapshots[0] }, stored.json())
+      return res.rawPayload.length
+    }
+    const beforeSave = await firstSave(false),
+      afterSave = await firstSave(true)
+    assert.ok(afterSave < 1024, 'A first-save receipt must not echo the workspace')
+    result.push({ name: '2.9MB 작업의 첫 저장 응답', before: beforeSave, after: afterSave, unit: 'B' })
     const sizeStart = performance.now()
     const standard = snapshots.map((s) => new Blob([JSON.stringify(s)]).size)
     const baseline = performance.now() - sizeStart

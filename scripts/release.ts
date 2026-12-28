@@ -110,6 +110,11 @@ if (process.argv.includes('--pack')) {
     )
     run('sha256sum', ['--check', checksum], stage)
     assert.equal(run('git', ['rev-parse', 'HEAD']), commit, 'Commit changed while packaging')
+    assert.equal(
+      run('git', ['diff', '--name-only', 'HEAD', '--']),
+      '',
+      'Tracked files changed while packaging',
+    )
     for (const item of [source, runner, name, checksum]) await rename(join(stage, item), join(dist, item))
     console.log(run('sha256sum', ['--check', checksum], dist))
     console.log('Prepared ' + commit + ' in ' + dist)

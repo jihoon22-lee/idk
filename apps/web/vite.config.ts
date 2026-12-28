@@ -29,6 +29,8 @@ function precompress(): Plugin {
 }
 export default defineConfig({
   plugins: [react(), tailwindcss(), precompress()],
+  // React Flow imports the compatibility runtime. React 19 already includes its compiler helper.
+  resolve: { alias: [{ find: /^react-compiler-runtime$/, replacement: 'react/compiler-runtime' }] },
   server: {
     host: '127.0.0.1',
     port: 5173,
