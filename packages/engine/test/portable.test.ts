@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { readFile } from 'node:fs/promises'
 import type { Artifact, Workspace } from '@idk/contracts'
 import {
   answerPair,
@@ -125,4 +126,25 @@ test('empty or unavailable results do not become fabricated successes', () => {
   assert.ok(!missing.ticket)
   assert.ok(missing.submitError)
   assert.ok(!state.rounds[0].pairReview)
+})
+
+test('the shipped idk study restores its decisions, both ancestors and local-only previews', async () => {
+  const text = await readFile(new URL('../../../examples/idk-home.idk.json', import.meta.url), 'utf8')
+  const project = readProjectFile(text)
+  const { rounds, active, pins } = project.state
+  assert.equal(rounds.length, 5)
+  assert.equal(rounds.flatMap((r) => r.candidates).length, 7)
+  assert.equal(rounds[0].candidates.filter((c) => c.rejected).length, 1)
+  assert.deepEqual(new Set(rounds[1].parents), new Set(rounds[0].candidates.slice(0, 2).map((c) => c.id)))
+  assert.equal(rounds[1].action, 'mix')
+  assert.equal(rounds[3].action, 'implement')
+  assert.ok(rounds[3].decisions.length >= 2)
+  assert.equal(rounds[4].id, active)
+  assert.ok(pins[0].element?.html.includes('어떤 경험'))
+  assert.ok(rounds[4].candidates[0].content?.files['index.html']?.includes('편하게 한 줄'))
+  assert.doesNotMatch(
+    text,
+    /\/home\/|\/tmp\/|127\.0\.0\.1|@example\.test|"(buildTicket|uploads|projectFiles|settings|sourceConsent|ticket)":/,
+  )
+  assert.deepEqual(readProjectFile(writeProjectFile(project, 'all')), project)
 })

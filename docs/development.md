@@ -46,6 +46,15 @@ pnpm test:public
 
 UI 회귀에는 밝은 화면과 어두운 화면, 320~1440px 범위의 12개 뷰포트, 모달과 작업 노트의 자동 접근성 검사, 연결 중단 후 복구, 두 탭의 동시 편집이 포함된다. 자동 검사는 보조 기술 사용자의 수동 검증을 대체하지 않는다.
 
+Chromium 기본 검사에 더해 다른 엔진에서 대표 흐름을 확인할 수 있다. Playwright의 Firefox와 WebKit을 실행할 수 있는 환경에서 다음 명령을 사용한다. 모바일 뷰포트 검사는 실제 휴대폰에서의 사용성 평가와 구분한다.
+
+```bash
+pnpm exec playwright install firefox webkit
+for browser in firefox webkit; do
+  pnpm test:browser --browser="$browser" --grep 'primary controls stay|mobile candidates|a guest mixes|portable project files' || exit 1
+done
+```
+
 ## 실제 환경별 검증
 
 `pnpm test:compose`는 별도 이름과 임시 포트로 운영 이미지를 빌드하고 Chromium 웹 검사, 저장·재시작·WebSocket 실행기 연결을 확인한다. 개인용 `.env`는 사용하지 않는다. 완료 후에는 검사에서 만든 스택과 볼륨만 정리한다. Docker Compose 2.24.4 이상이 필요하다.
@@ -70,6 +79,9 @@ UI 회귀에는 밝은 화면과 어두운 화면, 320~1440px 범위의 12개 �
 4. 생성된 파일로 격리 사본에서 pnpm 의존성 설치, Vite 빌드, 새 테스트를 실행한다. 별도 Chromium에서 1440×900과 390×844의 변경 문구를 확인한다.
 5. ZIP과 변경 내역을 확인한다. 임시 원본에 화면 파일만 반영하고 테스트 파일이 반영되지 않았는지, 실제 저장소의 원본이 그대로인지 대조한다.
 6. 브라우저 시간을 하루 뒤로 설정하고 프로젝트를 다시 연다. 이전 시안의 문장 한 곳만 추가 편집하고 고정 요소가 그대로인지 확인한다.
+7. 프로젝트를 내보내고 새 게스트 브라우저에 가져온다. 이전 원본 폴더, 실행 권한이나 계정 정보 없이 결과 일곱 개와 마지막 시안의 고정 문구를 확인한다.
+
+`IDK_SCREENSHOT_DIR`을 지정하면 검사한 `idk-home.idk.json`도 같은 폴더에 저장한다. 홈에서 **idk 파일 열기**를 누른 뒤 파일을 고르면 모델이나 로그인 없이 탐색 지도를 열고 처음 세 시안을 다시 비교할 수 있다.
 
 모델의 응답은 `scripts/study-fixture.ts`에 명시된 합성 자료다. 실행 과정에 실제 브라우저와 Docker가 참여한다. 유료 모델의 결과 품질, 사용자가 다음 날 실제로 재방문하는 비율과 외부 클라우드 사업자의 가용성은 이 검사로 측정할 수 없다.
 

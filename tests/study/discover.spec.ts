@@ -171,4 +171,56 @@ test('design and implement a new idk landing experience in a private checkout', 
     await expect(embedded().locator('p')).toHaveText('편하게 한 줄로 시작하세요.')
     expect(errors).toEqual([])
   })
+  await test.step('reopen the completed study in a fresh guest context without transferring permissions', async () => {
+    await p.locator('.crumb-title').click()
+    await p.getByRole('menuitem', { name: '프로젝트 내보내기' }).click()
+    const exporting = p.waitForEvent('download')
+    await button(dialog, 'idk 파일 저장').click()
+    const file = await exporting
+    const bytes = await readFile(await file.path())
+    const text = bytes.toString('utf8')
+    const data = JSON.parse(text)
+    expect(data.rounds).toHaveLength(5)
+    expect(text).not.toContain(connected)
+    expect(text).not.toContain('study@example.test')
+    expect(text).not.toContain('test-only-acceptance')
+    expect(text).not.toMatch(
+      /"(ticket|unconfirmed|buildTicket|appliedTicket|logs|payload|projectFiles|uploads|settings|route|sourceConsent)":/,
+    )
+    expect(data.rounds[3].candidates[0].content.files[homePath]).toContain('경험')
+    const guest = await p
+      .context()
+      .browser()!
+      .newContext({
+        baseURL: new URL(p.url()).origin,
+        locale: 'ko-KR',
+        viewport: { width: 1280, height: 840 },
+      })
+    try {
+      const fresh = await guest.newPage()
+      const writes: string[] = []
+      fresh.on('request', (r) => {
+        if (r.method() !== 'GET') writes.push(new URL(r.url()).pathname)
+      })
+      await fresh.goto('/')
+      await expect(button(fresh, '로그인')).toBeVisible()
+      await button(fresh, 'idk 파일 열기').click()
+      await fresh
+        .getByLabel('idk 프로젝트 파일')
+        .setInputFiles({ name: 'idk-home.idk.json', mimeType: 'application/json', buffer: bytes })
+      await expect(fresh.getByRole('dialog')).toContainText('탐색 5개 · 결과 7개')
+      await button(fresh, '이 탭에서 열기').click()
+      await expect(fresh).toHaveURL(/#guest\/local-/)
+      const preview = fresh.locator('.candidate').first().frameLocator('iframe').frameLocator('iframe')
+      await expect(preview.locator('h1')).toHaveText(heading)
+      await expect(preview.locator('p')).toHaveText('편하게 한 줄로 시작하세요.')
+      await button(fresh, '탐색 지도').click()
+      await expect(fresh.locator('.react-flow__node')).toHaveCount(7)
+      await screenshot(fresh, 'restored')
+      expect(writes).toEqual([])
+      if (path) await file.saveAs(join(path, 'idk-home.idk.json'))
+    } finally {
+      await guest.close()
+    }
+  })
 })

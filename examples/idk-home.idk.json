@@ -1,0 +1,278 @@
+{
+  "kind": "idk.project",
+  "version": 1,
+  "title": "idk에서 무엇을 할 수 있는지 알기 쉽도록 첫 화면을 바꾸고 싶어.",
+  "active": "82a20785-740b-4df5-ad23-08c1b3553224",
+  "rounds": [
+    {
+      "id": "88abe725-0d93-498d-ae7f-74a0831772a9",
+      "createdAt": "2026-12-28T00:30:30.374Z",
+      "action": "new",
+      "goal": "idk에서 무엇을 할 수 있는지 알기 쉽도록 첫 화면을 바꾸고 싶어.",
+      "change": "",
+      "format": "prototype",
+      "strategy": "varied",
+      "parents": [],
+      "candidates": [
+        {
+          "id": "90aaaee2-6a79-48ac-825e-f19fec9d60c7",
+          "angle": "한 번에 한 결정만 하는 집중형 화면",
+          "content": {
+            "title": "한 줄로 시작",
+            "summary": "입력창에 바로 집중합니다.",
+            "markdown": "첫 방문의 선택을 줄입니다.",
+            "parts": [{ "label": "조작", "value": "관심 주제를 누르면 입력창에 반영합니다." }],
+            "files": {
+              "index.html": "<!doctype html><html lang=\"ko\"><head><title>idk</title><meta charset=\"utf-8\"><style>\n body{font:15px/1.6 system-ui;color:#232432;letter-spacing:-.03em;background:#f8f6ff;margin:0;padding:7%}\n strong{font-size:26px;letter-spacing:-.12em;font-weight:900;color:#6947e9}\n main{max-width:650px;margin:16% auto 0}h1{font-size:clamp(28px,7vw,46px);line-height:1.27;word-break:keep-all;margin:0}\n p{color:#5b5865;margin:13px auto 28px}form{border-radius:18px;padding:15px;display:grid;justify-items:end;background:white;box-shadow:0 7px 19px #23134b0d}\n button{border:0;padding:10px 17px;border-radius:24px;font:inherit;font-size:13px;color:white;background:#6947e9;cursor:pointer}\n input{border:none;display:block;box-sizing:border-box;font:inherit;width:100%;padding:4px 0 25px}\n .topics{display:flex;gap:9px;flex-wrap:wrap;margin:17px 0}.topics button{padding:8px 11px;background:white;color:#6947e9}\n </style></head><body><strong>idk✳</strong><main><h1 data-idk=\"heading\">어떤 경험을 탐색해 볼까요?</h1><p>한 줄만 적고 시작하세요.</p><form onsubmit=\"event.preventDefault();document.querySelector('output').textContent='저장한 요청 · '+this.querySelector('input').value\"><input placeholder=\"생각을 자유롭게 적어보세요.\" aria-label=\"생각\" required><button>시작하기 →</button></form><output></output></main>\n <script>document.querySelectorAll('.topics button').forEach(b=>b.onclick=()=>document.querySelector('input').value=b.textContent)</script></body></html>"
+            },
+            "sources": [],
+            "assumption": "",
+            "checks": []
+          }
+        },
+        {
+          "id": "47103c01-fa01-49c2-a012-4ca67bd1aba2",
+          "angle": "모든 상태를 한눈에 비교하고 즉시 조작하는 작업대",
+          "content": {
+            "title": "주제로 시작",
+            "summary": "분야를 먼저 정합니다.",
+            "markdown": "첫 방문의 선택을 줄입니다.",
+            "parts": [{ "label": "조작", "value": "관심 주제를 누르면 입력창에 반영합니다." }],
+            "files": {
+              "index.html": "<!doctype html><html lang=\"ko\"><head><title>idk</title><meta charset=\"utf-8\"><style>\n body{font:15px/1.6 system-ui;color:#232432;letter-spacing:-.03em;background:#eefaf6;margin:0;padding:7%}\n strong{font-size:26px;letter-spacing:-.12em;font-weight:900;color:#117d6e}\n main{max-width:650px;margin:16% auto 0}h1{font-size:clamp(28px,7vw,46px);line-height:1.27;word-break:keep-all;margin:0}\n p{color:#5b5865;margin:13px auto 28px}form{border-radius:18px;padding:15px;display:grid;justify-items:end;background:white;box-shadow:0 7px 19px #23134b0d}\n button{border:0;padding:10px 17px;border-radius:24px;font:inherit;font-size:13px;color:white;background:#117d6e;cursor:pointer}\n input{border:none;display:block;box-sizing:border-box;font:inherit;width:100%;padding:4px 0 25px}\n .topics{display:flex;gap:9px;flex-wrap:wrap;margin:17px 0}.topics button{padding:8px 11px;background:white;color:#117d6e}\n </style></head><body><strong>idk✳</strong><main><h1 data-idk=\"heading\">어디서부터 시작할까요?</h1><p>방향을 먼저 골라 보세요.</p><div class=\"topics\"><button>아이디어 찾기</button><button>제품 기획</button><button>UI·UX 디자인</button></div><form onsubmit=\"event.preventDefault();document.querySelector('output').textContent='저장한 요청 · '+this.querySelector('input').value\"><input placeholder=\"생각을 자유롭게 적어보세요.\" aria-label=\"생각\" required><button>시작하기 →</button></form><output></output></main>\n <script>document.querySelectorAll('.topics button').forEach(b=>b.onclick=()=>document.querySelector('input').value=b.textContent)</script></body></html>"
+            },
+            "sources": [],
+            "assumption": "",
+            "checks": []
+          }
+        },
+        {
+          "id": "9512659b-4133-4fb1-9c27-b7d33473cfe2",
+          "angle": "기존 화면 문법을 바꾸는 직접 조작 중심의 대안",
+          "content": {
+            "title": "노트형",
+            "summary": "기록에서 시작합니다.",
+            "markdown": "첫 방문의 선택을 줄입니다.",
+            "parts": [{ "label": "조작", "value": "관심 주제를 누르면 입력창에 반영합니다." }],
+            "files": {
+              "index.html": "<!doctype html><html lang=\"ko\"><head><title>idk</title><meta charset=\"utf-8\"><style>\n body{font:15px/1.6 system-ui;color:#232432;letter-spacing:-.03em;background:#fff6e9;margin:0;padding:7%}\n strong{font-size:26px;letter-spacing:-.12em;font-weight:900;color:#ac5730}\n main{max-width:650px;margin:16% auto 0}h1{font-size:clamp(28px,7vw,46px);line-height:1.27;word-break:keep-all;margin:0}\n p{color:#5b5865;margin:13px auto 28px}form{border-radius:18px;padding:15px;display:grid;justify-items:end;background:white;box-shadow:0 7px 19px #23134b0d}\n button{border:0;padding:10px 17px;border-radius:24px;font:inherit;font-size:13px;color:white;background:#ac5730;cursor:pointer}\n input{border:none;display:block;box-sizing:border-box;font:inherit;width:100%;padding:4px 0 25px}\n .topics{display:flex;gap:9px;flex-wrap:wrap;margin:17px 0}.topics button{padding:8px 11px;background:white;color:#ac5730}\n </style></head><body><strong>idk✳</strong><main><h1 data-idk=\"heading\">지금 떠오르는 생각은?</h1><p>오늘의 아이디어 노트</p><form onsubmit=\"event.preventDefault();document.querySelector('output').textContent='저장한 요청 · '+this.querySelector('input').value\"><input placeholder=\"생각을 자유롭게 적어보세요.\" aria-label=\"생각\" required><button>시작하기 →</button></form><output></output></main>\n <script>document.querySelectorAll('.topics button').forEach(b=>b.onclick=()=>document.querySelector('input').value=b.textContent)</script></body></html>"
+            },
+            "sources": [],
+            "assumption": "",
+            "checks": []
+          },
+          "rejected": true,
+          "reason": "노트형 — 기록에서 시작합니다.",
+          "notes": "",
+          "selected": false
+        }
+      ],
+      "pins": [
+        {
+          "label": "화면 요소",
+          "value": "[data-idk=\"heading\"]",
+          "id": "208eb380-c111-49c9-9b23-cb47895f9e96",
+          "candidateId": "90aaaee2-6a79-48ac-825e-f19fec9d60c7",
+          "element": {
+            "selector": "[data-idk=\"heading\"]",
+            "html": "<h1 data-idk=\"heading\">어떤 경험을 탐색해 볼까요?</h1>",
+            "file": "index.html"
+          }
+        }
+      ],
+      "excluded": ["노트형 — 기록에서 시작합니다."],
+      "decisions": [],
+      "blind": false
+    },
+    {
+      "id": "93a69855-8738-4917-b4ec-470fe520927c",
+      "createdAt": "2026-12-28T00:30:34.372Z",
+      "action": "mix",
+      "goal": "idk에서 무엇을 할 수 있는지 알기 쉽도록 첫 화면을 바꾸고 싶어.",
+      "change": "A 제목과 B에서 바로 선택할 수 있는 주제를 살려 줘.",
+      "format": "prototype",
+      "strategy": "single",
+      "parents": ["90aaaee2-6a79-48ac-825e-f19fec9d60c7", "47103c01-fa01-49c2-a012-4ca67bd1aba2"],
+      "candidates": [
+        {
+          "id": "2c1dfee1-4069-4f8a-8be7-9bc70d0f4ef6",
+          "angle": "요청의 핵심을 정확히 반영한 하나의 완성안",
+          "content": {
+            "title": "한 줄과 주제 선택",
+            "summary": "한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다.",
+            "markdown": "첫 방문의 선택을 줄입니다.",
+            "parts": [{ "label": "조작", "value": "관심 주제를 누르면 입력창에 반영합니다." }],
+            "files": {
+              "index.html": "<!doctype html><html lang=\"ko\"><head><title>idk</title><meta charset=\"utf-8\"><style>\n body{font:15px/1.6 system-ui;color:#232432;letter-spacing:-.03em;background:#f8f6ff;margin:0;padding:7%}\n strong{font-size:26px;letter-spacing:-.12em;font-weight:900;color:#6947e9}\n main{max-width:650px;margin:16% auto 0}h1{font-size:clamp(28px,7vw,46px);line-height:1.27;word-break:keep-all;margin:0}\n p{color:#5b5865;margin:13px auto 28px}form{border-radius:18px;padding:15px;display:grid;justify-items:end;background:white;box-shadow:0 7px 19px #23134b0d}\n button{border:0;padding:10px 17px;border-radius:24px;font:inherit;font-size:13px;color:white;background:#6947e9;cursor:pointer}\n input{border:none;display:block;box-sizing:border-box;font:inherit;width:100%;padding:4px 0 25px}\n .topics{display:flex;gap:9px;flex-wrap:wrap;margin:17px 0}.topics button{padding:8px 11px;background:white;color:#6947e9}\n </style></head><body><strong>idk✳</strong><main><h1 data-idk=\"heading\">어떤 경험을 탐색해 볼까요?</h1><p>한 줄이면 충분합니다.</p><form onsubmit=\"event.preventDefault();document.querySelector('output').textContent='저장한 요청 · '+this.querySelector('input').value\"><input placeholder=\"생각을 자유롭게 적어보세요.\" aria-label=\"생각\" required><button>시작하기 →</button></form><div class=\"topics\"><button>아이디어 찾기</button><button>제품 기획</button><button>UI·UX 디자인</button></div><output></output></main>\n <script>document.querySelectorAll('.topics button').forEach(b=>b.onclick=()=>document.querySelector('input').value=b.textContent)</script></body></html>"
+            },
+            "sources": [],
+            "assumption": "",
+            "checks": []
+          },
+          "notes": "",
+          "selected": true,
+          "decision": "한 줄과 주제 선택 — 한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다."
+        }
+      ],
+      "pins": [
+        {
+          "label": "화면 요소",
+          "value": "[data-idk=\"heading\"]",
+          "id": "208eb380-c111-49c9-9b23-cb47895f9e96",
+          "candidateId": "90aaaee2-6a79-48ac-825e-f19fec9d60c7",
+          "element": {
+            "selector": "[data-idk=\"heading\"]",
+            "html": "<h1 data-idk=\"heading\">어떤 경험을 탐색해 볼까요?</h1>",
+            "file": "index.html"
+          }
+        }
+      ],
+      "excluded": ["노트형 — 기록에서 시작합니다."],
+      "decisions": ["한 줄과 주제 선택 — 한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다."],
+      "blind": false
+    },
+    {
+      "id": "f73c86e3-aa0a-40bc-aabd-572712939fe5",
+      "createdAt": "2026-12-28T00:30:36.317Z",
+      "action": "branch",
+      "goal": "idk에서 무엇을 할 수 있는지 알기 쉽도록 첫 화면을 바꾸고 싶어.",
+      "change": "",
+      "format": "plan",
+      "strategy": "single",
+      "parents": ["2c1dfee1-4069-4f8a-8be7-9bc70d0f4ef6"],
+      "candidates": [
+        {
+          "id": "6b64ee26-0b25-4863-a338-eb12cea6b108",
+          "angle": "요청의 핵심을 정확히 반영한 하나의 완성안",
+          "content": {
+            "title": "첫 방문 경험 명세",
+            "summary": "한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다.",
+            "markdown": "## 사용자 여정\n첫 방문자는 고정한 제목과 한 줄 입력창을 봅니다. 추천 주제를 누른 뒤 요청을 편집합니다.\n\n## 수용 기준\n데스크톱과 모바일에서 제목 “어떤 경험을 탐색해 볼까요?”와 시작 버튼이 보여야 합니다.",
+            "parts": [],
+            "files": {},
+            "sources": [],
+            "assumption": "",
+            "checks": []
+          },
+          "notes": "",
+          "selected": true,
+          "decision": "첫 방문 경험 명세 — 한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다."
+        }
+      ],
+      "pins": [
+        {
+          "label": "화면 요소",
+          "value": "[data-idk=\"heading\"]",
+          "id": "208eb380-c111-49c9-9b23-cb47895f9e96",
+          "candidateId": "90aaaee2-6a79-48ac-825e-f19fec9d60c7",
+          "element": {
+            "selector": "[data-idk=\"heading\"]",
+            "html": "<h1 data-idk=\"heading\">어떤 경험을 탐색해 볼까요?</h1>",
+            "file": "index.html"
+          }
+        }
+      ],
+      "excluded": ["노트형 — 기록에서 시작합니다."],
+      "decisions": [
+        "한 줄과 주제 선택 — 한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다.",
+        "첫 방문 경험 명세 — 한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다."
+      ],
+      "blind": false,
+      "review": "바탕으로 삼은 결과의 새 버전이 있습니다."
+    },
+    {
+      "id": "c5da67c4-78ad-4f28-bb8a-0641374c7445",
+      "createdAt": "2026-12-28T00:30:41.994Z",
+      "action": "implement",
+      "goal": "idk에서 무엇을 할 수 있는지 알기 쉽도록 첫 화면을 바꾸고 싶어.",
+      "change": "",
+      "format": "code",
+      "strategy": "single",
+      "parents": ["6b64ee26-0b25-4863-a338-eb12cea6b108"],
+      "candidates": [
+        {
+          "id": "7e64b08f-8eb3-476a-a946-9f0652337fc8",
+          "angle": "요청의 핵심을 정확히 반영한 하나의 완성안",
+          "content": {
+            "title": "새 첫 화면 구현",
+            "summary": "한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다.",
+            "markdown": "기존 선택 버튼을 유지하고 새 제목을 적용합니다.",
+            "parts": [],
+            "files": {
+              "study.test.mjs": "import {readFileSync,readdirSync} from 'node:fs'\nimport {test} from 'node:test'\nimport {strict as assert} from 'node:assert'\ntest('the new heading is present in the web build',()=>{\n const dir='apps/web/dist/assets/'\n assert.ok(readdirSync(dir).filter(n=>n.endsWith('.js')).some(name=>readFileSync(dir+name,'utf8').includes('경험')))\n assert.match(readFileSync('apps/web/src/Home.tsx','utf8'), /<span>\\s*경험/)\n})",
+              "apps/web/src/Home.tsx": "import { useState } from 'react'\nimport {\n  ArrowUpRight,\n  Columns2,\n  ChevronRight,\n  ChevronLeft,\n  Plus,\n  Play,\n  BookOpen,\n  Asterisk,\n  ArrowRight,\n  Check,\n} from 'lucide-react'\nimport Composer from './Composer.tsx'\nimport { useApp } from './state.tsx'\nimport { samples, trend, type Sample } from './samples.ts'\nimport { nav, IconButton } from './common.tsx'\n\nfunction Cover({ id }: { id: Sample['id'] }) {\n  if (id === 'trip')\n    return (\n      <div className=\"cover trip\">\n        <div className=\"demo-header\">\n          <i>Roam.</i>\n          <span>Discover &nbsp;&nbsp; My trips</span>\n        </div>\n        <div className=\"roam-name\">\n          <span>SWITZERLAND</span>\n          <b>Grindelwald</b>\n          <div>\n            <ArrowRight />\n          </div>\n        </div>\n      </div>\n    )\n  if (id === 'fund')\n    return (\n      <div className=\"cover fund\">\n        <div className=\"mini-dash\">\n          <div className=\"demo-header\">\n            <b>\n              <i /> Folio\n            </b>\n            <span>•••</span>\n          </div>\n          <small>Total balance</small>\n          <div className=\"fund-sum\">\n            ₩24,860,000 <em>↗ 8.4%</em>\n          </div>\n          <svg viewBox=\"0 0 300 165\" preserveAspectRatio=\"none\" aria-hidden>\n            <defs>\n              <linearGradient id=\"chart\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">\n                <stop stopColor=\"#b4f593\" stopOpacity=\".4\" />\n                <stop offset=\"1\" stopColor=\"#b4f593\" stopOpacity=\"0\" />\n              </linearGradient>\n            </defs>\n            <path fill=\"url(#chart)\" d={trend + ' V165 H0 Z'} />\n            <path\n              vectorEffect=\"non-scaling-stroke\"\n              d={trend}\n              strokeWidth=\"1.6\"\n              fill=\"none\"\n              stroke=\"#c7f9a5\"\n            />\n          </svg>\n          <div className=\"mini-foot\">\n            <span>1D</span>\n            <span>1W</span>\n            <b>1M</b>\n            <span>1Y</span>\n            <span>All</span>\n          </div>\n        </div>\n      </div>\n    )\n  if (id === 'sound')\n    return (\n      <div className=\"cover sound\">\n        <div className=\"demo-header\">\n          <b>sonō</b>\n        </div>\n        <div className=\"sound-name\">\n          Sound\n          <br /> in color.\n        </div>\n        <small>\n          Discover <ArrowUpRight />\n        </small>\n      </div>\n    )\n  if (id === 'brief')\n    return (\n      <div className=\"cover library-cover\">\n        <div className=\"book\">\n          <span>Book Club</span>\n          <b>\n            한 달에\n            <br />한 권.\n          </b>\n          <BookOpen size={22} />\n        </div>\n        <Asterisk size={86} />\n      </div>\n    )\n  if (id === 'essay')\n    return (\n      <div className=\"cover essay\">\n        <span>THE EVENING WALK</span>\n        <strong>\n          집으로\n          <br />\n          돌아가는 길\n        </strong>\n        <i />\n      </div>\n    )\n  return (\n    <div className=\"cover choices\">\n      <span>Workspace finder</span>\n      {['이동 시간', '집중 환경', '고정 비용'].map((label, i) => (\n        <div key={label}>\n          <b>{label}</b>\n          <i style={{ width: [60, 45, 35][i] + '%' }} />\n          <Check size={13} />\n        </div>\n      ))}\n    </div>\n  )\n}\nfunction Gallery({ all = false }: { all?: boolean }) {\n  const app = useApp()\n  const [start, page] = useState(0)\n  const shown = all ? samples : Array.from({ length: 3 }, (_, i) => samples[(start + i) % samples.length])\n  return (\n    <section className=\"gallery\">\n      {!all && (\n        <div className=\"gallery-title\">\n          <h2>예시로 시작하기</h2>\n          <div className=\"inline\">\n            <button onClick={() => nav('examples')} className=\"view-all\">\n              전체 보기\n            </button>\n            <IconButton label=\"이전 예시\" onClick={() => page((start + samples.length - 1) % samples.length)}>\n              <ChevronLeft />\n            </IconButton>\n            <IconButton label=\"다음 예시\" onClick={() => page((start + 1) % samples.length)}>\n              <ChevronRight />\n            </IconButton>\n          </div>\n        </div>\n      )}\n      <div className={'cards' + (all ? ' all' : '')}>\n        {shown.map((s) => (\n          <button className=\"example-card\" onClick={() => app.safe(() => app.openExample(s))} key={s.id}>\n            <div className=\"cover-box\">\n              <Cover id={s.id} />\n              <span className=\"hover-demo\">\n                <Play size={12} fill=\"currentColor\" />\n                열어보기\n              </span>\n            </div>\n            <div className=\"card-label\">\n              <h3>{s.title}</h3>\n              <ArrowUpRight size={16} />\n            </div>\n            <p>\n              {s.type}\n              <i />\n              후보 3개\n            </p>\n          </button>\n        ))}\n      </div>\n    </section>\n  )\n}\nexport function Home() {\n  const app = useApp()\n  if (app.page === 'examples')\n    return (\n      <main className=\"browse page-max\">\n        <div className=\"row title-row\">\n          <div>\n            <h1>예시 둘러보기</h1>\n            <p>모델을 연결하기 전에 직접 비교하고 조작해 보세요.</p>\n          </div>\n          <button className=\"primary\" onClick={() => app.home()}>\n            <Plus size={16} />새 탐색\n          </button>\n        </div>\n        <Gallery all />\n      </main>\n    )\n  return (\n    <main className=\"home page-max\">\n      <section className=\"hero\">\n        <h1>\n          어떤{' '}\n          <span>\n            경험\n            <svg viewBox=\"0 0 115 13\" preserveAspectRatio=\"none\" aria-hidden>\n              <path\n                d=\"M3 10Q47 -1 112 6\"\n                fill=\"none\"\n                stroke=\"currentColor\"\n                strokeWidth=\"4.6\"\n                strokeLinecap=\"round\"\n              />\n            </svg>\n          </span>\n          을 탐색해 볼까요?\n        </h1>\n        <p>한 줄에서 시작해, 여러 방향을 비교하고 원하는 결과를 만들어 보세요.</p>\n      </section>\n      <div className=\"prompt-max\">\n        <Composer />\n      </div>\n      <div className=\"starters\">\n        {[\n          {\n            name: '아이디어 찾기',\n            prompt: '새로운 아이디어를 찾고 있어요. 해결하고 싶은 문제는 ',\n            icon: <LightbulbIcon />,\n          },\n          {\n            name: '제품 기획',\n            prompt: '다음 제품의 첫 사용 경험과 핵심 기능을 기획해 줘. ',\n            icon: <FileOutline />,\n          },\n          {\n            name: 'UI·UX 디자인',\n            prompt: '직접 조작해 볼 수 있는 화면을 디자인해 줘. ',\n            icon: <LayoutIcon />,\n          },\n          { name: '글쓰기', prompt: '같은 내용으로 서로 다른 분위기의 글을 써 줘. ', icon: <PenOutline /> },\n        ].map((item) => (\n          <button\n            key={item.name}\n            onClick={() => {\n              app.setDraft(item.prompt + app.draft)\n              document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()\n            }}\n          >\n            {item.icon}\n            {item.name}\n          </button>\n        ))}\n        <button className=\"direct-start\" onClick={() => app.show('direct')}>\n          <Columns2 />\n          직접 비교\n        </button>\n      </div>\n      <Gallery />\n    </main>\n  )\n}\nimport {\n  Lightbulb as LightbulbIcon,\n  FileText as FileOutline,\n  PanelsTopLeft as LayoutIcon,\n  PenLine as PenOutline,\n} from 'lucide-react'\n"
+            },
+            "sources": [],
+            "assumption": "",
+            "checks": [{ "selector": "h1", "text": "경험" }]
+          }
+        }
+      ],
+      "pins": [
+        {
+          "label": "화면 요소",
+          "value": "[data-idk=\"heading\"]",
+          "id": "208eb380-c111-49c9-9b23-cb47895f9e96",
+          "candidateId": "90aaaee2-6a79-48ac-825e-f19fec9d60c7",
+          "element": {
+            "selector": "[data-idk=\"heading\"]",
+            "html": "<h1 data-idk=\"heading\">어떤 경험을 탐색해 볼까요?</h1>",
+            "file": "index.html"
+          }
+        }
+      ],
+      "excluded": ["노트형 — 기록에서 시작합니다."],
+      "decisions": [
+        "한 줄과 주제 선택 — 한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다.",
+        "첫 방문 경험 명세 — 한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다."
+      ],
+      "blind": false,
+      "review": "바탕으로 삼은 결과의 새 버전이 있습니다."
+    },
+    {
+      "id": "82a20785-740b-4df5-ad23-08c1b3553224",
+      "createdAt": "2026-12-29T00:32:16.589Z",
+      "action": "edit",
+      "goal": "idk에서 무엇을 할 수 있는지 알기 쉽도록 첫 화면을 바꾸고 싶어.",
+      "change": "화면 일부 수정",
+      "format": "prototype",
+      "strategy": "single",
+      "parents": ["2c1dfee1-4069-4f8a-8be7-9bc70d0f4ef6"],
+      "candidates": [
+        {
+          "id": "8928cbc1-5897-44f5-ba65-058718c24c5c",
+          "angle": "화면 일부 수정",
+          "content": {
+            "title": "한 줄과 주제 선택",
+            "summary": "한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다.",
+            "markdown": "첫 방문의 선택을 줄입니다.",
+            "parts": [{ "label": "조작", "value": "관심 주제를 누르면 입력창에 반영합니다." }],
+            "files": {
+              "index.html": "<!doctype html>\n<html><head><title>idk</title><meta charset=\"utf-8\"><style>\n body{font:15px/1.6 system-ui;color:#232432;letter-spacing:-.03em;background:#f8f6ff;margin:0;padding:7%}\n strong{font-size:26px;letter-spacing:-.12em;font-weight:900;color:#6947e9}\n main{max-width:650px;margin:16% auto 0}h1{font-size:clamp(28px,7vw,46px);line-height:1.27;word-break:keep-all;margin:0}\n p{color:#5b5865;margin:13px auto 28px}form{border-radius:18px;padding:15px;display:grid;justify-items:end;background:white;box-shadow:0 7px 19px #23134b0d}\n button{border:0;padding:10px 17px;border-radius:24px;font:inherit;font-size:13px;color:white;background:#6947e9;cursor:pointer}\n input{border:none;display:block;box-sizing:border-box;font:inherit;width:100%;padding:4px 0 25px}\n .topics{display:flex;gap:9px;flex-wrap:wrap;margin:17px 0}.topics button{padding:8px 11px;background:white;color:#6947e9}\n </style></head><body><strong>idk✳</strong><main><h1 data-idk=\"heading\">어떤 경험을 탐색해 볼까요?</h1><p>편하게 한 줄로 시작하세요.</p><form onsubmit=\"event.preventDefault();document.querySelector('output').textContent='저장한 요청 · '+this.querySelector('input').value\"><input placeholder=\"생각을 자유롭게 적어보세요.\" aria-label=\"생각\" required=\"\"><button>시작하기 →</button></form><div class=\"topics\"><button>아이디어 찾기</button><button>제품 기획</button><button>UI·UX 디자인</button></div><output></output></main>\n <script>document.querySelectorAll('.topics button').forEach(b=>b.onclick=()=>document.querySelector('input').value=b.textContent)</script></body></html>"
+            },
+            "sources": [],
+            "assumption": "",
+            "checks": []
+          }
+        }
+      ],
+      "pins": [
+        {
+          "label": "화면 요소",
+          "value": "[data-idk=\"heading\"]",
+          "id": "208eb380-c111-49c9-9b23-cb47895f9e96",
+          "candidateId": "90aaaee2-6a79-48ac-825e-f19fec9d60c7",
+          "element": {
+            "selector": "[data-idk=\"heading\"]",
+            "html": "<h1 data-idk=\"heading\">어떤 경험을 탐색해 볼까요?</h1>",
+            "file": "index.html"
+          }
+        }
+      ],
+      "excluded": ["노트형 — 기록에서 시작합니다."],
+      "decisions": ["한 줄과 주제 선택 — 한 줄 입력과 바로 선택할 수 있는 주제를 함께 표시합니다."],
+      "blind": false
+    }
+  ],
+  "selection": []
+}
