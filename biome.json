@@ -8,11 +8,11 @@
       "packages/**/test/**",
       "scripts/**",
       "tests/**",
-      "!**/dist/**",
-      "!**/node_modules/**",
-      "!**/test-results/**",
-      "!**/playwright-report/**",
-      "!apps/web/public/**"
+      "!**/dist",
+      "!**/node_modules",
+      "!**/test-results",
+      "!**/playwright-report",
+      "!apps/web/public"
     ]
   },
   "formatter": {
@@ -73,5 +73,20 @@
         "noDangerouslySetInnerHtml": "error"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["apps/web/src/theme.css", "apps/web/src/style.css"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noImportantStyles": "off"
+          },
+          "style": {
+            "noDescendingSpecificity": "off"
+          }
+        }
+      }
+    }
+  ]
 }

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      "entry": [
+        "scripts/*.{ts,mjs}",
+        "playwright.config.ts",
+        "tests/browser/*.spec.ts",
+        "tests/public/*.spec.ts",
+        "tests/study/*.spec.ts",
+        "tests/runner/*.test.ts",
+        "tests/deployment/*.mjs"
+      ],
+      "project": ["scripts/*.{ts,mjs}", "tests/**/*.{ts,mjs}"],
+      "ignoreDependencies": ["pg", "@types/pg"]
+    },
+    "apps/server": {
+      "entry": ["test/*.test.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"],
+      "ignoreDependencies": ["@idk/execution"]
+    },
+    "apps/runner": {
+      "project": ["src/**/*.ts"],
+      "ignoreDependencies": ["@idk/execution", "@idk/providers"]
+    },
+    "apps/web": {
+      "entry": [
+        "src/main.tsx",
+        "src/ui/primitives.tsx",
+        "src/mixers/MixerShell.tsx",
+        "src/state/hooks.ts",
+        "test/*.test.{ts,tsx}"
+      ],
+      "project": ["src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"],
+      "ignoreDependencies": [
+        "happy-dom",
+        "@testing-library/react",
+        "@fontsource-variable/manrope",
+        "tailwindcss"
+      ]
+    },
+    "packages/contracts": {
+      "entry": ["test/*.test.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "packages/engine": {
+      "entry": ["src/parsers/parser-worker.ts", "test/*.test.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "packages/execution": {
+      "entry": ["src/gather.mjs", "src/registry.mjs", "test/*.{ts,mjs}"],
+      "project": ["src/**/*.{ts,mjs}", "test/**/*.{ts,mjs}"],
+      "ignoreDependencies": ["axe-core"]
+    },
+    "packages/providers": {
+      "entry": ["src/claude-sdk.mjs", "test/*.test.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    }
+  },
+  "ignoreBinaries": ["script"],
+  "ignoreExportsUsedInFile": true,
+  "rules": {
+    "duplicates": "warn"
+  }
+}

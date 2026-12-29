@@ -392,6 +392,7 @@ export default function SlideMixer({ candidates, roundId, headerExtra, close, re
                 {deck.map((entry, idx) => {
                   const isPreview = idx === activeDeckIdx
                   return (
+                    // biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop slide row has keyboard up/down reorder buttons inside
                     <div
                       key={entry.key}
                       draggable={!busy}

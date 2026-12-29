@@ -1,5 +1,5 @@
 import { useDark } from './Appearance.tsx'
-import { lazy, Suspense, useMemo, useRef, useState, useEffect } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useRef, useState, useEffect } from 'react'
 import {
   Background,
   Controls,
@@ -253,7 +253,7 @@ export default function Graph({
   const [compareCandidate, setCompareCandidate] = useState<Candidate | null>(null)
   const [compareTarget, setCompareTarget] = useState<Candidate | null>(null)
   const flow = useRef<ReactFlowInstance | null>(null)
-  const { order, parents, children } = useMemo(() => lineage(state, jobs), [state.rounds, jobs])
+  const { order, parents, children } = useMemo(() => lineage(state, jobs), [state, jobs])
   const availableFormats = useMemo(() => [...new Set(order.map((item) => item.r.format))], [order])
   const passedBuildIds = useMemo(() => {
     const set = new Set<string>()
@@ -322,13 +322,16 @@ export default function Graph({
     return checkedIds.filter((id) => valid.has(id))
   }, [checkedIds, order])
 
-  function toggleChecked(id: string) {
-    const item = order.find((x) => x.id === id)
-    if (!item || item.c.rejected) return
-    setCheckedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : prev.length < 16 ? [...prev, id] : prev,
-    )
-  }
+  const toggleChecked = useCallback(
+    (id: string) => {
+      const item = order.find((x) => x.id === id)
+      if (!item || item.c.rejected) return
+      setCheckedIds((prev) =>
+        prev.includes(id) ? prev.filter((x) => x !== id) : prev.length < 16 ? [...prev, id] : prev,
+      )
+    },
+    [order],
+  )
   const start = matches.findIndex((v) => v.r.id === state.active)
   const offset = needle || mode !== 'all' || formatFilter !== 'all' ? 0 : Math.max(start, 0)
   const found = matches.length ? (offset + (index % matches.length) + matches.length) % matches.length : 0
@@ -351,9 +354,12 @@ export default function Graph({
     [order, jobs],
   )
 
+  const visibleItems = useMemo(
+    () => (narrowed ? order.filter((item) => seen.has(item.id)) : order),
+    [narrowed, order, seen],
+  )
+  const { positions, visibleParents } = useMemo(() => computeHierarchicalLayout(visibleItems), [visibleItems])
   const { nodes, edges } = useMemo(() => {
-    const visibleItems = narrowed ? order.filter((item) => seen.has(item.id)) : order
-    const { positions, visibleParents } = computeHierarchicalLayout(visibleItems)
     const nodes: Node[] = []
     const edges: Edge[] = []
 
@@ -454,16 +460,28 @@ export default function Graph({
       }
     }
     return { nodes, edges }
-  }, [state.active, narrowed, order, seen, target, inspectedId, validCheckedIds, passedBuildIds])
+  }, [
+    state.active,
+    visibleItems,
+    positions,
+    visibleParents,
+    seen,
+    target,
+    inspectedId,
+    validCheckedIds,
+    passedBuildIds,
+    toggleChecked,
+  ])
 
+  const targetId = target?.id
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
-      if (!narrowed && (needle || index || mode !== 'all' || formatFilter !== 'all') && target)
-        void flow.current?.fitView({ nodes: [{ id: target.id }], maxZoom: 1.12, padding: 0.4 })
+      if (!narrowed && (needle || index || mode !== 'all' || formatFilter !== 'all') && targetId)
+        void flow.current?.fitView({ nodes: [{ id: targetId }], maxZoom: 1.12, padding: 0.4 })
       else void flow.current?.fitView({ maxZoom: 1.06, padding: 0.23 })
     })
     return () => cancelAnimationFrame(frame)
-  }, [target?.id, needle, index, narrowed, mode, formatFilter])
+  }, [targetId, needle, index, narrowed, mode, formatFilter])
 
   useEffect(() => {
     if (!inspectedId) return

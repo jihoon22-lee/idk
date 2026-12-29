@@ -631,6 +631,7 @@ export default function DocumentMixer({ roundId, sources, headerExtra, close, re
                   ref={selected}
                 >
                   {pieces.map((piece, i) => (
+                    // biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop card has keyboard up/down reorder buttons inside
                     <div
                       draggable={!busy}
                       onDragStart={(e) => {

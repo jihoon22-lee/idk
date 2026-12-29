@@ -82,8 +82,11 @@ export function newReview(ids: string[], opts?: { criteria?: string[]; adaptive?
   validateIds(ids)
   const order = [...ids]
   for (let i = order.length - 1; i > 0; i--) {
-    const idx = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1)
-    ;[order[i], order[idx]] = [order[idx], order[i]]
+    const idx = (crypto.getRandomValues(new Uint32Array(1))[0] ?? 0) % (i + 1)
+    const a = order[i]!
+    const b = order[idx]!
+    order[i] = b
+    order[idx] = a
   }
   let criteria: string[] | undefined
   if (opts?.criteria !== undefined) {
@@ -172,26 +175,26 @@ function bradleyTerryRatings(
     const i = idx.get(left)
     const j = idx.get(right)
     if (i === undefined || j === undefined || i === j) continue
+    const rowI = games[i]!
+    const rowJ = games[j]!
     if (choice === 'left') {
-      wins[i] += 1
-      games[i][j] += 1
-      games[j][i] += 1
+      wins[i] = wins[i]! + 1
+      rowI[j] = rowI[j]! + 1
+      rowJ[i] = rowJ[i]! + 1
     } else if (choice === 'right') {
-      wins[j] += 1
-      games[i][j] += 1
-      games[j][i] += 1
+      wins[j] = wins[j]! + 1
+      rowI[j] = rowI[j]! + 1
+      rowJ[i] = rowJ[i]! + 1
     } else if (choice === 'both') {
-      wins[i] += 0.5
-      wins[j] += 0.5
-      games[i][j] += 1
-      games[j][i] += 1
-      wins[i] += 0.25
-      wins[j] += 0.25
-      anchorGames[i] += 0.25
-      anchorGames[j] += 0.25
+      wins[i] = wins[i]! + 0.75
+      wins[j] = wins[j]! + 0.75
+      rowI[j] = rowI[j]! + 1
+      rowJ[i] = rowJ[i]! + 1
+      anchorGames[i] = anchorGames[i]! + 0.25
+      anchorGames[j] = anchorGames[j]! + 0.25
     } else if (choice === 'neither') {
-      anchorGames[i] += 0.25
-      anchorGames[j] += 0.25
+      anchorGames[i] = anchorGames[i]! + 0.25
+      anchorGames[j] = anchorGames[j]! + 0.25
     }
   }
 
@@ -200,13 +203,17 @@ function bradleyTerryRatings(
   for (let iter = 0; iter < 50; iter++) {
     let maxDelta = 0
     for (let i = 0; i < n; i++) {
-      let denom = anchorGames[i] / (strength[i] + 1)
+      const si = strength[i]!
+      let denom = anchorGames[i]! / (si + 1)
+      const rowI = games[i]!
       for (let j = 0; j < n; j++) {
-        if (i !== j && games[i][j] > 0) denom += games[i][j] / (strength[i] + strength[j])
+        const gij = rowI[j]!
+        if (i !== j && gij > 0) denom += gij / (si + strength[j]!)
       }
-      const updated = denom > 0 ? wins[i] / denom : 1
-      next[i] = Number.isFinite(updated) && updated > 0 ? updated : 1
-      maxDelta = Math.max(maxDelta, Math.abs(next[i] - strength[i]))
+      const updated = denom > 0 ? wins[i]! / denom : 1
+      const nextVal = Number.isFinite(updated) && updated > 0 ? updated : 1
+      next[i] = nextVal
+      maxDelta = Math.max(maxDelta, Math.abs(nextVal - si))
     }
     strength.set(next)
     if (maxDelta < 1e-9) break
@@ -214,9 +221,11 @@ function bradleyTerryRatings(
 
   const out = new Map<string, number>()
   for (let i = 0; i < n; i++) {
-    const score = (100 * strength[i]) / (1 + strength[i])
+    const id = ids[i]!
+    const si = strength[i]!
+    const score = (100 * si) / (1 + si)
     const rounded = Math.round(Math.max(0, Math.min(100, score)) * 10) / 10
-    out.set(ids[i], rounded)
+    out.set(id, rounded)
   }
   return out
 }
@@ -268,16 +277,16 @@ export function nextPair(review: PairReview): [string, string] | undefined {
     cand: [number, number, number, number, number],
     curr: [number, number, number, number, number],
   ) => {
-    for (let k = 0; k < cand.length; k++) {
-      if (cand[k] !== curr[k]) return cand[k] < curr[k]
+    for (let k = 0; k < 5; k++) {
+      if (cand[k] !== curr[k]) return cand[k]! < curr[k]!
     }
     return false
   }
 
   for (let i = 0; i < review.ids.length; i++) {
+    const a = review.ids[i]!
     for (let j = i + 1; j < review.ids.length; j++) {
-      const a = review.ids[i]
-      const b = review.ids[j]
+      const b = review.ids[j]!
       if (played.has(pairKey(a, b))) continue
       const appA = appearances.get(a)!
       const appB = appearances.get(b)!
@@ -333,7 +342,7 @@ export function answerPair(
     const idx = opts.replaceIndex
     if (!Number.isInteger(idx) || idx < 0 || idx >= review.answers.length)
       throw new Error('수정할 비교 항목을 찾을 수 없습니다.')
-    const existing = review.answers[idx]
+    const existing = review.answers[idx]!
     const pair =
       opts.leftId && opts.rightId
         ? ([opts.leftId, opts.rightId] as [string, string])
@@ -520,12 +529,12 @@ export function detectCycles(review: PairReview): Array<[string, string, string]
   const cycles: Array<[string, string, string]> = []
   const ids = review.ids
   for (let i = 0; i < ids.length; i++) {
-    const a = ids[i]
+    const a = ids[i]!
     for (let j = i + 1; j < ids.length; j++) {
-      const b = ids[j]
+      const b = ids[j]!
       for (let k = i + 1; k < ids.length; k++) {
         if (k === j) continue
-        const c = ids[k]
+        const c = ids[k]!
         if (beats(a, b) && beats(b, c) && beats(c, a)) {
           cycles.push([a, b, c])
         }
@@ -561,10 +570,11 @@ export function championCandidates(s: Workspace, jobs: Job[]): ChampionCandidate
   }
 
   for (let roundIndex = 0; roundIndex < s.rounds.length; roundIndex++) {
-    const r = s.rounds[roundIndex]
+    const r = s.rounds[roundIndex]!
     if (r.action === 'discuss' || r.action === 'propose') continue
     const eligible = r.candidates.filter((c) => !c.rejected && hasContent(c))
-    if (!eligible.length) continue
+    const firstEligible = eligible[0]
+    if (!firstEligible) continue
 
     const leadingIds = new Set<string>()
     if (r.pairReview && r.pairReview.answers.length > 0) {
@@ -585,7 +595,7 @@ export function championCandidates(s: Workspace, jobs: Job[]): ChampionCandidate
     if (explicit.length) {
       for (const c of explicit) push(c, r.id, roundIndex)
     } else {
-      push(eligible[0], r.id, roundIndex)
+      push(firstEligible, r.id, roundIndex)
     }
   }
 

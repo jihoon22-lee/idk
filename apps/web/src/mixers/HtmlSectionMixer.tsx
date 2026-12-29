@@ -596,6 +596,7 @@ ${body}${scriptBlock}
               </div>
               <div className="min-h-0 flex-1 space-y-1.5 overflow-auto overscroll-contain p-2 [scrollbar-width:thin]">
                 {selected.map((item, idx) => (
+                  // biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop section row has keyboard up/down reorder buttons inside
                   <div
                     key={item.key}
                     draggable={!busy}

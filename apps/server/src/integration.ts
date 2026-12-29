@@ -140,4 +140,3 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
     },
   }
 }
-export const integration = makeIntegration()

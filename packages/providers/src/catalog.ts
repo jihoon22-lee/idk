@@ -58,7 +58,11 @@ function perMillionUsd(raw: unknown): number | undefined {
   return Number.isFinite(perM) && perM >= 0 && perM <= 100_000 ? perM : undefined
 }
 
-async function fetchJsonBounded(url: string, headers: HeadersInit, signal?: AbortSignal): Promise<unknown> {
+async function fetchJsonBounded(
+  url: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const timeout = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
   const response = await fetch(url, {

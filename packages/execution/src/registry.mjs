@@ -44,11 +44,11 @@ replies.on('line', (line) => {
   res.writeHead(status, { 'content-type': type })
   res.end(payload)
 })
-for (const [name, ...args] of JSON.parse(process.argv[1])) {
+for (const [name, ...args] of /** @type {string[][]} */ (JSON.parse(process.argv[1]))) {
   const code = await new Promise((resolve) => {
     const child = spawn(
       name,
-      args.map((value) => value.replace('<registry>', registry)),
+      args.map((/** @type {string} */ value) => value.replace('<registry>', registry)),
       { stdio: ['ignore', 2, 2] },
     )
     child.on('error', () => resolve(1))

@@ -297,20 +297,19 @@ async function runOptionalAxe(frame: Frame, log?: (line: string) => void): Promi
   try {
     await frame.addScriptTag({ content: source })
     return await frame.evaluate(async () => {
-      const axe = (
-        globalThis as unknown as {
-          axe?: {
-            run: (
-              context: Document,
-              options: { preload: boolean; iframes: boolean },
-            ) => Promise<{
-              violations: { id: string; impact?: string | null; help?: string; nodes: unknown[] }[]
-            }>
-          }
+      const g = globalThis as unknown as {
+        document: unknown
+        axe?: {
+          run: (
+            context: unknown,
+            options: { preload: boolean; iframes: boolean },
+          ) => Promise<{
+            violations: { id: string; impact?: string | null; help?: string; nodes: unknown[] }[]
+          }>
         }
-      ).axe
-      if (!axe) return []
-      const res = await axe.run(document, { preload: false, iframes: false })
+      }
+      if (!g.axe) return []
+      const res = await g.axe.run(g.document, { preload: false, iframes: false })
       return res.violations.map((v) => ({
         id: v.id,
         impact: v.impact || 'moderate',
@@ -469,18 +468,27 @@ export async function browserAudit(
           const el = await page.locator('iframe').elementHandle()
           if (!el) throw new Error('No preview iframe')
           await el.evaluate((element, markup) => {
-            ;(element as HTMLIFrameElement).srcdoc = markup
+            ;(element as unknown as { srcdoc: string }).srcdoc = markup
           }, doc)
           const frame = await el.contentFrame()
           if (!frame) throw new Error('No preview frame')
-          await frame.waitForFunction(
-            () =>
-              location.href === 'about:srcdoc' &&
-              document.readyState === 'complete' &&
-              !!document.body &&
-              (document.body.innerText.trim() !== '' ||
-                document.body.querySelector('svg,img,canvas,input,button,textarea,video')),
-          )
+          await frame.waitForFunction(() => {
+            const g = globalThis as unknown as {
+              location: { href: string }
+              document: {
+                readyState: string
+                body?: { innerText: string; querySelector: (s: string) => unknown }
+              }
+            }
+            return (
+              g.location.href === 'about:srcdoc' &&
+              g.document.readyState === 'complete' &&
+              !!g.document.body &&
+              // biome-ignore lint/performance/useDomNodeTextContent: innerText excludes hidden CSS text for visible render readiness
+              (g.document.body.innerText.trim() !== '' ||
+                g.document.body.querySelector('svg,img,canvas,input,button,textarea,video'))
+            )
+          })
 
           const assertionFailures: string[] = []
           for (const assertion of checks) {
@@ -493,8 +501,11 @@ export async function browserAudit(
               if (signal.aborted) throw new Error('Browser interrupted')
               const state = await frame
                 .evaluate((selector) => {
+                  const doc = (
+                    globalThis as unknown as { document: { querySelector: (s: string) => unknown } }
+                  ).document
                   try {
-                    return document.querySelector(selector) ? 'hidden' : 'missing'
+                    return doc.querySelector(selector) ? 'hidden' : 'missing'
                   } catch {
                     return 'invalid'
                   }
@@ -509,10 +520,17 @@ export async function browserAudit(
               try {
                 await frame.waitForFunction(
                   ({ selector, text }) => {
+                    const g = globalThis as unknown as {
+                      document: { querySelectorAll: (s: string) => Iterable<unknown> }
+                      HTMLElement?: new () => { innerText: string }
+                    }
                     const expected = text.replace(/\s+/g, ' ').trim()
-                    const nodes = Array.from(document.querySelectorAll(selector))
+                    const nodes = Array.from(g.document.querySelectorAll(selector))
                     return nodes.some((node) => {
-                      const raw = node instanceof HTMLElement ? node.innerText : (node.textContent ?? '')
+                      const elem = node as { innerText?: string; textContent?: string | null }
+                      const isEl = Boolean(g.HTMLElement && node instanceof g.HTMLElement)
+                      // biome-ignore lint/performance/useDomNodeTextContent: innerText verifies user-visible text rather than hidden DOM nodes
+                      const raw = (isEl ? elem.innerText : elem.textContent) ?? ''
                       return (
                         raw.includes(text) ||
                         (expected !== '' && raw.replace(/\s+/g, ' ').trim().includes(expected))
@@ -526,11 +544,19 @@ export async function browserAudit(
                 if (signal.aborted) throw new Error('Browser interrupted')
                 const actual = await frame
                   .evaluate((selector) => {
-                    const node = document.querySelector(selector)
-                    return ((node instanceof HTMLElement ? node.innerText : node?.textContent) ?? '')
-                      .replace(/\s+/g, ' ')
-                      .trim()
-                      .slice(0, 100)
+                    const g = globalThis as unknown as {
+                      document: {
+                        querySelector: (
+                          s: string,
+                        ) => { innerText?: string; textContent?: string | null } | null
+                      }
+                      HTMLElement?: new () => { innerText: string }
+                    }
+                    const node = g.document.querySelector(selector)
+                    const isEl = Boolean(g.HTMLElement && node instanceof g.HTMLElement)
+                    // biome-ignore lint/performance/useDomNodeTextContent: innerText captures user-visible mismatch text for diagnostics
+                    const text = (isEl ? node?.innerText : node?.textContent) ?? ''
+                    return text.replace(/\s+/g, ' ').trim().slice(0, 100)
                   }, assertion.selector)
                   .catch(() => '')
                 const sel = cleanText(assertion.selector, 200)
@@ -543,9 +569,14 @@ export async function browserAudit(
             }
           }
 
-          const overflows = await frame.evaluate(
-            () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
-          )
+          const overflows = await frame.evaluate(() => {
+            const de = (
+              globalThis as unknown as {
+                document: { documentElement: { scrollWidth: number; clientWidth: number } }
+              }
+            ).document.documentElement
+            return de.scrollWidth > de.clientWidth + 1
+          })
 
           const rawBroken = await detectBrokenImages(frame).catch(() => [] as string[])
           for (const item of rawBroken) {
@@ -569,12 +600,21 @@ export async function browserAudit(
               const errsBefore = viewportPageErrors.length
               try {
                 await frame.evaluate((targetState) => {
-                  window.postMessage({ type: 'idk:state', state: targetState }, '*')
+                  ;(
+                    globalThis as unknown as {
+                      window: { postMessage: (msg: unknown, targetOrigin: string) => void }
+                    }
+                  ).window.postMessage({ type: 'idk:state', state: targetState }, '*')
                 }, st)
                 await page.waitForTimeout(220)
-                const stateOverflows = await frame.evaluate(
-                  () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
-                )
+                const stateOverflows = await frame.evaluate(() => {
+                  const de = (
+                    globalThis as unknown as {
+                      document: { documentElement: { scrollWidth: number; clientWidth: number } }
+                    }
+                  ).document.documentElement
+                  return de.scrollWidth > de.clientWidth + 1
+                })
                 const stateBuf = await page.screenshot({ type: 'jpeg', quality: 56, fullPage: false })
                 if (stateBuf.length > 0 && stateBuf.length <= MAX_SCREENSHOT_BYTES) {
                   stateShots[st] = 'data:image/jpeg;base64,' + stateBuf.toString('base64')
@@ -602,7 +642,11 @@ export async function browserAudit(
             // Restore default state before accessibility inspection so baseline audit matches default view.
             await frame
               .evaluate(() => {
-                window.postMessage({ type: 'idk:state', state: 'default' }, '*')
+                ;(
+                  globalThis as unknown as {
+                    window: { postMessage: (msg: unknown, targetOrigin: string) => void }
+                  }
+                ).window.postMessage({ type: 'idk:state', state: 'default' }, '*')
               })
               .catch(() => {})
             await page.waitForTimeout(80).catch(() => {})

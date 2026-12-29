@@ -1,8 +1,8 @@
 import { zlibSync } from 'fflate'
 import { empty, now, uid } from '@idk/engine/lite'
 import type { Artifact, Format, SlideItem, Workspace } from '@idk/contracts/lite'
-import { samples, trend, type Sample } from './sample-catalog.ts'
-export { samples, trend, type Sample }
+import { trend, type Sample } from './sample-catalog.ts'
+export type { Sample }
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256)

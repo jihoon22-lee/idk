@@ -57,18 +57,31 @@ export function PreviewFrame({
 
   useEffect(() => {
     const el = parent.current!
+    let raf = 0
+    let pending: { width: number; height: number } | null = null
     const obs = new ResizeObserver((e) => {
       const { width, height } = e[0].contentRect
-      resize({ width, height })
+      pending = { width, height }
+      if (raf) return
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        if (pending) {
+          resize(pending)
+          pending = null
+        }
+      })
     })
     obs.observe(el)
-    return () => obs.disconnect()
+    return () => {
+      obs.disconnect()
+      if (raf) cancelAnimationFrame(raf)
+    }
   }, [])
 
   useEffect(() => {
     function msg(e: MessageEvent) {
       if (e.source !== frame.current?.contentWindow || e.origin !== 'null') return
-      if (e.data?.type === 'idk:ready') loaded()
+      if (e.data?.type === 'idk:ready') update(1)
       const { onPick: handlePick, onError: handleError, onHover: handleHover } = callbacksRef.current
       if (
         pick &&
@@ -115,6 +128,8 @@ export function PreviewFrame({
   }, [html, ready])
 
   useEffect(() => {
+    if (!ready) return
+    void html
     frame.current?.contentWindow?.postMessage({ type: 'idk:pick', active: pick, specific }, '*')
     frame.current?.contentWindow?.postMessage({ type: 'idk:state', state }, '*')
   }, [state, html, pick, specific, ready])
@@ -208,6 +223,8 @@ export default function Preview({
   }, [syncStage])
 
   useEffect(() => {
+    void html
+    void iteration
     setRuntimeError({ count: 0, latest: '', dismissed: false })
     setHoverInfo(null)
   }, [html, iteration])

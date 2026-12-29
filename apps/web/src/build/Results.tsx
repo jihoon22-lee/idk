@@ -662,20 +662,26 @@ export function Results({
             </div>
             {activeShotSrc && (
               <div className="rounded-sm border border-line bg-soft p-2 flex items-center justify-center overflow-hidden">
-                <img
-                  src={activeShotSrc}
-                  alt={`브라우저 캡처 · ${activeShot?.label ?? ''}`}
-                  className={classNames(
-                    'block max-h-[380px] rounded-xs border border-line bg-white object-contain cursor-zoom-in',
-                    activeShotTab === 'mobile' ? 'max-w-[260px]' : 'max-w-full',
-                  )}
+                <button
+                  type="button"
+                  className="p-0 border-0 bg-transparent cursor-zoom-in rounded-xs focus-visible:outline-2 focus-visible:outline-accent"
+                  aria-label={`브라우저 캡처 확대 · ${activeShot?.label ?? ''}`}
                   onClick={() =>
                     setLightbox({
                       src: activeShotSrc,
                       label: activeShot?.label ?? '브라우저 캡처',
                     })
                   }
-                />
+                >
+                  <img
+                    src={activeShotSrc}
+                    alt={`브라우저 캡처 · ${activeShot?.label ?? ''}`}
+                    className={classNames(
+                      'block max-h-[380px] rounded-xs border border-line bg-white object-contain',
+                      activeShotTab === 'mobile' ? 'max-w-[260px]' : 'max-w-full',
+                    )}
+                  />
+                </button>
               </div>
             )}
           </div>

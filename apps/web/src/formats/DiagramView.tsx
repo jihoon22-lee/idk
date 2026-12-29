@@ -25,9 +25,33 @@ export function sanitizeDiagramSvg(rawSvg: string): string {
 
 let mermaidSeq = 0
 let mermaidQueue: Promise<unknown> = Promise.resolve()
+const MERMAID_SVG_CACHE_LIMIT = 24
+const mermaidSvgCache = new Map<string, string>()
+
+function getCachedMermaidSvg(key: string): string | undefined {
+  const hit = mermaidSvgCache.get(key)
+  if (hit === undefined) return undefined
+  mermaidSvgCache.delete(key)
+  mermaidSvgCache.set(key, hit)
+  return hit
+}
+
+function setCachedMermaidSvg(key: string, svg: string) {
+  mermaidSvgCache.delete(key)
+  mermaidSvgCache.set(key, svg)
+  if (mermaidSvgCache.size > MERMAID_SVG_CACHE_LIMIT) {
+    const oldest = mermaidSvgCache.keys().next().value
+    if (oldest !== undefined) mermaidSvgCache.delete(oldest)
+  }
+}
 
 function renderMermaidSerialized(code: string, dark: boolean): Promise<string> {
+  const cacheKey = `${dark ? '1' : '0'}:${code}`
+  const cached = getCachedMermaidSvg(cacheKey)
+  if (cached !== undefined) return Promise.resolve(cached)
   const run = async () => {
+    const hit = getCachedMermaidSvg(cacheKey)
+    if (hit !== undefined) return hit
     const safeCode = stripUnsafeMermaidDirectives(code)
     const { default: mermaid } = await import('mermaid')
     mermaid.initialize({
@@ -43,7 +67,9 @@ function renderMermaidSerialized(code: string, dark: boolean): Promise<string> {
     const id = `idk_mmd_${++mermaidSeq}`
     try {
       const rendered = await mermaid.render(id, safeCode)
-      return sanitizeSvgMarkup(rendered.svg, { allowMermaidStyle: true })
+      const sanitized = sanitizeSvgMarkup(rendered.svg, { allowMermaidStyle: true })
+      if (sanitized.trim()) setCachedMermaidSvg(cacheKey, sanitized)
+      return sanitized
     } finally {
       document.getElementById(id)?.remove()
       document.getElementById('d' + id)?.remove()
@@ -59,16 +85,18 @@ function useRenderedDiagram(diagram: DiagramData | undefined, dark: boolean) {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
+  const diagramKind = diagram?.kind
+  const diagramCode = diagram?.code
   useEffect(() => {
     let cancelled = false
-    const code = diagram?.code?.trim() ?? ''
-    if (!diagram || !code) {
+    const code = diagramCode?.trim() ?? ''
+    if (!diagramKind || !code) {
       setSvg('')
       setError('')
       setLoading(false)
       return
     }
-    if (diagram.kind === 'svg') {
+    if (diagramKind === 'svg') {
       const sanitized = sanitizeDiagramSvg(code)
       if (!sanitized.trim()) {
         setSvg('')
@@ -105,7 +133,7 @@ function useRenderedDiagram(diagram: DiagramData | undefined, dark: boolean) {
     return () => {
       cancelled = true
     }
-  }, [diagram?.kind, diagram?.code, dark])
+  }, [diagramKind, diagramCode, dark])
 
   return { svg, error, loading }
 }
@@ -229,6 +257,7 @@ function DiagramCodeEditor({
       contentClassName="w-[min(1060px,95vw)]"
       close={() => void requestClose()}
     >
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: container listens for Ctrl/Cmd+S shortcut bubbling from nested editor controls */}
       <div
         className="flex flex-col gap-3.5 min-w-0"
         onKeyDown={(e) => {
@@ -358,6 +387,7 @@ export default function DiagramView({
   const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
 
   useEffect(() => {
+    void artifact
     setZoom(1)
     setPan({ x: 0, y: 0 })
   }, [artifact])

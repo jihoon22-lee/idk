@@ -318,6 +318,7 @@ export default function Usage() {
   const [breakdownTab, setBreakdownTab] = useState<'provider' | 'model' | 'project'>('provider')
   const [loading, wait] = useState(true)
   useEffect(() => {
+    void changes
     const ctrl = new AbortController()
     wait(true)
     warn('')

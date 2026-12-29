@@ -23,6 +23,7 @@ const bound = sock.address()
 if (!bound || typeof bound === 'string') throw new Error('Failed to bind ephemeral port')
 const port = String(bound.port)
 const addr = 'http://127.0.0.1:' + port
+/** @param {string[]} args */
 const compose = (...args) =>
   execFileSync(
     'docker',
@@ -56,6 +57,11 @@ test.after(async () => {
 })
 
 let cookie = ''
+/**
+ * @param {string} path
+ * @param {{ method?: string; data?: unknown; status?: number; binary?: boolean }} [options]
+ * @returns {Promise<any>}
+ */
 const call = async (path, options = {}) => {
   const method = options.method ?? 'GET'
   const data = options.data
@@ -74,8 +80,18 @@ const call = async (path, options = {}) => {
   if (r.headers.getSetCookie()[0]) cookie = r.headers.getSetCookie()[0].split(';')[0]
   if (r.status !== (options.status ?? 200)) throw new Error(method + ' ' + path + ' · ' + r.status)
   if (options.binary) return Buffer.from(await r.arrayBuffer())
-  return r.status === 204 ? undefined : r.headers.get('content-type').includes('json') ? r.json() : r.text()
+  return r.status === 204
+    ? undefined
+    : (r.headers.get('content-type') ?? '').includes('json')
+      ? r.json()
+      : r.text()
 }
+/**
+ * @template T
+ * @param {() => Promise<T | undefined | false | null>} fn
+ * @param {number} [seconds]
+ * @returns {Promise<T>}
+ */
 const eventually = async (fn, seconds = 70) => {
   const deadline = Date.now() + seconds * 1000
   while (Date.now() < deadline) {
@@ -87,7 +103,10 @@ const eventually = async (fn, seconds = 70) => {
 }
 test('isolated self-host application and storage', { timeout: 420000 }, async (t) => {
   const user = { email: randomUUID() + '@example.test', password: randomUUID() }
-  let project, upload
+  /** @type {{ id: string; revision: number; state: unknown }} */
+  let project
+  /** @type {{ id: string }} */
+  let upload
   await t.test('production homepage, Vite bundle, API readiness and private registration', async () => {
     const version = JSON.parse(await readFile('package.json', 'utf8')).version
     assert.deepEqual(await call('/api/health'), { ok: true, release: version, protocol: 1 })
@@ -98,9 +117,9 @@ test('isolated self-host application and storage', { timeout: 420000 }, async (t
     assert.ok((await call(path)).length > 5000)
     assert.match(await call('/licenses.txt'), /react/i)
     const frame = await fetch(addr + '/api/preview-shell')
-    assert.match(frame.headers.get('content-security-policy'), /form-action 'none'/)
-    assert.match(frame.headers.get('content-security-policy'), /connect-src 'none'/)
-    await frame.body.cancel()
+    assert.match(frame.headers.get('content-security-policy') ?? '', /form-action 'none'/)
+    assert.match(frame.headers.get('content-security-policy') ?? '', /connect-src 'none'/)
+    await frame.body?.cancel()
     const session = await call('/api/session')
     assert.equal(session.mode, 'self')
     assert.equal(session.canRegister, true)
@@ -171,6 +190,7 @@ test('isolated self-host application and storage', { timeout: 420000 }, async (t
           if (child.exitCode !== null) throw new Error('Runner exited before connecting')
           return (await call('/api/options')).runner.connected
         })
+        /** @param {Record<string, unknown>} extra */
         const submit = async (extra) => {
           const ticket = randomUUID()
           const data = {
@@ -208,7 +228,12 @@ test('isolated self-host application and storage', { timeout: 420000 }, async (t
           location: 'local',
           cloudConsent: false,
         })
-        assert.ok(b.result.build.checks.some((c) => c.name === 'preview' && c.status === 'passed'))
+        assert.ok(
+          b.result.build.checks.some(
+            (/** @type {{ name: string; status: string }} */ c) =>
+              c.name === 'preview' && c.status === 'passed',
+          ),
+        )
         assert.ok(b.result.build.preview.includes('Generated'))
         const archive = await call('/api/runs/' + b.id + '/archive', { binary: true })
         assert.equal(archive.subarray(0, 2).toString(), 'PK')
@@ -287,6 +312,7 @@ test('isolated compose production browser', { timeout: 180000 }, async (t) => {
           acceptDownloads: false,
         })
         const page = await context.newPage()
+        /** @type {string[]} */
         const issues = []
         try {
           await context.route('**/*', (route) =>

@@ -31,6 +31,7 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: (id: strin
   const startedAtRef = useRef(Date.now())
 
   useEffect(() => {
+    void item.id
     remainingRef.current = item.duration
     startedAtRef.current = Date.now()
   }, [item.id, item.duration])
@@ -55,6 +56,7 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: (id: strin
   }
 
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: hover/focus pauses auto-dismiss countdown on live-region toast
     <div
       className={classNames(
         'toast pointer-events-auto relative flex w-fit max-w-full min-w-[190px] items-center justify-between gap-2.5 rounded-[14px] py-2.5 pr-2 pl-3.5 text-sm font-medium shadow-pop animate-[idk-slide-up_180ms_ease-out] max-sm:text-[13px]',

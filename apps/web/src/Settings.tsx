@@ -191,14 +191,15 @@ export default function SettingsModal() {
     closeNow()
   }
 
+  const runSafe = app.safe
   useEffect(() => {
     if (tab !== '파일') return
-    app.safe(async () => {
+    runSafe(async () => {
       const res = await api.uploadsPage()
       setFiles(res.uploads)
       setFilesCursor(res.nextCursor)
     })
-  }, [tab])
+  }, [tab, runSafe])
   async function savePrefs(items: string[]) {
     const saved = await api.api<{ items: string[] }>('preferences', 'PUT', { items })
     app.setPreferences(saved.items)

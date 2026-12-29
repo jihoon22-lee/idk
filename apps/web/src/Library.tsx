@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react'
 import {
   Archive,
-  ArrowUpRight,
   Copy,
   Folder,
   Plus,
@@ -22,21 +21,18 @@ import {
   Layers,
   RotateCcw,
   CheckCheck,
-  LoaderCircle,
-  ArrowRight,
   FolderGit2,
   RefreshCw,
   Compass,
   X,
 } from 'lucide-react'
-import { formats, type Format, type ProjectInfo, type Bucket, type ProjectMatch } from '@idk/contracts'
+import { formats, type Format, type ProjectInfo, type Bucket } from '@idk/contracts'
 import { contentOf } from '@idk/engine'
 import { useApp } from './state.tsx'
-import { Modal, Empty, Menu, IconButton, relative, nav, failText, classNames, clean } from './common.tsx'
+import { Empty, Menu, IconButton, relative, nav, classNames, clean } from './common.tsx'
 import { askConfirm, askPrompt } from './ConfirmDialog.tsx'
 import { LibrarySkeleton } from './ui/Skeleton.tsx'
 import * as apiModule from './api.ts'
-import { api } from './api.ts'
 
 const icons: Record<Format, typeof PanelsTopLeft> = {
   prototype: PanelsTopLeft,
@@ -123,14 +119,15 @@ export default function Library() {
   const trashItems = app.projects.filter((p) => p.bucket === 'trash')
   const selectedProjects = items.filter((p) => selectedIds.has(p.id))
 
+  const visibleIdsKey = items.map((p) => p.id).join(',')
   useEffect(() => {
     setSelectedIds((prev) => {
       if (!prev.size) return prev
-      const visible = new Set(items.map((p) => p.id))
+      const visible = new Set(visibleIdsKey ? visibleIdsKey.split(',') : [])
       const next = new Set([...prev].filter((id) => visible.has(id)))
       return next.size === prev.size ? prev : next
     })
-  }, [filter, formatFilter, app.projects.length])
+  }, [visibleIdsKey])
 
   function act(id: string, work: () => Promise<unknown>) {
     if (busy) return
@@ -687,136 +684,5 @@ export default function Library() {
         </>
       )}
     </main>
-  )
-}
-
-export function SearchLibrary() {
-  const app = useApp()
-  const [q, type] = useState('')
-  const [found, results] = useState<{ items: ProjectMatch[]; more: boolean }>()
-  const [error, fail] = useState('')
-  const [cursor, focus] = useState(0)
-  const needle = q.trim()
-  const items = needle
-    ? (found?.items ?? [])
-    : app.projects
-        .filter((p) => p.bucket !== 'trash')
-        .slice(0, 8)
-        .map((p) => ({ id: p.id, title: p.title, label: p.info?.caption || relative(p.updatedAt) }))
-  useEffect(() => {
-    results(undefined)
-    fail('')
-    focus(0)
-    if (!needle || !app.signed) return
-    const ctl = new AbortController()
-    const id = setTimeout(() => {
-      void api<{ items: ProjectMatch[]; more: boolean }>('find', 'POST', { q: needle }, ctl.signal)
-        .then((data) => {
-          if (!ctl.signal.aborted) results(data)
-        })
-        .catch((e) => {
-          if (!ctl.signal.aborted) fail(failText(e))
-        })
-    }, 220)
-    return () => {
-      clearTimeout(id)
-      ctl.abort()
-    }
-  }, [q, app.signed])
-  useEffect(() => {
-    document.getElementById('project-hit-' + cursor)?.scrollIntoView({ block: 'nearest' })
-  }, [cursor])
-  return (
-    <Modal title="검색" close={() => app.show(undefined)}>
-      <div className="grid min-w-0 gap-3">
-        <div className="search-input m-0 py-1.5">
-          <Search size={17} />
-          <input
-            type="search"
-            role="combobox"
-            className="h-8 min-w-0 flex-1 text-base sm:text-sm"
-            aria-label="내 작업 검색"
-            aria-autocomplete="list"
-            aria-expanded={!!items.length}
-            aria-controls="project-hits"
-            aria-activedescendant={items[cursor] ? 'project-hit-' + cursor : undefined}
-            value={q}
-            maxLength={120}
-            autoFocus
-            placeholder="프로젝트, 요청, 후보 제목, 결정으로 찾기"
-            onChange={(e) => {
-              type(e.target.value)
-              results(undefined)
-              focus(0)
-            }}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || !items.length) return
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                app.openMatch(items[cursor])
-              }
-              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                e.preventDefault()
-                focus((cursor + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length)
-              }
-            }}
-          />
-          {needle && !found && !error && app.signed ? (
-            <LoaderCircle className="spin" size={16} />
-          ) : q ? (
-            <IconButton label="검색어 지우기" onClick={() => type('')}>
-              <X size={16} />
-            </IconButton>
-          ) : null}
-        </div>
-        <p className="text-[13px] text-muted" aria-live="polite">
-          {error ||
-            (needle
-              ? found
-                ? '검색 결과 ' + items.length + (found.more ? '+' : '') + '개 · 최근 탐색부터 표시'
-                : '최근 150회와 후보에서 찾습니다.'
-              : '최근 프로젝트')}
-        </p>
-        <div
-          id="project-hits"
-          role="listbox"
-          aria-label="찾은 작업"
-          className="max-h-[min(50dvh,435px)] min-w-0 overflow-auto"
-        >
-          {items.map((hit, index) => (
-            <button
-              type="button"
-              key={index}
-              id={'project-hit-' + index}
-              role="option"
-              aria-selected={cursor === index}
-              onMouseMove={() => focus(index)}
-              onClick={() => app.openMatch(hit)}
-              className="flex w-full items-center gap-3 rounded-[10px] p-3 text-left text-sm text-ink transition-colors hover:bg-surface-hover aria-selected:bg-accent-soft aria-selected:text-link"
-            >
-              {'roundId' in hit && hit.roundId ? (
-                <ArrowUpRight size={17} className="flex-none" />
-              ) : (
-                <Folder size={17} className="flex-none" />
-              )}
-              <span className="grid min-w-0 flex-1 gap-0.5">
-                <strong className="truncate font-semibold">{hit.title}</strong>
-                {hit.title !== hit.label && <small className="truncate text-xs text-body">{hit.label}</small>}
-              </span>
-              <ArrowRight size={15} className="flex-none" />
-            </button>
-          ))}
-        </div>
-        {!app.signed ? (
-          <button type="button" className="secondary" onClick={() => app.show('login')}>
-            로그인 후 내 작업 찾기
-          </button>
-        ) : !items.length && found ? (
-          <p className="text-[13px] text-muted">
-            검색어를 바꿔 보세요. 휴지통에 있는 프로젝트는 검색되지 않습니다.
-          </p>
-        ) : null}
-      </div>
-    </Modal>
   )
 }

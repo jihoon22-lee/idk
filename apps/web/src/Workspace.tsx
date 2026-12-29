@@ -283,12 +283,14 @@ export default function WorkspacePage() {
     }
   }, [app.toggle])
 
+  const activeRoundId = round?.id
   useEffect(() => {
+    void activeRoundId
     reveal(false)
     setSharedStage('default')
     setSharedSlide(0)
     if (stage.current) stage.current.scrollLeft = 0
-  }, [round?.id])
+  }, [activeRoundId])
 
   useEffect(() => {
     function close(e: KeyboardEvent) {

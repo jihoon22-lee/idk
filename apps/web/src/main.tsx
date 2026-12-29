@@ -494,17 +494,18 @@ function Shell() {
   const appRef = useRef(app)
   appRef.current = app
 
+  const projectTitle = app.project?.title
   useEffect(() => {
     const title =
-      app.page === 'workspace' && app.project
-        ? `${app.project.title} · idk`
+      app.page === 'workspace' && projectTitle
+        ? `${projectTitle} · idk`
         : app.page === 'projects'
           ? '내 프로젝트 · idk'
           : app.page === 'examples'
             ? '예시 둘러보기 · idk'
             : 'idk'
     document.title = title
-  }, [app.page, app.project?.title])
+  }, [app.page, projectTitle])
 
   useEffect(() => {
     function keydown(e: KeyboardEvent) {

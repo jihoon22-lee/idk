@@ -348,6 +348,7 @@ function formatElapsed(seconds: number) {
 function ElapsedTimer({ since }: { since: number }) {
   const [nowMs, setNowMs] = useState(() => Date.now())
   useEffect(() => {
+    void since
     setNowMs(Date.now())
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
     return () => window.clearInterval(timer)
@@ -387,13 +388,27 @@ export function RunPlaceholder({
   const reasoningText = active && stream?.reasoning ? tailDisplay(stream.reasoning) : ''
 
   useEffect(() => {
+    void previewText
     const el = previewRef.current
-    if (el && previewStick.current) el.scrollTop = el.scrollHeight
+    if (!el || !previewStick.current) return
+    const raf = requestAnimationFrame(() => {
+      if (previewRef.current && previewStick.current) {
+        previewRef.current.scrollTop = previewRef.current.scrollHeight
+      }
+    })
+    return () => cancelAnimationFrame(raf)
   }, [previewText])
 
   useEffect(() => {
+    void reasoningText
     const el = reasoningRef.current
-    if (el && reasoningStick.current) el.scrollTop = el.scrollHeight
+    if (!el || !reasoningStick.current) return
+    const raf = requestAnimationFrame(() => {
+      if (reasoningRef.current && reasoningStick.current) {
+        reasoningRef.current.scrollTop = reasoningRef.current.scrollHeight
+      }
+    })
+    return () => cancelAnimationFrame(raf)
   }, [reasoningText])
 
   if (!job) {

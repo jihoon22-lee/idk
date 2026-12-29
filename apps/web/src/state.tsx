@@ -33,21 +33,13 @@ import * as api from './api.ts'
 import { snapshotBytes } from './snapshot-size.ts'
 import { noOptions, nav, failText, selectDefault, useNarrow } from './common.tsx'
 import { samples, type Sample } from './sample-catalog.ts'
-import { RunStreamStore, StreamProvider, useStreamForRun } from './state/streams.tsx'
-import type {
-  Front,
-  Overlay,
-  StreamBuffer,
-  ToastItem,
-  ToastOptions,
-  UpdateOptions,
-  WorkspaceView,
-} from './state/types.ts'
+import { RunStreamStore, StreamProvider } from './state/streams.tsx'
+import type { Front, Overlay, ToastItem, ToastOptions, UpdateOptions, WorkspaceView } from './state/types.ts'
 import { UndoStore } from './undo.ts'
 import { askConfirm } from './ConfirmDialog.tsx'
 
-export { StreamProvider, useStreamForRun }
-export type { Front, Overlay, StreamBuffer, ToastItem, ToastOptions, UpdateOptions, WorkspaceView }
+export { StreamProvider }
+export type { Front, Overlay, ToastItem, ToastOptions, UpdateOptions, WorkspaceView }
 
 const anonymous: Session = { mode: 'self', user: null, canRegister: true, openrouter: false }
 
@@ -714,8 +706,14 @@ export function useWorkbench() {
   undoRef.current = undo
   redoRef.current = redo
 
-  const canUndo = useMemo(() => undoStore.canUndo(project?.id), [undoStore, project?.id, historyTick])
-  const canRedo = useMemo(() => undoStore.canRedo(project?.id), [undoStore, project?.id, historyTick])
+  const canUndo = useMemo(() => {
+    void historyTick
+    return undoStore.canUndo(project?.id)
+  }, [undoStore, project?.id, historyTick])
+  const canRedo = useMemo(() => {
+    void historyTick
+    return undoStore.canRedo(project?.id)
+  }, [undoStore, project?.id, historyTick])
 
   const retrySave = useCallback(async () => {
     const epoch = version.current
@@ -1366,7 +1364,6 @@ export function useWorkbench() {
       undo,
       redo,
       workspaceView,
-      setWorkspaceView,
       home,
       openExample,
       locals,
@@ -1401,6 +1398,7 @@ export function useWorkbench() {
       conflict,
       recovering,
       newBlank,
+      ask,
       saveSample,
       preferences,
       settings,
@@ -1421,4 +1419,3 @@ export function AppContext({ value, children }: { value: Controller; children: R
     </StreamProvider>
   )
 }
-export const AppProvider = AppContext

@@ -61,6 +61,7 @@ function locate(html: string, selector: string) {
     )
       return node
   } catch {}
+  return undefined
 }
 
 const NON_TEXT_TAGS = new Set([

@@ -1,19 +1,7 @@
-import {
-  Children,
-  cloneElement,
-  isValidElement,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactElement,
-  type ReactNode,
-} from 'react'
-import ReactMarkdown from 'react-markdown'
-import gfm from 'remark-gfm'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   Copy,
-  Check,
   Download,
   Pin,
   Trash2,
@@ -34,9 +22,12 @@ import type { Artifact, Chart, Constraint, Workspace } from '@idk/contracts'
 import { handoff, markdownFor } from '@idk/engine'
 import { classNames, Menu, Modal, clean, saveFile, useLeaveWarning } from './common.tsx'
 import { askConfirm } from './ConfirmDialog.tsx'
+import { Prose } from './document/Prose.tsx'
 import { isSafeHttpsUrl } from './lib/sanitize.ts'
 import { useApp } from './state.tsx'
 import { btn, ui } from './ui/primitives.tsx'
+
+export { Prose }
 
 /** Parse formatted numeric cells like ₩12,500, $1,200, €45.20, 42.5%, (1,200), 1,200원 */
 function parseNumericValue(raw: string): number {
@@ -117,6 +108,20 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
   })
   const max = Math.max(1, ...nums.map(Math.abs).filter(Number.isFinite))
   const app = useApp()
+  const tableScrollRef = useRef<HTMLDivElement>(null)
+  const shouldVirtualize = !editing && displayedRows.length > 60
+  const rowVirtualizer = useVirtualizer({
+    count: shouldVirtualize ? displayedRows.length : 0,
+    getScrollElement: () => tableScrollRef.current,
+    estimateSize: () => 38,
+    overscan: 12,
+  })
+  const virtualItems = shouldVirtualize ? rowVirtualizer.getVirtualItems() : []
+  const padTop = virtualItems.length > 0 ? virtualItems[0].start : 0
+  const padBottom =
+    virtualItems.length > 0
+      ? Math.max(0, rowVirtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end)
+      : 0
 
   function toggleSort(col: number) {
     setSortState((prev) => {
@@ -198,7 +203,13 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
           현재 가중치로 저장
         </button>
       )}
-      <div className="overflow-auto max-w-full my-4 [&_td:not(:first-child)]:text-right">
+      <div
+        ref={tableScrollRef}
+        className={classNames(
+          'overflow-auto max-w-full my-4 [&_td:not(:first-child)]:text-right',
+          shouldVirtualize && 'max-h-[440px] [scrollbar-width:thin]',
+        )}
+      >
         <table>
           <thead>
             <tr>
@@ -262,43 +273,68 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
             </tr>
           </thead>
           <tbody>
-            {displayedRows.map((row, k) => (
-              <tr key={k}>
-                {row.map((cell, i) => (
-                  <td key={i}>
-                    {editing ? (
-                      <input
-                        className="min-w-[72px] w-full px-2 py-1 rounded-xs border border-edge bg-panel text-[13px] text-ink"
-                        value={cell}
-                        aria-label={columns[i] + ' ' + (k + 1)}
-                        onChange={(e) =>
-                          write(
-                            rows.map((r, m) =>
-                              k === m ? r.map((c, n) => (n === i ? e.target.value : c)) : r,
-                            ),
-                          )
-                        }
-                      />
-                    ) : (
-                      cell
-                    )}
-                  </td>
-                ))}
-                {editing && (
-                  <td>
-                    <button
-                      type="button"
-                      className={ui.iconBtnSm}
-                      aria-label="행 삭제"
-                      title="행 삭제"
-                      onClick={() => write(rows.filter((_, j) => j !== k))}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </td>
+            {shouldVirtualize ? (
+              <>
+                {padTop > 0 && (
+                  <tr>
+                    <td colSpan={columns.length} style={{ height: padTop, padding: 0, border: 0 }} />
+                  </tr>
                 )}
-              </tr>
-            ))}
+                {virtualItems.map((vi) => {
+                  const row = displayedRows[vi.index]
+                  return (
+                    <tr key={vi.index}>
+                      {row.map((cell, i) => (
+                        <td key={i}>{cell}</td>
+                      ))}
+                    </tr>
+                  )
+                })}
+                {padBottom > 0 && (
+                  <tr>
+                    <td colSpan={columns.length} style={{ height: padBottom, padding: 0, border: 0 }} />
+                  </tr>
+                )}
+              </>
+            ) : (
+              displayedRows.map((row, k) => (
+                <tr key={k}>
+                  {row.map((cell, i) => (
+                    <td key={i}>
+                      {editing ? (
+                        <input
+                          className="min-w-[72px] w-full px-2 py-1 rounded-xs border border-edge bg-panel text-[13px] text-ink"
+                          value={cell}
+                          aria-label={columns[i] + ' ' + (k + 1)}
+                          onChange={(e) =>
+                            write(
+                              rows.map((r, m) =>
+                                k === m ? r.map((c, n) => (n === i ? e.target.value : c)) : r,
+                              ),
+                            )
+                          }
+                        />
+                      ) : (
+                        cell
+                      )}
+                    </td>
+                  ))}
+                  {editing && (
+                    <td>
+                      <button
+                        type="button"
+                        className={ui.iconBtnSm}
+                        aria-label="행 삭제"
+                        title="행 삭제"
+                        onClick={() => write(rows.filter((_, j) => j !== k))}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -608,6 +644,7 @@ export function EditDocument({
   const [title, t] = useState(a.title),
     [summary, s] = useState(a.summary),
     [body, b] = useState(a.markdown)
+  const [previewBody, setPreviewBody] = useState(a.markdown)
   const [mode, setMode] = useState<'edit' | 'split' | 'preview'>('edit')
   const [saving, pending] = useState(false)
   const [error, warn] = useState('')
@@ -618,6 +655,15 @@ export function EditDocument({
     () => (app.project?.state.pins ?? []).filter((p) => p.label === '문장').map((p) => p.value),
     [app.project?.state.pins],
   )
+  useEffect(() => {
+    if (mode === 'preview') {
+      setPreviewBody(body)
+      return
+    }
+    if (mode !== 'split') return
+    const timer = window.setTimeout(() => setPreviewBody(body), 150)
+    return () => window.clearTimeout(timer)
+  }, [body, mode])
 
   function submitSave() {
     if (saving || !title.trim()) return
@@ -764,7 +810,7 @@ export function EditDocument({
               <div className="paper !m-0 !w-full max-w-none min-h-[300px] max-h-[380px] overflow-auto rounded-md border border-line bg-soft/60 !p-4 [scrollbar-width:thin]">
                 <h1 className="!text-xl">{title || '제목 없음'}</h1>
                 {summary && <p className="lede !my-2 !text-[13px]">{summary}</p>}
-                <Prose text={body} pins={sentencePins} />
+                <Prose text={previewBody} pins={sentencePins} />
               </div>
             </div>
           </div>
@@ -809,6 +855,7 @@ export default function DocumentView({
     [state.pins],
   )
   useEffect(() => {
+    void a
     set('')
     let timer: number
     // Keyboard and touch selection can change long after the original pointer event.
@@ -903,300 +950,5 @@ export default function DocumentView({
         </button>
       )}
     </div>
-  )
-}
-
-type CodeToken = { kind: 'plain' | 'comment' | 'string' | 'keyword' | 'number'; text: string }
-
-const CODE_KEYWORDS = new Set([
-  'async',
-  'await',
-  'break',
-  'case',
-  'catch',
-  'class',
-  'const',
-  'continue',
-  'def',
-  'default',
-  'delete',
-  'do',
-  'elif',
-  'else',
-  'enum',
-  'export',
-  'extends',
-  'false',
-  'finally',
-  'fn',
-  'for',
-  'from',
-  'func',
-  'function',
-  'if',
-  'impl',
-  'import',
-  'in',
-  'interface',
-  'let',
-  'match',
-  'new',
-  'nil',
-  'none',
-  'null',
-  'of',
-  'package',
-  'private',
-  'pub',
-  'public',
-  'raise',
-  'readonly',
-  'return',
-  'select',
-  'static',
-  'struct',
-  'super',
-  'switch',
-  'this',
-  'throw',
-  'true',
-  'try',
-  'type',
-  'typeof',
-  'undefined',
-  'var',
-  'void',
-  'where',
-  'while',
-  'with',
-  'yield',
-  'SELECT',
-  'FROM',
-  'WHERE',
-  'INSERT',
-  'INTO',
-  'UPDATE',
-  'DELETE',
-  'CREATE',
-  'TABLE',
-  'JOIN',
-  'ORDER',
-  'GROUP',
-  'BY',
-  'AND',
-  'OR',
-  'NOT',
-  'AS',
-  'LIMIT',
-])
-
-const HASH_COMMENT_LANGS = new Set([
-  'py',
-  'python',
-  'sh',
-  'bash',
-  'zsh',
-  'shell',
-  'yaml',
-  'yml',
-  'toml',
-  'rb',
-  'ruby',
-  'r',
-])
-
-function tokenizeCode(code: string, lang?: string): CodeToken[] {
-  const hashComments = !!lang && HASH_COMMENT_LANGS.has(lang.toLowerCase())
-  const pattern = hashComments
-    ? /(\/\*[\s\S]*?\*\/|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_]\w*\b)/g
-    : /(\/\*[\s\S]*?\*\/|\/\/[^\n]*|<!--[\s\S]*?-->|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_]\w*\b)/g
-
-  const tokens: CodeToken[] = []
-  let last = 0
-  let match: RegExpExecArray | null
-  while ((match = pattern.exec(code)) !== null) {
-    if (match.index > last) tokens.push({ kind: 'plain', text: code.slice(last, match.index) })
-    const value = match[0]
-    let kind: CodeToken['kind'] = 'plain'
-    if (
-      value.startsWith('//') ||
-      value.startsWith('/*') ||
-      value.startsWith('<!--') ||
-      (hashComments && value.startsWith('#'))
-    ) {
-      kind = 'comment'
-    } else if (value.startsWith('"') || value.startsWith("'") || value.startsWith('`')) {
-      kind = 'string'
-    } else if (/^(?:0x|\d)/.test(value)) {
-      kind = 'number'
-    } else if (CODE_KEYWORDS.has(value)) {
-      kind = 'keyword'
-    }
-    tokens.push({ kind, text: value })
-    last = match.index + value.length
-  }
-  if (last < code.length) tokens.push({ kind: 'plain', text: code.slice(last) })
-  return tokens
-}
-
-function tokenClass(kind: CodeToken['kind']): string | undefined {
-  if (kind === 'comment') return 'text-muted italic'
-  if (kind === 'string') return 'text-good'
-  if (kind === 'keyword') return 'text-link font-semibold'
-  if (kind === 'number') return 'text-caution'
-  return undefined
-}
-
-function extractText(node: ReactNode): string {
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(extractText).join('')
-  if (isValidElement<{ children?: ReactNode }>(node)) return extractText(node.props.children)
-  return ''
-}
-
-function CodeBlock({ children }: { children?: ReactNode }) {
-  const [copied, setCopied] = useState(false)
-  const child = Children.toArray(children).find((c) => isValidElement(c)) as
-    ReactElement<{ className?: string; children?: ReactNode }> | undefined
-  const className = child?.props.className ?? ''
-  const langMatch = /language-([\w-]+)/.exec(className)
-  const lang = langMatch?.[1]
-  const raw = extractText(child ? child.props.children : children).replace(/\n$/, '')
-  const tokens = useMemo(() => (raw.length <= 40000 ? tokenizeCode(raw, lang) : null), [raw, lang])
-
-  function copyCode() {
-    void navigator.clipboard
-      .writeText(raw)
-      .then(() => {
-        setCopied(true)
-        window.setTimeout(() => setCopied(false), 1800)
-      })
-      .catch(() => {})
-  }
-
-  return (
-    <div className="my-3 overflow-hidden rounded-[10px] border border-line bg-soft">
-      <div className="flex items-center justify-between gap-2 border-b border-line bg-panel/70 px-3 py-1.5 text-[11px] font-medium text-muted">
-        <span className="font-mono uppercase tracking-wide">{lang || 'code'}</span>
-        <button
-          type="button"
-          className="inline-flex items-center gap-1 rounded-xs px-1.5 py-0.5 text-[11px] font-semibold text-body transition-colors hover:bg-surface-hover hover:text-ink"
-          onClick={copyCode}
-        >
-          {copied ? <Check size={12} className="text-good" /> : <Copy size={12} />}
-          {copied ? '복사됨' : '복사'}
-        </button>
-      </div>
-      <pre className="!m-0 !border-0 !rounded-none !bg-transparent overflow-x-auto !px-3.5 !py-3 font-mono text-xs leading-relaxed">
-        <code>
-          {tokens
-            ? tokens.map((tok, i) => {
-                const cls = tokenClass(tok.kind)
-                return cls ? (
-                  <span key={i} className={cls}>
-                    {tok.text}
-                  </span>
-                ) : (
-                  tok.text
-                )
-              })
-            : raw}
-        </code>
-      </pre>
-    </div>
-  )
-}
-
-function escapeRegExp(s: string) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function buildHighlightRegex(pins: string[]): RegExp | null {
-  const unique = Array.from(new Set(pins.map((p) => p.trim()).filter((p) => p.length >= 2))).sort(
-    (a, b) => b.length - a.length,
-  )
-  if (!unique.length) return null
-  const pattern = unique.map((p) => escapeRegExp(p).replace(/\s+/g, '\\s+')).join('|')
-  try {
-    return new RegExp(`(${pattern})`, 'g')
-  } catch {
-    return null
-  }
-}
-
-function highlightNode(node: ReactNode, regex: RegExp | null, keyPrefix = 'hl'): ReactNode {
-  if (!regex || node === null || node === undefined || typeof node === 'boolean') return node
-  if (typeof node === 'string') {
-    if (!regex.test(node)) return node
-    regex.lastIndex = 0
-    const parts: ReactNode[] = []
-    let last = 0
-    let match: RegExpExecArray | null
-    let idx = 0
-    while ((match = regex.exec(node)) !== null) {
-      if (match.index > last) parts.push(node.slice(last, match.index))
-      parts.push(
-        <mark key={`${keyPrefix}-${idx++}`} className="bg-accent-soft text-ink rounded-xs px-0.5">
-          {match[0]}
-        </mark>,
-      )
-      last = match.index + match[0].length
-      if (!match[0].length) break
-    }
-    if (last < node.length) parts.push(node.slice(last))
-    return parts.length ? parts : node
-  }
-  if (Array.isArray(node)) {
-    return node.map((child, i) => highlightNode(child, regex, `${keyPrefix}-${i}`))
-  }
-  if (isValidElement<{ children?: ReactNode }>(node)) {
-    if (
-      typeof node.type === 'string' &&
-      (node.type === 'code' || node.type === 'pre' || node.type === 'mark')
-    ) {
-      return node
-    }
-    if (node.props.children === undefined) return node
-    return cloneElement(node, undefined, highlightNode(node.props.children, regex, keyPrefix))
-  }
-  return node
-}
-
-export function Prose({ text, pins }: { text: string; pins?: string[] }) {
-  const app = useApp() as ReturnType<typeof useApp> | null
-  const resolvedPins = useMemo(() => {
-    if (pins !== undefined) return pins
-    return (app?.project?.state.pins ?? []).filter((p) => p.label === '문장').map((p) => p.value)
-  }, [pins, app?.project?.state.pins])
-  const regex = useMemo(() => buildHighlightRegex(resolvedPins), [resolvedPins])
-
-  return (
-    <ReactMarkdown
-      remarkPlugins={[gfm]}
-      skipHtml
-      components={{
-        a: ({ href, children }) =>
-          href?.startsWith('https://') ? (
-            <a href={href} rel="noopener noreferrer" target="_blank">
-              {highlightNode(children, regex, 'a')}
-            </a>
-          ) : (
-            <span>{highlightNode(children, regex, 'span')}</span>
-          ),
-        img: ({ alt }) => <span>{alt}</span>,
-        pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-        p: ({ children }) => <p>{highlightNode(children, regex, 'p')}</p>,
-        li: ({ children }) => <li>{highlightNode(children, regex, 'li')}</li>,
-        blockquote: ({ children }) => <blockquote>{highlightNode(children, regex, 'bq')}</blockquote>,
-        td: ({ children }) => <td>{highlightNode(children, regex, 'td')}</td>,
-        th: ({ children }) => <th>{highlightNode(children, regex, 'th')}</th>,
-        h1: ({ children }) => <h1>{highlightNode(children, regex, 'h1')}</h1>,
-        h2: ({ children }) => <h2>{highlightNode(children, regex, 'h2')}</h2>,
-        h3: ({ children }) => <h3>{highlightNode(children, regex, 'h3')}</h3>,
-        h4: ({ children }) => <h4>{highlightNode(children, regex, 'h4')}</h4>,
-      }}
-    >
-      {text}
-    </ReactMarkdown>
   )
 }

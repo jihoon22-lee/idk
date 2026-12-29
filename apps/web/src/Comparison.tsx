@@ -79,10 +79,12 @@ function Changes({ left, right }: { left: Version; right: Version }) {
   const parsed = useMemo(() => parseUnifiedPatchRows(patch), [patch])
   const rawLines = useMemo(() => patch.split('\n'), [patch])
 
+  const diffResetKey = `${chosen ?? ''}:${left.c.id}:${right.c.id}`
   useEffect(() => {
+    void diffResetKey
     setActiveHunk(0)
     setCount(400)
-  }, [chosen, left.c.id, right.c.id])
+  }, [diffResetKey])
 
   function jumpHunk(nextIdx: number) {
     if (!parsed.hunks) return
@@ -416,18 +418,22 @@ export default function Comparison({
   const after = second?.a ? { ...second, a: second.a } : undefined
   const [error, fail] = useState('')
   const [attempt, retry] = useState(0)
+  const firstTicket = first && !first.a ? first.c.ticket : undefined
+  const secondTicket = second && !second.a ? second.c.ticket : undefined
+  const hydrate = app.hydrate
   useEffect(() => {
     let pending = true
+    void attempt
     fail('')
-    if (first && second && (!first.a || !second.a)) {
-      void app.hydrate([first.c.ticket, second.c.ticket]).catch((err) => {
+    if (firstTicket || secondTicket) {
+      void hydrate([firstTicket, secondTicket]).catch((err) => {
         if (pending) fail(failText(err))
       })
     }
     return () => {
       pending = false
     }
-  }, [a, b, attempt])
+  }, [firstTicket, secondTicket, hydrate, attempt])
 
   const [syncSlide, setSyncSlide] = useState(0)
   const [wipeOpen, setWipeOpen] = useState(false)

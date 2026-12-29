@@ -95,8 +95,9 @@ function summarize(state: Record<string, unknown>): ProjectSummary {
   const count = (v: unknown) => (Array.isArray(v) ? v.length : 0)
   const phrase = [current?.change, current?.goal].find((x) => typeof x === 'string' && x.trim())
   const todo = Array.isArray(current?.followUp?.items)
-    ? current.followUp.items.find((item: any) => item?.done === false && typeof item?.label === 'string')
-        ?.label
+    ? (current.followUp.items as { done?: unknown; label?: unknown }[]).find(
+        (item) => item?.done === false && typeof item?.label === 'string',
+      )?.label
     : undefined
   const next = todo ?? current?.followUp?.note
   const format =

@@ -153,10 +153,12 @@ export default function Notes({
   const chat = useRef<HTMLDivElement>(null)
   const last = r?.chat?.at(-1)
   const latest = runFor(app.jobs, last?.ticket)
+  const scrollKey = `${r?.id ?? ''}:${last?.ticket ?? ''}:${latest?.status ?? ''}:${tab}:${allRounds ? 1 : 0}`
   useEffect(() => {
+    void scrollKey
     const el = chat.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [r?.id, last?.ticket, latest?.status, tab, allRounds])
+  }, [scrollKey])
 
   if (tab === 'thread') {
     const visibleRounds = allRounds

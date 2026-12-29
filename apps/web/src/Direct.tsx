@@ -281,6 +281,7 @@ function kind(file: File, activeMode?: Mode): Mode | undefined {
     }
     return 'text'
   }
+  return undefined
 }
 
 async function read(mode: Mode, file: File) {

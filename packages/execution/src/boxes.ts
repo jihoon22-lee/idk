@@ -1,5 +1,5 @@
 import type { Tree } from './files.ts'
-import type { ExecutionConfig, ExecutionOptions } from './types.ts'
+import type { ExecutionOptions } from './types.ts'
 
 export interface Output {
   code: number
@@ -17,8 +17,6 @@ export interface Box {
   run(argv: string[], options?: RunOptions): Promise<Output>
   close(): Promise<void>
 }
-
-export type BoxFactory = (config: ExecutionConfig, options: ExecutionOptions) => Box
 
 export const maxResponse = 6 * 1024 * 1024
 

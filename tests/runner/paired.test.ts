@@ -41,7 +41,9 @@ test(
   { timeout: 150_000 },
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'idk-paired-'))
-    const cleanup: Array<() => Promise<unknown> | void> = [() => rm(root, { recursive: true, force: true })]
+    const cleanup: Array<() => Promise<unknown> | undefined> = [
+      () => rm(root, { recursive: true, force: true }),
+    ]
     t.after(async () => {
       const errors = []
       for (const close of cleanup.reverse()) {
@@ -220,6 +222,7 @@ test(
     const opts = await waitFor('runner ready', async () => {
       const opts = await owner.options()
       if (opts.runner.connected) return opts
+      return undefined
     })
     assert.equal(opts.runner.label, 'temporary PC')
     assert.equal(opts.release, RELEASE)
@@ -245,6 +248,7 @@ test(
         assert.equal(r.statusCode, 200)
         const job = r.json<Job>()
         if (job.status !== 'queued' && job.status !== 'running') return job
+        return undefined
       })
     const common = {
       version: 1 as const,

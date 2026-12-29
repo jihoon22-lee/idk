@@ -43,7 +43,20 @@ const listQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 })
 
-function asRun(row: Record<string, any>): Run {
+type RunRow = {
+  id: string
+  project_id: string
+  status: Run['status']
+  payload: Record<string, unknown>
+  result: unknown
+  error: string | null
+  logs: string[]
+  created_at: Date
+  updated_at: Date
+  cancel_requested: boolean
+}
+
+function asRun(row: RunRow): Run {
   return {
     id: row.id,
     projectId: row.project_id,

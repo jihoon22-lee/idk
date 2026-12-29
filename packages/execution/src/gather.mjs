@@ -8,11 +8,18 @@ const { argv, port, lexer } = JSON.parse(process.argv[1])
 const { parse, init } = await import('data:text/javascript;base64,' + lexer)
 await init()
 const origin = 'http://127.0.0.1:' + port
-let root, child, fault
+/** @type {string | undefined} */
+let root
+/** @type {import('node:child_process').ChildProcess | undefined} */
+let child
+/** @type {unknown} */
+let fault
+/** @type {Record<string, string>} */
 const output = Object.create(null)
 let total = 0,
   clipped = false
 const limit = 4 * 1024 * 1024
+/** @param {string} key */
 async function load(key) {
   if (child) {
     const res = await fetch(origin + key, { redirect: 'error', signal: AbortSignal.timeout(2500) })
@@ -25,12 +32,14 @@ async function load(key) {
     }
     return Buffer.concat(pieces, length)
   }
+  if (!root) throw new Error('missing root')
   const file = await realpath(resolve(root, decodeURIComponent(key.slice(1))))
   if (!file.startsWith(root + sep)) throw new Error('invalid path')
   const meta = await stat(file)
   if (!meta.isFile() || meta.size + total > limit) throw new Error('asset too large')
   return readFile(file)
 }
+/** @param {string} key @param {number} [depth] */
 async function collect(key, depth = 0) {
   if (key in output) return
   if (Object.keys(output).length >= 100 || depth > 18) {
@@ -47,7 +56,9 @@ async function collect(key, depth = 0) {
   const isJs = /\.[cm]?js$/i.test(key)
   const isCss = /\.css$/i.test(key)
   if (!isJs && !isCss && !/\.html?$/.test(key) && key !== '/') return
+  /** @type {string[]} */
   const links = []
+  /** @param {string} source */
   function scripts(source) {
     if (source.length > 1_600_000) {
       clipped = true

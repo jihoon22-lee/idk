@@ -16,6 +16,7 @@ import { activeRound, uid } from '@idk/engine'
 import { notebook, recordFollowUp } from '@idk/engine/notebook'
 import { actions, formats, type FollowUp, type Round } from '@idk/contracts'
 import { useApp } from './state.tsx'
+import { useProject } from './state/hooks.ts'
 import { clean, classNames, IconButton, Modal, saveFile, StatusBadge, useLeaveWarning } from './common.tsx'
 import { askConfirm } from './ConfirmDialog.tsx'
 import { Prose } from './Document.tsx'
@@ -30,7 +31,7 @@ function next(r: Round) {
 
 export default function Notebook() {
   const app = useApp()
-  const project = app.project!
+  const project = useProject()
   const s = project.state
   const [roundId, select] = useState(() => activeRound(s)!.id)
   const r = s.rounds.find((v) => v.id === roundId) ?? activeRound(s)!
@@ -104,40 +105,46 @@ export default function Notebook() {
   }, [markdown, view, printing])
   const outputMarkdown = view === 'preview' || printing ? markdown : idleMarkdown
   const controller = useRef(0)
+  const buildTicketKey = r.candidates
+    .map((c) => c.buildTicket)
+    .filter(Boolean)
+    .join(',')
+  const hydrate = app.hydrate
+  const reportProblem = app.problem
   useEffect(() => {
     const id = ++controller.current
-    const tickets = r.candidates.map((c) => c.buildTicket).filter(Boolean)
+    const tickets = buildTicketKey ? buildTicketKey.split(',') : []
     if (tickets.length)
-      void app.hydrate(tickets).catch((e) => {
-        if (id === controller.current) app.problem(e)
+      void hydrate(tickets).catch((e) => {
+        if (id === controller.current) reportProblem(e)
       })
     return () => {
       controller.current++
     }
-  }, [r.id])
+  }, [buildTicketKey, hydrate, reportProblem])
   useLeaveWarning(changed)
 
   // Debounced auto-save after 2 seconds of idle typing when enabled.
+  const updateState = app.update
   useEffect(() => {
     if (!autoSave || !draftChanged || busy) return
     const targetRoundId = r.id
     const currentDraft = draft
     const timer = window.setTimeout(() => {
       wait(true)
-      void app
-        .update((prev) => recordFollowUp(prev, targetRoundId, currentDraft))
+      void updateState((prev) => recordFollowUp(prev, targetRoundId, currentDraft))
         .then(() => {
           setAutoSavedAt(Date.now())
         })
         .catch((e) => {
-          app.problem(e)
+          reportProblem(e)
         })
         .finally(() => {
           wait(false)
         })
     }, 2000)
     return () => window.clearTimeout(timer)
-  }, [autoSave, draftChanged, busy, draft, r.id])
+  }, [autoSave, draftChanged, busy, draft, r.id, updateState, reportProblem])
 
   function toggleAutoSave() {
     setAutoSave((prev) => {

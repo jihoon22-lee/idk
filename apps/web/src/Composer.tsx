@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useRef, useEffect } from 'react'
+import { lazy, Suspense, useCallback, useState, useRef, useEffect } from 'react'
 import {
   ArrowUp,
   ChevronDown,
@@ -72,15 +72,19 @@ const supported =
 function useRoundField<T>(key: string, initial: T) {
   const [values, store] = useState(() => new Map<string, T>())
   const get = (map: Map<string, T>) => (map.has(key) ? map.get(key)! : initial)
-  function set(change: T | ((previous: T) => T)) {
-    store((old) => {
-      const next = typeof change === 'function' ? (change as (v: T) => T)(get(old)) : change
-      const map = new Map(old)
-      if (next === initial || (Array.isArray(next) && !next.length)) map.delete(key)
-      else map.set(key, next)
-      return map
-    })
-  }
+  const set = useCallback(
+    (change: T | ((previous: T) => T)) => {
+      store((old) => {
+        const cur = old.has(key) ? old.get(key)! : initial
+        const next = typeof change === 'function' ? (change as (v: T) => T)(cur) : change
+        const map = new Map(old)
+        if (next === initial || (Array.isArray(next) && !next.length)) map.delete(key)
+        else map.set(key, next)
+        return map
+      })
+    },
+    [key, initial],
+  )
   return [get(values), set] as const
 }
 
@@ -137,6 +141,7 @@ export default function Composer({
   }, [])
 
   useEffect(() => {
+    void value
     const el = area.current
     if (!el) return
     const minHeight = nested ? 78 : 92
@@ -168,13 +173,16 @@ export default function Composer({
     if (!nested && app.homePulse) {
       area.current?.focus()
       setKind(undefined)
+      for (const u of thumbUrlsRef.current) URL.revokeObjectURL(u)
+      thumbUrlsRef.current.clear()
+      setThumbs({})
       setFiles([])
       setPendingUploads([])
       setUrls([])
       custom(undefined)
       showPlan(undefined)
     }
-  }, [app.homePulse])
+  }, [nested, app.homePulse, setKind, setFiles, setPendingUploads, setUrls, custom])
   const suggested = kind ?? (nested && current ? current.format : suggestFormat(value))
   function addFiles(items: File[]) {
     if (!items.length) return
@@ -253,6 +261,7 @@ export default function Composer({
   })
   return (
     <>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: dropzone container handles file drag-and-drop around the interactive composer */}
       <div
         className={classNames('composer', nested && 'mini', drop && 'dropping')}
         onDragOver={(e) => {

@@ -214,6 +214,7 @@ function SlideEditorModal({
       contentClassName="w-[min(1060px,95vw)]"
       close={() => void requestClose()}
     >
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: container listens for Ctrl/Cmd+S shortcut bubbling from nested slide editor inputs */}
       <div
         className="flex flex-col gap-4 min-w-0"
         onKeyDown={(e) => {
@@ -570,6 +571,7 @@ export default function SlideView({
   const [editorOpen, setEditorOpen] = useState(false)
 
   useEffect(() => {
+    void artifact
     setLocalIndex(0)
   }, [artifact])
 
