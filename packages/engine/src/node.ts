@@ -1,5 +1,5 @@
 import { jobSchema } from '@idk/contracts'
-import type { Citation, Generation, Outcome, RunInput, StreamDelta } from '@idk/contracts'
+import type { Artifact, Citation, Generation, Outcome, RunInput, StreamDelta } from '@idk/contracts'
 import { configFromEnv as providerConfig, generate, listProviders } from '@idk/providers'
 import {
   configFromEnv as executionConfig,
@@ -97,7 +97,15 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         auth: p.id === 'openrouter' ? (key ? ('oauth' as const) : ('host' as const)) : undefined,
       }))
   const searchKey = pub ? undefined : env.IDK_BRAVE_SEARCH_KEY
-  const info = (key?: string) => ({ providers: enabled(key), local, cloud: !!ec.cloud, search: !!searchKey })
+  const info = (key?: string) => {
+    const list = enabled(key)
+    return {
+      providers: list,
+      local,
+      cloud: !!ec.cloud,
+      search: !!searchKey || list.some((p) => p.available && p.capabilities.webSearch),
+    }
+  }
   async function run(input: RunInput, options: RunOptions): Promise<Outcome> {
     const { user, project, uploads } = input
     const p = jobSchema.parse(input.payload)
@@ -110,7 +118,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         throw new Error('개인 실행기에서 게시를 확인해 주세요.')
       const published = await publishBuild(
         ec,
-        { owner, buildId: p.buildId, channel: p.channel, seal: p.seal },
+        { owner, buildId: p.buildId, channel: p.channel, seal: p.seal, gitMode: p.gitMode },
         options.approvePublish,
         ex,
       )
@@ -168,9 +176,18 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         images.push({ mimeType: f.mimeType, data: f.data })
       } else {
         const doc = await readAttachment(f)
-        documents.push(doc)
+        documents.push({
+          name: doc.name,
+          text: doc.text,
+          coverage: doc.coverage,
+          ...(doc.scanned ? { scanned: 'true' } : {}),
+        })
         if (doc.coverage === '부분 발췌')
           warnings.push(doc.name + ' 문서는 길이 제한으로 앞부분만 참고했습니다.')
+        if (doc.scanned)
+          warnings.push(
+            doc.name + ' 문서는 스캔된 PDF로 보입니다. 페이지를 이미지로 첨부하거나 비전 모델을 권장합니다.',
+          )
       }
     }
     const projectFiles: Record<string, string> = Object.create(null)
@@ -224,7 +241,10 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       return { system, cachePrefix, prompt, output }
     }
     // Reject invalid inputs and impossible budgets before contacting research services.
-    if (p.search && !searchKey) throw new Error('이 실행기에 검색 키가 설정되지 않았습니다.')
+    const useBraveSearch = p.search && !!searchKey
+    const useNativeSearch = p.search && !!provider.capabilities.webSearch
+    if (p.search && !useBraveSearch && !useNativeSearch)
+      throw new Error('이 실행기에 검색 키가 설정되지 않았습니다.')
     if (p.urls.length || p.search) prepare([])
     const sources: Citation[] = []
     for (const url of p.urls) {
@@ -236,14 +256,23 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         warnings.push(new URL(url).hostname + ' 페이지 확인 불가')
       }
     }
-    if (p.search) {
-      if (!searchKey) throw new Error('이 실행기에 검색 키가 설정되지 않았습니다.')
+    if (useBraveSearch) {
       log('사용자가 선택한 웹 검색 실행')
-      const results = await search(p.goal, searchKey, AbortSignal.any([signal, AbortSignal.timeout(20000)]))
+      const searchQuery = [p.goal, p.change, p.angle]
+        .filter(Boolean)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 380)
+      const results = await search(
+        searchQuery || p.goal,
+        searchKey!,
+        AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+      )
       sources.push(...results)
       warnings.push('검색 결과 요약을 참고했습니다. 원문에서 다시 확인하세요.')
     }
-    if ((p.search || p.urls.length) && !sources.length)
+    if ((useBraveSearch || p.urls.length) && !sources.length && !useNativeSearch)
       throw new Error('요청한 출처를 확인하지 못해 모델 호출을 보류했습니다.')
     // A selected research artifact can carry forward its verified reference list.
     const verified = [...sources]
@@ -253,7 +282,82 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       }
     const { system, cachePrefix, prompt, output } = prepare(sources)
     signal.throwIfAborted()
-    log('선택한 실행기로 요청 전송')
+
+    if (p.format === 'image' && p.action !== 'discuss' && p.action !== 'propose') {
+      if (provider.capabilities.imageGeneration) {
+        log('선택한 실행기로 이미지 생성 요청 전송')
+        const mg = material.generation
+        const imagePrompt = [
+          mg.goal,
+          mg.change ? '수정 요청: ' + mg.change : '',
+          mg.angle ? '시각 방향: ' + mg.angle : '',
+          mg.pins.length
+            ? '유지할 조건: ' + mg.pins.map((pin) => `${pin.label}: ${pin.value}`).join('; ')
+            : '',
+          mg.decisions.length ? '확정 사항: ' + mg.decisions.join('; ') : '',
+          mg.excluded.length ? '피할 방향: ' + mg.excluded.slice(-5).join('; ') : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+          .slice(0, 4000)
+        const imageRes = await generate(
+          providers(options.openRouterKey),
+          {
+            provider: p.route.provider,
+            model: p.route.model,
+            prompt: imagePrompt,
+            images: images.length ? images : undefined,
+            imageGeneration: { count: 1 },
+          },
+          { signal },
+        )
+        signal.throwIfAborted()
+        const media = (imageRes.images ?? []).map((img) => ({
+          src: img.dataUrl,
+          alt: img.alt || p.goal.slice(0, 200) || '생성된 이미지',
+          ...(img.width ? { width: img.width } : {}),
+          ...(img.height ? { height: img.height } : {}),
+          prompt: img.prompt || imagePrompt,
+        }))
+        const rawArtifact: Artifact = {
+          title: (p.goal.slice(0, 80) || '이미지 시안').trim(),
+          summary: (p.angle || '요청을 바탕으로 생성한 이미지입니다.').slice(0, 4000),
+          markdown:
+            imageRes.text && imageRes.text.trim() !== imagePrompt.trim()
+              ? imageRes.text.trim()
+              : `생성 프롬프트:\n\n${imagePrompt}`,
+          parts: [
+            { label: '시각 방향', value: p.angle },
+            { label: '이미지 프롬프트', value: imagePrompt },
+          ],
+          files: Object.create(null),
+          sources: verified.slice(0, 60),
+          media,
+          assumption: '구도·스타일·색감이 의도에 맞는지 확인하세요.',
+        }
+        const restored = material.restore(rawArtifact)
+        const checked = ensurePins(p, restored)
+        const duplicate = repeatedDirection(p, checked.artifact)
+        if (duplicate)
+          throw new Error(
+            '이전에 제외한 방향과 같은 결과입니다. 이번 결과는 제외하고 관점을 바꾸어 다시 탐색하세요.',
+          )
+        log('이미지 생성 완료')
+        return {
+          artifact: checked.artifact,
+          model: imageRes.model ?? p.route.model,
+          usage: imageRes.usage,
+          warnings: [...warnings, ...checked.warnings],
+          pinStatuses: checked.pinStatuses,
+          sourceDigest: p.projectFiles?.digest,
+        }
+      }
+      warnings.push(
+        '선택한 실행기는 직접 이미지 생성을 지원하지 않아 이미지 시안과 프롬프트를 텍스트로 작성했습니다.',
+      )
+    }
+
+    log(useNativeSearch ? '선택한 실행기로 네이티브 웹 검색 요청 전송' : '선택한 실행기로 요청 전송')
     const cacheKey =
       'idk-' +
       createHash('sha256')
@@ -302,6 +406,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
           schema: provider.capabilities.structuredOutput ? artifactJsonSchema(p.format, p.action) : undefined,
           images: images.length ? images : undefined,
           maxTokens: provider.capabilities.tokenLimit ? output : undefined,
+          ...(useNativeSearch ? { webSearch: true } : {}),
         },
         {
           signal,
@@ -332,7 +437,22 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         flushTimer = undefined
       }
     }
-    const parsed = readOutput(response.text, p.format, verified, p.action)
+    const allVerified = [...verified]
+    if (response.citations?.length) {
+      for (const cit of response.citations) {
+        if (allVerified.length >= 60) break
+        if (!allVerified.some((s) => s.url === cit.url)) allVerified.push(cit)
+      }
+    }
+    const parsed = readOutput(response.text, p.format, allVerified, p.action)
+    if (response.citations?.length) {
+      const mergedSources = [...parsed.artifact.sources]
+      for (const cit of response.citations) {
+        if (mergedSources.length >= 60) break
+        if (!mergedSources.some((s) => s.url === cit.url)) mergedSources.push(cit)
+      }
+      parsed.artifact.sources = mergedSources
+    }
     parsed.artifact = material.restore(parsed.artifact)
     if (p.format === 'code' && p.parents.some((parent) => Object.keys(parent.files).length > 0))
       parsed.artifact.files = mergeParentCodeFiles(p.parents, parsed.artifact.files, parsed.deletePaths)

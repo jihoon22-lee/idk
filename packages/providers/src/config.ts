@@ -1,6 +1,7 @@
 import { accessSync, constants, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { delimiter, isAbsolute, join } from 'node:path'
+import { builtinPricing } from './pricing.ts'
 import {
   ids,
   type Capabilities,
@@ -80,7 +81,16 @@ function prices(source: string | undefined, models: string[]): Pricing | undefin
       if (!Object.hasOwn(data, id)) continue
       const pair = data[id]
       if (!pair || ![pair.input, pair.output].every((v) => Number.isFinite(v) && v >= 0)) continue
-      prices[id] = { input: pair.input, output: pair.output }
+      const cachedInput =
+        pair.cachedInput !== undefined && Number.isFinite(pair.cachedInput) && pair.cachedInput >= 0
+          ? pair.cachedInput
+          : undefined
+      prices[id] = {
+        input: pair.input,
+        output: pair.output,
+        ...(cachedInput !== undefined ? { cachedInput } : {}),
+        source: 'env',
+      }
     }
     return Object.keys(prices).length ? prices : undefined
   } catch {
@@ -189,8 +199,24 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ProviderCon
   for (const id of ids) {
     const connection = connections[id]
     if (!connection) continue
-    const pricing = prices(env['IDK_' + id.toUpperCase() + '_PRICING'], connection.models)
-    if (pricing) connection.pricing = pricing
+    const envPricing = prices(env['IDK_' + id.toUpperCase() + '_PRICING'], connection.models)
+    const officialBase = id in apis ? apis[id as keyof typeof apis][1] : ''
+    const allowBuiltin =
+      env.IDK_BUILTIN_PRICING !== '0' &&
+      (env.IDK_BUILTIN_PRICING === '1' || (!!officialBase && connection.baseURL === officialBase))
+    const merged: Pricing = Object.create(null)
+    if (allowBuiltin) {
+      for (const model of connection.models) {
+        const ref = builtinPricing(id, model)
+        if (ref) merged[model] = ref
+      }
+    }
+    if (envPricing) {
+      for (const [model, pair] of Object.entries(envPricing)) {
+        merged[model] = pair
+      }
+    }
+    if (Object.keys(merged).length) connection.pricing = merged
   }
   const timeout = Number(env.IDK_PROVIDER_TIMEOUT_MS)
   const timeoutMs = Number.isSafeInteger(timeout) && timeout > 0 ? Math.min(timeout, 3_600_000) : 180_000
@@ -239,8 +265,8 @@ export function capabilitiesFor(id: ProviderId): Capabilities {
     tokenLimit: id in apis,
     structuredOutput: ['openai', 'anthropic', 'gemini', 'openrouter'].includes(id),
     promptCaching: ['openai', 'anthropic', 'gemini', 'openrouter', 'claude', 'claude_sdk', 'pi'].includes(id),
-    webSearch: false,
-    imageGeneration: false,
+    webSearch: ['openai', 'anthropic', 'gemini'].includes(id),
+    imageGeneration: ['openai', 'gemini', 'openrouter'].includes(id),
   }
 }
 

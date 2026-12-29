@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
-import { ArrowRight, ChevronDown, SlidersHorizontal, Sparkles, Pencil } from 'lucide-react'
+import { AlertTriangle, ArrowRight, ChevronDown, SlidersHorizontal, Sparkles, Pencil } from 'lucide-react'
 import {
   actions,
   formats,
@@ -16,6 +16,12 @@ import { ModelForm, RouteSelect } from './ModelForm.tsx'
 import type { Request } from './Composer.tsx'
 
 const emptyAngles: string[] = []
+
+const pricingSourceLabels = {
+  env: '직접 단가',
+  catalog: '카탈로그 단가',
+  builtin: '기본 기준표',
+} as const
 
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value)
@@ -186,8 +192,15 @@ export default function Plan({
   }
   const title = action === 'new' ? '탐색 계획' : actions[action]
   const searchReady = ds.every(
-    (d) => d.route && (d.route.via === 'server' ? app.options.server.search : app.options.remote?.search),
+    (d) =>
+      d.route &&
+      (connectionFor(app.options, d.route)?.capabilities.webSearch ||
+        (d.route.via === 'server' ? app.options.server.search : app.options.remote?.search)),
   )
+  const imageGenSupported = ds.some((d) => connectionFor(app.options, d.route)?.capabilities.imageGeneration)
+  useEffect(() => {
+    if (!searchReady && useSearch) setSearch(false)
+  }, [searchReady, useSearch])
   if (app.overlay) return null
   return (
     <Modal
@@ -407,6 +420,32 @@ export default function Plan({
                 onChange={setSearch}
               />
             )}
+            {!proposing && (format === 'image' || useSearch) && (
+              <div
+                role="note"
+                className="flex items-start gap-2 rounded-md border border-caution/30 bg-caution-bg px-3.5 py-2.5 text-[13px] leading-relaxed text-caution"
+              >
+                <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <strong className="block font-semibold">
+                    {format === 'image' && useSearch
+                      ? '이미지 생성 및 웹 검색 요청 안내'
+                      : format === 'image'
+                        ? '이미지 생성 요청 안내'
+                        : '웹 검색 요청 안내'}
+                  </strong>
+                  <p className="m-0 text-xs leading-relaxed">
+                    {format === 'image' && useSearch
+                      ? '이미지 생성과 웹 검색 요청이 선택한 공급자 계정으로 전송되며, 일반 텍스트 토큰 외에 별도 공급자 요금이 발생할 수 있습니다.'
+                      : format === 'image'
+                        ? imageGenSupported
+                          ? '이미지 생성 요청이 선택한 공급자 계정으로 전송되며, 이미지 생성 단가에 따라 공급자 요금이 발생할 수 있습니다.'
+                          : '선택한 모델은 직접 이미지 생성을 지원하지 않아 이미지 시안과 프롬프트 문서로 생성됩니다. 이미지 생성이 가능한 모델(OpenAI·Gemini·OpenRouter)을 고르면 실제 이미지가 생성됩니다.'
+                        : '웹 검색 요청이 선택한 공급자 또는 검색 서비스로 전송되며, 별도의 검색 비용이 발생할 수 있습니다.'}
+                  </p>
+                </div>
+              </div>
+            )}
             <button type="button" className="ghost justify-start" onClick={() => expand(!advanced)}>
               <SlidersHorizontal size={15} />
               모델 및 예산 설정{' '}
@@ -506,7 +545,7 @@ function Estimate({
   const app = useApp()
   const debouncedText = useDebouncedValue(text, 150)
   const debouncedAngles = useDebouncedValue(angles, 150)
-  const { scope, warning, tin, tout, cost } = useMemo(() => {
+  const { scope, warning, tin, tout, cost, pricingSources } = useMemo(() => {
     let inputChars = debouncedText.length
     const scopeItems: string[] = []
     let warn = ''
@@ -550,10 +589,27 @@ function Estimate({
     const tokensIn = Math.ceil((1300 + inputChars) * 0.65)
     const tokensOut = ['code', 'prototype'].includes(format) ? 5000 : 1500
     const prices = ds.map((d) => d.route && connectionFor(app.options, d.route)?.pricing?.[d.route.model])
-    const estimatedCost = prices.every(Boolean)
+    const hasAllPrices = prices.length > 0 && prices.every(Boolean)
+    const estimatedCost = hasAllPrices
       ? prices.reduce((sum, p) => sum + (p!.input * tokensIn + p!.output * tokensOut) / 1e6, 0)
       : undefined
-    return { scope: scopeItems, warning: warn, tin: tokensIn, tout: tokensOut, cost: estimatedCost }
+    const sources = hasAllPrices
+      ? Array.from(
+          new Set(
+            prices
+              .map((p) => p?.source)
+              .filter((s): s is keyof typeof pricingSourceLabels => !!s && s in pricingSourceLabels),
+          ),
+        )
+      : []
+    return {
+      scope: scopeItems,
+      warning: warn,
+      tin: tokensIn,
+      tout: tokensOut,
+      cost: estimatedCost,
+      pricingSources: sources,
+    }
   }, [
     state,
     prefs,
@@ -575,9 +631,20 @@ function Estimate({
   return (
     <div className="notice">
       {!!warning && <p className="error font-medium">{warning}</p>}
-      <b className="text-ink">
-        {ds.length}회 생성 · 약 {((tin + tout) * ds.length).toLocaleString()} 토큰 ·{' '}
-        {cost == null ? '비용 미확인' : '예상 $' + cost.toFixed(4)}
+      <b className="inline-flex flex-wrap items-center gap-1.5 text-ink">
+        <span>
+          {ds.length}회 생성 · 약 {((tin + tout) * ds.length).toLocaleString()} 토큰 ·{' '}
+          {cost == null ? '비용 미확인' : '예상 $' + cost.toFixed(4)}
+        </span>
+        {cost != null &&
+          pricingSources.map((src) => (
+            <span
+              key={src}
+              className="inline-flex items-center rounded-full bg-inset px-2 py-0.5 text-[11px] font-semibold text-body"
+            >
+              {pricingSourceLabels[src]}
+            </span>
+          ))}
       </b>
       <small>
         텍스트 기준 추정치입니다. 첨부·검색·실행기 내부 사용량은 달라질 수 있습니다. 선택한 모델에 요청과 참고

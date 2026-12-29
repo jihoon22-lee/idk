@@ -5,6 +5,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./composition": "./src/composition.ts",
+    "./match": "./src/match.ts",
     "./notebook": "./src/notebook.ts",
     "./portable": "./src/portable.ts",
     "./node": "./src/node.ts"

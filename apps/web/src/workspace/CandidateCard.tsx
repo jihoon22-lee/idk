@@ -1,4 +1,4 @@
-import { memo, useMemo, type CSSProperties } from 'react'
+import { lazy, memo, Suspense, useMemo, type CSSProperties } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
@@ -32,7 +32,7 @@ import {
   type Round,
   type Workspace,
 } from '@idk/contracts'
-import { classNames, clean, Empty, Menu, routeName } from '../common.tsx'
+import { Busy, classNames, clean, Empty, Menu, routeName } from '../common.tsx'
 import { askPrompt } from '../ConfirmDialog.tsx'
 import type { Request } from '../Composer.tsx'
 import DocumentView, { ExportMenu } from '../Document.tsx'
@@ -42,6 +42,10 @@ import { RunPlaceholder } from '../RunPanel.tsx'
 import { useStreamForRun } from '../state/streams.tsx'
 import { btn, ui } from '../ui/primitives.tsx'
 import type { CandidatePair } from './ConfirmModal.tsx'
+
+const ImageView = lazy(() => import('../formats/ImageView.tsx'))
+const DiagramView = lazy(() => import('../formats/DiagramView.tsx'))
+const SlideView = lazy(() => import('../formats/SlideView.tsx'))
 
 // WCAG AA >= 5.4:1 contrast tones for candidate badges across light and dark modes.
 const toneStyles: CSSProperties[] = ['#5a3ec8', '#15696d', '#9c4c1c', '#6149b8', '#8f3868', '#2c539e'].map(
@@ -66,6 +70,8 @@ type Props = {
   onSyncWidth?: (w: number) => void
   syncStage?: string
   onSyncStage?: (s: string) => void
+  syncSlide?: number
+  onSyncSlide?: (index: number) => void
   onFocus: (candidateId: string) => void
   onToggleEnlarge: (candidateId: string) => void
   onOpenInsight: () => void
@@ -104,6 +110,8 @@ export const CandidateCard = memo(function CandidateCard({
   onSyncWidth,
   syncStage,
   onSyncStage,
+  syncSlide,
+  onSyncSlide,
   onFocus,
   onToggleEnlarge,
   onOpenInsight,
@@ -124,7 +132,11 @@ export const CandidateCard = memo(function CandidateCard({
   onChoose,
 }: Props) {
   const stream = useStreamForRun(!a && job ? job.id : undefined)
-  const html = ['prototype', 'code'].includes(format) && a?.files['index.html']
+  const html =
+    format !== 'image' && ['prototype', 'code'].includes(format) ? a?.files['index.html'] : undefined
+  const hasMedia = Boolean(a?.media?.length) && (format === 'image' || !a?.files['index.html'])
+  const hasDiagram = !html && !hasMedia && Boolean(a?.diagram?.code.trim())
+  const hasSlides = !html && !hasMedia && !hasDiagram && Boolean(a?.slides?.length)
   const parts = useMemo(
     () =>
       a ? [...a.parts, { label: '전체 방향', value: clean(a.title + ' · ' + a.summary, 1500) }] : undefined,
@@ -305,6 +317,30 @@ export const CandidateCard = memo(function CandidateCard({
               onEdit={(target) => onSelectPortion({ c, a, target })}
               onSelect={(el) => onKeep(c, { element: el, label: '화면 요소', value: el.selector })}
             />
+          ) : hasMedia ? (
+            <Suspense fallback={<Busy text="이미지를 여는 중" />}>
+              <ImageView artifact={a} state={state} pin={(p) => onKeep(c, p)} />
+            </Suspense>
+          ) : hasDiagram ? (
+            <Suspense fallback={<Busy text="다이어그램을 여는 중" />}>
+              <DiagramView
+                artifact={a}
+                state={state}
+                pin={(p) => onKeep(c, p)}
+                onChange={(next) => onSaveVersion(c, next)}
+              />
+            </Suspense>
+          ) : hasSlides ? (
+            <Suspense fallback={<Busy text="슬라이드를 여는 중" />}>
+              <SlideView
+                artifact={a}
+                state={state}
+                pin={(p) => onKeep(c, p)}
+                onChange={(next) => onSaveVersion(c, next)}
+                slideIndex={syncSlide}
+                onSlideIndex={onSyncSlide}
+              />
+            </Suspense>
           ) : (
             <DocumentView
               artifact={a}

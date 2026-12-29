@@ -18,7 +18,16 @@ export const ids = [
 export type ProviderId = (typeof ids)[number]
 export type Capabilities = Record<CoreCapability, boolean> & Record<ExtendedCapability, boolean>
 
-export type Pricing = Record<string, { input: number; output: number; cachedInput?: number }>
+export type PricingSource = 'env' | 'catalog' | 'builtin'
+
+export interface ModelPrice {
+  input: number
+  output: number
+  cachedInput?: number
+  source?: PricingSource
+}
+
+export type Pricing = Record<string, ModelPrice>
 
 export interface ProviderInfo {
   id: ProviderId
@@ -36,6 +45,11 @@ export interface StructuredOutputSchema {
   schema: Record<string, unknown>
 }
 
+export interface ImageGenerationOptions {
+  size?: string
+  count?: number
+}
+
 export interface GenerationRequest {
   provider: string
   model?: string
@@ -48,6 +62,8 @@ export interface GenerationRequest {
   schema?: StructuredOutputSchema
   cachePrefix?: string
   cacheKey?: string
+  webSearch?: boolean
+  imageGeneration?: ImageGenerationOptions
 }
 
 export interface GenerationOptions {
@@ -65,11 +81,30 @@ export interface Usage {
   durationMs?: number
 }
 
+export interface GenerationCitation {
+  url: string
+  title: string
+  quote?: string
+}
+
+export interface GeneratedImage {
+  dataUrl: string
+  alt: string
+  width?: number
+  height?: number
+  prompt?: string
+}
+
 export interface Generation {
   text: string
   usage?: Usage
   model?: string
+  citations?: GenerationCitation[]
+  images?: GeneratedImage[]
 }
+
+export type ProviderResult = Generation
+export type GenerationResult = Generation
 
 export interface ProbeResult {
   id: ProviderId

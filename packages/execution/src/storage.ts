@@ -85,6 +85,7 @@ export function makeDiff(base: Tree, next: Tree) {
 interface Manifest {
   gitSeal?: string
   gitTree?: string
+  gitParented?: boolean
   siteSeal?: string
   page?: string
   version: 1
@@ -311,6 +312,7 @@ export async function saveBuild(
   const manifest: Manifest = {
     gitSeal: publication?.git?.seal,
     gitTree: publication?.git ? fingerprint(tree) : undefined,
+    gitParented: publication?.git?.parented,
     siteSeal: publication?.site?.seal,
     page: publication?.site ? result.preview : undefined,
     version: 1,

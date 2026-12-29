@@ -108,7 +108,13 @@ const describe = (i: RunInput) => {
         '개 파일'
       )
     case 'publish':
-      return '게시 요청 · ' + p.buildId
+      return (
+        '게시 요청 · ' +
+        p.buildId +
+        (p.channel === 'git'
+          ? ' · ' + (p.gitMode === 'parented' ? 'PR용 부모 커밋 기반 브랜치' : '독립 브랜치')
+          : '')
+      )
     case 'apply':
       return '원본 반영 · ' + p.buildId + ' · ' + (p.paths?.join(', ') || '선택한 빌드 전체')
   }

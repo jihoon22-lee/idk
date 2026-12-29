@@ -46,6 +46,18 @@ export function empty(settings = defaultSettings()): Workspace {
 export function suggestFormat(prompt: string): Format {
   const patterns: [Format, RegExp][] = [
     [
+      'diagram',
+      /다이어그램|플로우차트|흐름도|순서도|아키텍처\s*도|구조도|시퀀스|마인드맵|상태도|\b(?:mermaid|flowchart|diagram)\b|er\s*diagram/i,
+    ],
+    [
+      'slide',
+      /슬라이드|발표\s*자료|프레젠테이션|피치\s*덱|피치덱|장표|\b(?:pptx?|slides?|presentation|pitch\s*deck)\b/i,
+    ],
+    [
+      'image',
+      /(?:이미지|사진|그림)\s*(?:생성|만들|그려|제작|시안)|일러스트|포스터|배너|썸네일|로고\s*(?:디자인|만들|시안)|아이콘\s*(?:디자인|만들|생성)|\b(?:illustration|poster|thumbnail)\b|generate\s+(?:an?\s+)?image/i,
+    ],
+    [
       'prototype',
       /디자인|프로토타입|랜딩|화면|레이아웃|대시보드|목업|앱\s*만들|\b(?:ui|ux)\b|prototype|design|landing page|dashboard/i,
     ],
@@ -152,6 +164,21 @@ const angles: Record<Format, string[]> = {
     '테스트와 유지보수에 유리한 독립적인 구현',
     '사용 단계와 자원 소비를 줄인 구현',
   ],
+  image: [
+    '피사체와 핵심 메시지를 중앙에 강조하는 미니멀 구도',
+    '이야기와 분위기가 드러나는 에디토리얼·장면 중심 구도',
+    '대담한 색감과 기하학 대비로 시선을 끄는 그래픽 스타일',
+  ],
+  diagram: [
+    '핵심 흐름과 단계만 한눈에 보이는 간결한 흐름도',
+    '주체별 역할과 상호작용이 드러나는 시퀀스·구획 구조도',
+    '예외 경로와 의사결정 분기까지 포함한 상세 구조도',
+  ],
+  slide: [
+    '핵심 결론을 첫 장에 배치하는 임원 보고형 구성',
+    '문제 제기에서 해결과 근거로 이어지는 스토리텔링 구성',
+    '수치와 비교표를 중심으로 설득하는 데이터 중심 구성',
+  ],
 }
 export const roleNames: Record<Role, string> = {
   planner: '기획자',
@@ -161,7 +188,12 @@ export const roleNames: Record<Role, string> = {
 }
 export function directions(settings: Settings, format: Format, action?: Action, offset = 0) {
   const count = settings.strategy === 'single' ? 1 : Math.max(1, Math.min(settings.count, 6))
-  const base: Role = format === 'prototype' ? 'designer' : format === 'code' ? 'developer' : 'planner'
+  const base: Role =
+    format === 'prototype' || format === 'image' || format === 'slide'
+      ? 'designer'
+      : format === 'code' || format === 'diagram'
+        ? 'developer'
+        : 'planner'
   const roles: Role[] = ['planner', 'designer', 'developer', 'reviewer']
   return Array.from({ length: count }, (_, i) => {
     const role: Role =
@@ -319,6 +351,9 @@ export function createRound(
     files: a.files,
     ...(a.table ? { table: a.table } : {}),
     sources: a.sources,
+    ...(a.media?.length ? { media: a.media } : {}),
+    ...(a.diagram ? { diagram: a.diagram } : {}),
+    ...(a.slides?.length ? { slides: a.slides } : {}),
   }))
   if (
     action === 'mix' &&
@@ -480,6 +515,9 @@ export function dispatchFor(s: Workspace, jobs: Job[], ticket: string) {
       files: a.files,
       ...(a.table ? { table: a.table } : {}),
       sources: a.sources,
+      ...(a.media?.length ? { media: a.media } : {}),
+      ...(a.diagram ? { diagram: a.diagram } : {}),
+      ...(a.slides?.length ? { slides: a.slides } : {}),
     }
   })
   const p = jobSchema.parse({ ...d.request, ...d.targets.find((t) => t.ticket === ticket), parents: parent })
@@ -776,6 +814,17 @@ export function markdownFor(a: Artifact) {
             a.table.rows.map((r) => '| ' + r.join(' | ') + ' |').join('\n'),
         ]
       : []),
+    ...(a.diagram ? ['```' + a.diagram.kind + '\n' + a.diagram.code + '\n```'] : []),
+    ...(a.slides?.length
+      ? a.slides.map(
+          (slide, idx) =>
+            `## ${idx + 1}. ${slide.title}\n\n${slide.body}` +
+            (slide.notes ? `\n\n> 발표자 노트: ${slide.notes}` : ''),
+        )
+      : []),
+    ...(a.media?.length
+      ? a.media.map((m) => `![${m.alt}](${m.src})` + (m.prompt ? `\n\n> 프롬프트: ${m.prompt}` : ''))
+      : []),
     ...a.sources.map((c) => '- ' + c.title + ' <' + c.url + '>'),
   ]
     .filter(Boolean)
@@ -845,4 +894,16 @@ export function versionedPayload(p: Payload) {
   return { payload: p, idempotencyKey: p.ticket }
 }
 
-export { pairOrder, answerPair, newReview, reviewScores, stillCurrent, recordReview } from './match.ts'
+export {
+  pairOrder,
+  answerPair,
+  newReview,
+  reviewScores,
+  stillCurrent,
+  recordReview,
+  expectedPairCount,
+  nextPair,
+  joinCandidate,
+  detectCycles,
+  championCandidates,
+} from './match.ts'

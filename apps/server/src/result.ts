@@ -103,7 +103,10 @@ export function verifiedOutcome(payload: Payload, value: unknown): Outcome {
     if (
       (payload.format === 'prototype' && !a.files['index.html']?.trim()) ||
       (payload.format === 'code' && !Object.keys(a.files).length) ||
-      (['data', 'decision'].includes(payload.format) && !a.table)
+      (['data', 'decision'].includes(payload.format) && !a.table) ||
+      (payload.format === 'image' && !a.media?.length) ||
+      (payload.format === 'diagram' && !a.diagram?.code.trim()) ||
+      (payload.format === 'slide' && !a.slides?.length)
     ) {
       throw new Error('선택한 결과물에 필요한 파일이나 표가 없습니다.')
     }

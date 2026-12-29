@@ -1,106 +1,291 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronUp,
+  Copy,
   Eye,
   EyeOff,
   Heart,
+  Layers,
   ListChecks,
   Merge,
-  Pin,
   MousePointer2,
+  Pin,
+  Plus,
   RefreshCcw,
   RotateCcw,
   Shuffle,
+  Tag,
+  Trophy,
   Undo2,
   X,
-  Copy,
-  Layers,
-  ChevronLeft,
 } from 'lucide-react'
+import { contentOf, pin } from '@idk/engine'
 import {
   answerPair,
-  contentOf,
+  championCandidates,
+  detectCycles,
+  expectedPairCount,
+  joinCandidate,
   newReview,
+  nextPair,
   pairOrder,
-  pin,
   recordReview,
   reviewScores,
   stillCurrent,
-} from '@idk/engine'
-import type { Artifact, Candidate, PairChoice, PairReview, Round } from '@idk/contracts'
+} from '@idk/engine/match'
+import type { Artifact, Candidate, PairChoice, PairResponse, PairReview, Round } from '@idk/contracts'
 import { useApp } from './state.tsx'
-import { Modal, Empty, IconButton, useNarrow, classNames, clean } from './common.tsx'
+import { Busy, Modal, Empty, IconButton, useNarrow, classNames, clean } from './common.tsx'
 import { askConfirm } from './ConfirmDialog.tsx'
 import DocumentView, { Prose } from './Document.tsx'
 import { PreviewFrame } from './Preview.tsx'
 import type { Request } from './Composer.tsx'
 
-type Entry = { c: Candidate; a: Artifact }
-type Props = { round: Round; close: () => void; generate: (v: Request) => void; decide: (v: Entry) => void }
+const ImageView = lazy(() => import('./formats/ImageView.tsx'))
+const DiagramView = lazy(() => import('./formats/DiagramView.tsx'))
+const SlideView = lazy(() => import('./formats/SlideView.tsx'))
+
+type Entry = {
+  c: Candidate
+  a: Artifact
+  roundId: string
+  roundIndex: number
+  letter: string
+}
+type Props = {
+  round: Round
+  close: () => void
+  generate: (v: Request) => void
+  decide: (v: { c: Candidate; a: Artifact }) => void
+}
+
+const PRESET_CRITERIA = ['명확성', '완성도', '차별성'] as const
+const MAX_TOURNAMENT_CANDIDATES = 16
+const MAX_CRITERIA = 12
 
 export default function PairPicker(props: Props) {
   const app = useApp()
-  const rows = props.round.candidates.flatMap((c) => {
-    const a = contentOf(c, app.jobs)
-    return !c.rejected && a ? [{ a, c }] : []
-  })
+  const state = app.project!.state
+
+  // Map all non-rejected candidates across all rounds so cross-round champion tournaments work seamlessly.
+  const allEntries = useMemo(() => {
+    const map = new Map<string, Entry>()
+    state.rounds.forEach((r, roundIndex) => {
+      r.candidates.forEach((c, cIdx) => {
+        if (c.rejected) return
+        const a = contentOf(c, app.jobs)
+        if (!a) return
+        const letter =
+          r.id === props.round.id
+            ? String.fromCharCode(65 + cIdx)
+            : `${roundIndex + 1}차 ${String.fromCharCode(65 + cIdx)}`
+        map.set(c.id, { c, a, roundId: r.id, roundIndex, letter })
+      })
+    })
+    return map
+  }, [state.rounds, props.round.id, app.jobs])
+
+  const roundRows = useMemo(
+    () =>
+      props.round.candidates.flatMap((c) => {
+        const entry = allEntries.get(c.id)
+        return entry ? [entry] : []
+      }),
+    [props.round.candidates, allEntries],
+  )
+
   const prior = props.round.pairReview
-  // A delayed third model must not reshuffle two results while someone is reading them.
-  const [initialIds, replace] = useState(() => rows.map((v) => v.c.id))
+
+  // Hydrate any cross-round candidates referenced by an existing pairReview after reload.
+  useEffect(() => {
+    if (!prior?.ids.length) return
+    const missingTickets: string[] = []
+    for (const id of prior.ids) {
+      if (allEntries.has(id)) continue
+      for (const r of state.rounds) {
+        const found = r.candidates.find((c) => c.id === id)
+        if (found?.ticket) missingTickets.push(found.ticket)
+      }
+    }
+    if (missingTickets.length) {
+      void app.hydrate(missingTickets).catch(() => {})
+    }
+  }, [prior?.ids, allEntries, state.rounds, app.hydrate])
+
+  const champions = useMemo(() => championCandidates(state, app.jobs), [state, app.jobs])
+  const hasCrossRoundChampions = useMemo(
+    () => champions.length >= 2 && new Set(champions.map((c) => c.roundId)).size >= 2,
+    [champions],
+  )
+
+  // A delayed model must not reshuffle results while someone is actively reading them.
+  const [initialState, setInitialState] = useState(() => ({
+    roundId: props.round.id,
+    ids: roundRows.map((v) => v.c.id),
+  }))
+  const initialIds = initialState.roundId === props.round.id ? initialState.ids : roundRows.map((v) => v.c.id)
+  const replace = (nextIds: string[]) => setInitialState({ roundId: props.round.id, ids: nextIds })
   const ids = Array.isArray(prior?.ids) ? prior.ids : initialIds
-  const retained = rows.filter((row) => ids.includes(row.c.id))
-  const visible = retained.length === ids.length && ids.length >= 2 ? retained : rows
-  if (rows.length < 2)
+  const retained = ids.flatMap((id) => {
+    const entry = allEntries.get(id)
+    return entry ? [entry] : []
+  })
+  const visible = retained.length === ids.length && ids.length >= 2 ? retained : roundRows
+  const visibleSet = new Set(visible.map((e) => e.c.id))
+  const isCrossRoundMode = visible.some((e) => e.roundId !== props.round.id)
+  const lateCandidates = isCrossRoundMode ? [] : roundRows.filter((row) => !visibleSet.has(row.c.id))
+
+  async function launchChampionTournament() {
+    if (!hasCrossRoundChampions) return
+    const champIds = champions.slice(0, MAX_TOURNAMENT_CANDIDATES).map((c) => c.id)
+    if (
+      prior?.answers.length &&
+      !(await askConfirm({
+        title: '회차 간 대표 비교 시작',
+        message: '현재 비교 기록을 대체하고 각 회차의 대표 후보로 새 블라인드 비교를 시작할까요?',
+        confirmLabel: '대표 비교 시작',
+        danger: true,
+      }))
+    ) {
+      return
+    }
+    app.safe(async () => {
+      const tickets: string[] = []
+      for (const id of champIds) {
+        for (const r of state.rounds) {
+          const found = r.candidates.find((c) => c.id === id)
+          if (found?.ticket && !contentOf(found, app.jobs)) tickets.push(found.ticket)
+        }
+      }
+      if (tickets.length) await app.hydrate(tickets)
+      const next = newReview(champIds)
+      await app.update((s) => recordReview(s, props.round, next))
+      replace(next.ids)
+      app.notify(`회차 간 대표 후보 ${champIds.length}개 블라인드 비교를 시작했습니다.`)
+    })
+  }
+
+  async function switchToCurrentRound() {
+    if (roundRows.length < 2) return
+    if (
+      prior?.answers.length &&
+      !(await askConfirm({
+        title: '현재 탐색 비교로 전환',
+        message: '회차 간 대표 비교 기록을 지우고 현재 탐색 후보만 다시 비교할까요?',
+        confirmLabel: '전환하기',
+        danger: true,
+      }))
+    ) {
+      return
+    }
+    const all = roundRows.slice(0, MAX_TOURNAMENT_CANDIDATES).map((e) => e.c.id)
+    app.safe(async () => {
+      const next = newReview(all)
+      await app.update((s) => recordReview(s, props.round, next))
+      replace(next.ids)
+    })
+  }
+
+  if (visible.length < 2)
     return (
       <Empty
         title="두 개 이상의 결과가 필요합니다."
         description="생성이 끝난 후보 또는 직접 작성한 시안을 비교할 수 있습니다."
       >
-        <button type="button" className="secondary" onClick={props.close}>
-          비교로 돌아가기
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {hasCrossRoundChampions && (
+            <button type="button" className="primary small" onClick={() => void launchChampionTournament()}>
+              <Trophy size={15} />
+              회차 간 대표 비교
+            </button>
+          )}
+          <button type="button" className="secondary" onClick={props.close}>
+            비교로 돌아가기
+          </button>
+        </div>
       </Empty>
     )
+
   return (
     <>
-      {visible.length < rows.length && (
+      {lateCandidates.length > 0 && (
         <div
-          className="flex flex-wrap items-center justify-center gap-3 bg-accent-soft px-3 py-1.5 text-[13px] text-ink"
+          className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 bg-accent-soft px-3 py-1.5 text-[13px] text-ink"
           role="status"
         >
-          새로 준비된 후보가 있습니다.
+          <span>새로 준비된 후보가 {lateCandidates.length}개 있습니다.</span>
+          {visible.length < MAX_TOURNAMENT_CANDIDATES && (
+            <button
+              type="button"
+              className="textlink"
+              onClick={() =>
+                app.safe(async () => {
+                  const base =
+                    prior &&
+                    stillCurrent(
+                      prior,
+                      visible.map((e) => e.c.id),
+                    )
+                      ? prior
+                      : newReview(visible.map((e) => e.c.id))
+                  let next = base
+                  for (const row of lateCandidates) {
+                    if (next.ids.length >= MAX_TOURNAMENT_CANDIDATES) break
+                    next = joinCandidate(next, row.c.id)
+                  }
+                  await app.update((s) => recordReview(s, props.round, next))
+                  replace(next.ids)
+                  app.notify('기존 비교 기록을 유지한 채 새 후보가 합류했습니다.')
+                })
+              }
+            >
+              새 후보 합류 (기존 기록 유지)
+            </button>
+          )}
           <button
             type="button"
-            className="textlink"
+            className="text-xs font-medium text-muted hover:text-ink hover:underline"
             onClick={() =>
               void (async () => {
                 if (
                   prior?.answers.length &&
                   !(await askConfirm({
-                    title: '새 후보 포함해 다시 비교',
+                    title: '새 후보 포함해 처음부터 다시 비교',
                     message: '이 비교의 메모와 선택을 지우고 새 후보를 포함해 처음부터 비교할까요?',
-                    confirmLabel: '다시 비교',
+                    confirmLabel: '처음부터 다시',
                     danger: true,
                   }))
                 )
                   return
-                const all = rows.map((e) => e.c.id)
+                const all = roundRows.slice(0, MAX_TOURNAMENT_CANDIDATES).map((e) => e.c.id)
                 app.safe(async () => {
-                  await app.update((s) => recordReview(s, props.round, newReview(all)))
-                  replace(all)
+                  const next = newReview(all)
+                  await app.update((s) => recordReview(s, props.round, next))
+                  replace(next.ids)
                 })
               })()
             }
           >
-            전체 {rows.length}개로 다시 비교
+            처음부터 다시
           </button>
         </div>
       )}
-      <PickSession key={visible.map((e) => e.c.id).join(',')} {...props} rows={visible} />
+      <PickSession
+        key={visible.map((e) => e.c.id).join(',')}
+        {...props}
+        rows={visible}
+        isCrossRoundMode={isCrossRoundMode}
+        canStartChampions={hasCrossRoundChampions}
+        canSwitchToRound={isCrossRoundMode && roundRows.length >= 2}
+        onStartChampions={() => void launchChampionTournament()}
+        onSwitchToRound={() => void switchToCurrentRound()}
+      />
     </>
   )
 }
@@ -119,7 +304,25 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
 }
 
-function PickSession({ round, close, generate, decide, rows }: Props & { rows: Entry[] }) {
+function PickSession({
+  round,
+  close,
+  generate,
+  decide,
+  rows,
+  isCrossRoundMode,
+  canStartChampions,
+  canSwitchToRound,
+  onStartChampions,
+  onSwitchToRound,
+}: Props & {
+  rows: Entry[]
+  isCrossRoundMode: boolean
+  canStartChampions: boolean
+  canSwitchToRound: boolean
+  onStartChampions: () => void
+  onSwitchToRound: () => void
+}) {
   const app = useApp()
   const s = app.project!.state
   const ids = rows.map((v) => v.c.id)
@@ -127,6 +330,10 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
   const [optimistic, setOptimistic] = useState<PairReview | null>(null)
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
   const [note, type] = useState('')
+  const [activeCriterion, setActiveCriterion] = useState('')
+  const [addingCriterion, setAddingCriterion] = useState(false)
+  const [customCriterion, setCustomCriterion] = useState('')
+  const [summaryCriterion, setSummaryCriterion] = useState('')
   const [reviewing, showScore] = useState(false)
   const [reset, resetting] = useState(false)
   const [picked, select] = useState<string[]>()
@@ -142,47 +349,63 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
 
   const persisted = round.pairReview && stillCurrent(round.pairReview, ids) ? round.pairReview : initial
   const review = optimistic ?? persisted
-  const pairs = useMemo(() => pairOrder(review.ids), [review.ids])
+  const isAdaptive = Boolean(review.adaptive || review.ids.length > 6)
+  const totalPairs = useMemo(() => expectedPairCount(review), [review])
+
+  const fallbackPairs = useMemo(() => {
+    const needsFallback = !isAdaptive || review.answers.some((a) => !a.leftId || !a.rightId)
+    return needsFallback && review.ids.length >= 2 ? pairOrder(review.ids) : []
+  }, [review.ids, review.answers, isAdaptive])
+
+  function resolvePair(answer: PairResponse | undefined, answerIdx: number): [string, string] | undefined {
+    if (answer?.leftId && answer?.rightId) return [answer.leftId, answer.rightId]
+    return fallbackPairs[answerIdx]
+  }
+
+  const next = useMemo(() => nextPair(review), [review])
   const index = review.answers.length
-  const activeIndex = editingIndex !== null ? editingIndex : index
-  const current = pairs[activeIndex]
+  const current = editingIndex !== null ? resolvePair(review.answers[editingIndex], editingIndex) : next
   const finished = editingIndex === null && (!current || reviewing)
-  const scores = useMemo(() => reviewScores(review), [review])
-  const recordStats = useMemo(() => {
-    const map = new Map(review.ids.map((id) => [id, { wins: 0, ties: 0, losses: 0 }]))
-    review.answers.forEach(({ choice }, i) => {
-      const pair = pairs[i]
-      if (!pair || choice === 'skip') return
-      const [leftId, rightId] = pair
-      const l = map.get(leftId)!
-      const r = map.get(rightId)!
-      if (choice === 'left') {
-        l.wins++
-        r.losses++
-      } else if (choice === 'right') {
-        r.wins++
-        l.losses++
-      } else if (choice === 'both') {
-        l.ties++
-        r.ties++
-      } else if (choice === 'neither') {
-        l.losses++
-        r.losses++
-      }
-    })
-    return map
-  }, [review, pairs])
+
+  const availableCriteria = useMemo(() => {
+    const list: string[] = [...PRESET_CRITERIA]
+    for (const c of review.criteria ?? []) {
+      if (c && !list.includes(c)) list.push(c)
+    }
+    for (const ans of review.answers) {
+      if (ans.criterion && !list.includes(ans.criterion)) list.push(ans.criterion)
+    }
+    return list
+  }, [review.criteria, review.answers])
+
+  const summaryCriteriaTabs = useMemo(() => {
+    const set = new Set<string>()
+    for (const ans of review.answers) {
+      if (ans.criterion) set.add(ans.criterion)
+    }
+    for (const c of review.criteria ?? []) {
+      if (c) set.add(c)
+    }
+    return [...set]
+  }, [review.answers, review.criteria])
+
+  const activeSummaryFilter =
+    summaryCriterion && summaryCriteriaTabs.includes(summaryCriterion) ? summaryCriterion : ''
+
+  const scores = useMemo(
+    () => reviewScores(review, activeSummaryFilter || undefined),
+    [review, activeSummaryFilter],
+  )
+  const cycles = useMemo(() => detectCycles(review), [review])
 
   const selected = picked ?? scores.filter((x) => x.leading).map((x) => x.id)
   const entry = (id: string) => rows.find((v) => v.c.id === id)!
-  const initialLetter = (id: string) =>
-    String.fromCharCode(65 + round.candidates.findIndex((c) => c.id === id))
-  const html = !!current?.some((id) => entry(id).a.files['index.html'])
+  const initialLetter = (id: string) => entry(id)?.letter ?? '?'
+  const html = !!current?.some((id) => entry(id)?.a.files['index.html'])
 
-  function storeReview(next: PairReview, nextNote = '', returnToSummary = false) {
+  function storeReview(nextReview: PairReview, nextNote = '', returnToSummary = false) {
     const seq = ++saveSeq.current
-    // Optimistically advance immediately without flicker or button disable lag.
-    setOptimistic(next)
+    setOptimistic(nextReview)
     type(nextNote)
     select(undefined)
     setEditingIndex(null)
@@ -190,7 +413,7 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
     pick('')
     slide(0)
     void app
-      .update((state) => recordReview(state, round, next))
+      .update((state) => recordReview(state, round, nextReview))
       .then(() => {
         if (saveSeq.current === seq) setOptimistic(null)
       })
@@ -198,6 +421,24 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
         if (saveSeq.current === seq) setOptimistic(null)
         app.problem(e)
       })
+  }
+
+  function addCustomCriterion() {
+    const cleaned = customCriterion.trim().slice(0, 200)
+    if (!cleaned || busy) return
+    const existing = review.criteria ?? []
+    const nextCriteria = existing.includes(cleaned) ? existing : [...existing, cleaned].slice(0, MAX_CRITERIA)
+    setActiveCriterion(cleaned)
+    setCustomCriterion('')
+    setAddingCriterion(false)
+    if (nextCriteria !== existing) {
+      const updated: PairReview = { ...review, criteria: nextCriteria }
+      setOptimistic(updated)
+      void app
+        .update((state) => recordReview(state, round, updated))
+        .then(() => setOptimistic(null))
+        .catch(() => setOptimistic(null))
+    }
   }
 
   function approve() {
@@ -223,13 +464,19 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
   function vote(choice: PairChoice) {
     if (!current || busy) return
     if (editingIndex !== null) {
-      const updatedAnswers = review.answers.map((ans, idx) =>
-        idx === editingIndex ? { choice, note: note.trim().slice(0, 500) } : ans,
-      )
-      storeReview({ ...review, answers: updatedAnswers }, '', true)
+      const updated = answerPair(review, choice, note, {
+        replaceIndex: editingIndex,
+        criterion: activeCriterion || undefined,
+      })
+      storeReview(updated, '', true)
       return
     }
-    storeReview(answerPair(review, choice, note))
+    const updated = answerPair(review, choice, note, {
+      leftId: current[0],
+      rightId: current[1],
+      criterion: activeCriterion || undefined,
+    })
+    storeReview(updated)
   }
 
   const prior = review.answers.at(-1)
@@ -240,7 +487,10 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
       type('')
       return
     }
-    if (prior) storeReview({ ...review, answers: review.answers.slice(0, -1) }, prior.note)
+    if (prior) {
+      setActiveCriterion(prior.criterion ?? '')
+      storeReview({ ...review, answers: review.answers.slice(0, -1) }, prior.note)
+    }
   }
 
   function jumpToPair(pairIdx: number) {
@@ -248,11 +498,11 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
     setEditingIndex(pairIdx)
     showScore(false)
     type(review.answers[pairIdx]?.note ?? '')
+    setActiveCriterion(review.answers[pairIdx]?.criterion ?? '')
     pick('')
     slide(0)
   }
 
-  // Keep latest handlers in a ref for smooth keyboard shortcuts without stale closures.
   const shortcutRef = useRef({ finished, vote, undo, prior, modalOpen: false })
   shortcutRef.current = {
     finished,
@@ -298,15 +548,18 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  function apply(next: 'use' | 'mix' | 'decide') {
+  function apply(action: 'use' | 'mix' | 'decide') {
     if (!selected.length || busy || !selected.every((id) => entry(id))) return
     wait(true)
     app.safe(async () => {
       try {
         await app.update({ selection: selected })
         close()
-        if (next === 'mix') generate({ action: 'mix', parentIds: selected })
-        if (next === 'decide' && selected.length === 1) decide(entry(selected[0]))
+        if (action === 'mix') generate({ action: 'mix', parentIds: selected })
+        if (action === 'decide' && selected.length === 1) {
+          const item = entry(selected[0])
+          decide({ c: item.c, a: item.a })
+        }
       } finally {
         wait(false)
       }
@@ -315,7 +568,7 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
 
   function copy() {
     const text = [
-      '# 둘씩 고르기',
+      isCrossRoundMode ? '# 회차 간 대표 비교' : '# 둘씩 고르기',
       round.goal,
       ...scores.map(
         (row) =>
@@ -323,14 +576,14 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
           ' · ' +
           entry(row.id).a.title +
           ' — ' +
-          row.seen +
-          '회 중 ' +
-          row.chosen +
-          '회 선택',
+          `${row.seen}회 중 ${row.chosen}회 선택 (${row.wins}승 ${row.ties}동시 ${row.losses}패 · 둘 다 아님 ${row.neither} · 보류 ${row.skips})`,
       ),
       ...review.answers.map((answer, i) => {
-        const [a, b] = pairs[i].map(initialLetter)
+        const pair = resolvePair(answer, i)
+        if (!pair) return ''
+        const [a, b] = pair.map(initialLetter)
         return (
+          (answer.criterion ? `[${answer.criterion}] ` : '') +
           a +
           ' / ' +
           b +
@@ -339,12 +592,16 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
           (answer.note ? ' · ' + answer.note : '')
         )
       }),
-    ].join('\n\n')
+    ]
+      .filter(Boolean)
+      .join('\n\n')
     app.safe(async () => {
       await navigator.clipboard.writeText(text)
       app.notify('비교 기록을 복사했습니다.')
     })
   }
+
+  const singleSelectedInCurrentRound = selected.length === 1 && entry(selected[0])?.roundId === round.id
 
   const neutralVoteBtn =
     'col-span-2 flex h-9 items-center justify-center gap-1 rounded-[10px] border border-edge bg-panel px-1 text-xs font-semibold whitespace-nowrap text-body transition-colors hover:border-edge-strong hover:bg-surface-hover hover:text-ink min-[781px]:h-[42px] min-[781px]:gap-1.5 min-[781px]:rounded-[11px] min-[781px]:px-3.5 min-[781px]:text-sm [&>svg]:h-[15px] [&>svg]:w-[15px] min-[781px]:[&>svg]:h-[17px] min-[781px]:[&>svg]:w-[17px]'
@@ -358,27 +615,60 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
       className="pair-picker flex min-h-0 flex-1 animate-[idk-fade_160ms_ease-out] flex-col overflow-auto overscroll-contain bg-backdrop px-3 pt-1 min-[781px]:px-[clamp(14px,2.5vw,50px)] min-[781px]:pt-2"
       aria-label="둘씩 고르기"
     >
-      <div className="pair-top flex min-h-9 flex-none items-center justify-between gap-2">
-        <div className="pair-progress flex items-center gap-2 text-xs font-bold tabular-nums text-ink min-[781px]:gap-3.5 min-[781px]:text-[13px]">
-          <span aria-live="polite">
+      <div className="pair-top flex min-h-9 flex-none flex-wrap items-center justify-between gap-2">
+        <div className="pair-progress flex min-w-0 flex-wrap items-center gap-2 text-xs font-bold tabular-nums text-ink min-[781px]:gap-3 min-[781px]:text-[13px]">
+          <span aria-live="polite" className="whitespace-nowrap">
             {finished
               ? '비교 결과'
               : editingIndex !== null
-                ? `${editingIndex + 1} / ${pairs.length} · 다시 고르기`
-                : `${index + 1} / ${pairs.length}`}
+                ? `${editingIndex + 1} / ${totalPairs} · 다시 고르기`
+                : `${index + 1} / ${totalPairs}`}
           </span>
           <progress
             aria-label="비교 진행"
-            value={index}
-            max={pairs.length}
+            value={Math.min(index, totalPairs)}
+            max={Math.max(1, totalPairs)}
             className="h-1.5 w-[10vw] overflow-hidden rounded-full border-0 bg-inset accent-solid min-[781px]:w-[clamp(96px,15vw,200px)] [&::-moz-progress-bar]:rounded-full [&::-moz-progress-bar]:bg-solid [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-solid"
           />
+          {isAdaptive && (
+            <span className="inline-flex items-center rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-semibold text-link">
+              적응형 토너먼트 (약 {totalPairs}회 비교)
+            </span>
+          )}
+          {isCrossRoundMode && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-good-bg px-2 py-0.5 text-[11px] font-semibold text-good">
+              <Trophy size={11} />
+              회차 간 대표
+            </span>
+          )}
           <span className="hidden items-center gap-1.5 font-medium text-muted min-[781px]:flex">
             <EyeOff size={14} />
             모델 숨김
           </span>
         </div>
-        <div className="inline gap-1 min-[781px]:gap-2">
+        <div className="inline shrink-0 gap-1 min-[781px]:gap-2">
+          {canStartChampions && !isCrossRoundMode && (
+            <button
+              type="button"
+              className="ghost small max-[420px]:!px-1.5 max-[420px]:!text-xs"
+              disabled={busy}
+              onClick={onStartChampions}
+            >
+              <Trophy size={14} />
+              <span className="max-[380px]:hidden">회차 간 대표 비교</span>
+              <span className="min-[381px]:hidden">대표 비교</span>
+            </button>
+          )}
+          {canSwitchToRound && (
+            <button
+              type="button"
+              className="ghost small max-[420px]:!px-1.5 max-[420px]:!text-xs"
+              disabled={busy}
+              onClick={onSwitchToRound}
+            >
+              현재 탐색 비교
+            </button>
+          )}
           {(prior || editingIndex !== null) && (
             <IconButton disabled={busy} onClick={undo} label="직전 선택 취소">
               <Undo2 size={16} />
@@ -407,15 +697,17 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
           </IconButton>
         </div>
       </div>
-      {!finished ? (
+      {!finished && current ? (
         <>
-          <div className="pair-intro flex flex-none flex-wrap items-center justify-between gap-2 pt-1 pb-2.5 min-[781px]:flex-nowrap min-[781px]:pt-1.5 min-[781px]:pb-4 [@media(max-height:710px)]:pt-0 [@media(max-height:710px)]:pb-1.5">
+          <div className="pair-intro flex flex-none flex-wrap items-center justify-between gap-2 pt-1 pb-2 min-[781px]:flex-nowrap min-[781px]:pt-1.5 min-[781px]:pb-3 [@media(max-height:710px)]:pt-0 [@media(max-height:710px)]:pb-1.5">
             <div className="min-w-0">
               <h2 className="text-[17px] leading-snug font-bold tracking-[-0.04em] text-ink [word-break:keep-all] min-[781px]:text-[clamp(19px,1.6vw,26px)]">
                 어느 쪽을 더 발전시키고 싶나요?
               </h2>
               <p className="mt-0.5 truncate text-xs text-muted min-[781px]:text-sm [@media(max-height:710px)]:hidden">
-                {round.change || round.goal}
+                {isCrossRoundMode
+                  ? `여러 회차의 대표 후보 ${rows.length}개를 블라인드로 비교합니다.`
+                  : round.change || round.goal}
               </p>
             </div>
             {html && (
@@ -531,6 +823,36 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                         })
                       }}
                     />
+                  ) : a.media?.length ? (
+                    <Suspense fallback={<Busy />}>
+                      <ImageView
+                        artifact={a}
+                        state={s}
+                        pin={(part) =>
+                          app.safe(() => app.update((state) => pin(state, { ...part, candidateId: c.id })))
+                        }
+                      />
+                    </Suspense>
+                  ) : a.diagram?.code.trim() ? (
+                    <Suspense fallback={<Busy />}>
+                      <DiagramView
+                        artifact={a}
+                        state={s}
+                        pin={(part) =>
+                          app.safe(() => app.update((state) => pin(state, { ...part, candidateId: c.id })))
+                        }
+                      />
+                    </Suspense>
+                  ) : a.slides?.length ? (
+                    <Suspense fallback={<Busy />}>
+                      <SlideView
+                        artifact={a}
+                        state={s}
+                        pin={(part) =>
+                          app.safe(() => app.update((state) => pin(state, { ...part, candidateId: c.id })))
+                        }
+                      />
+                    </Suspense>
                   ) : (
                     <DocumentView
                       artifact={a}
@@ -544,7 +866,95 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
               )
             })}
           </div>
-          <div className="pair-vote w-full max-w-[780px] flex-none self-center py-2.5 min-[781px]:py-4 [@media(max-height:710px)]:py-1.5">
+          <div className="pair-vote w-full max-w-[780px] flex-none self-center py-2 min-[781px]:py-3.5 [@media(max-height:710px)]:py-1.5">
+            {/* Compact optional evaluation criterion selector */}
+            <div
+              className="mb-2 flex flex-wrap items-center gap-1 text-[11px]"
+              role="group"
+              aria-label="평가 기준 선택"
+            >
+              <span className="mr-0.5 inline-flex items-center gap-1 font-semibold text-muted">
+                <Tag size={11} />
+                기준
+              </span>
+              <button
+                type="button"
+                aria-pressed={activeCriterion === ''}
+                className={classNames(
+                  'rounded-full border px-2 py-0.5 font-semibold transition-colors',
+                  activeCriterion === ''
+                    ? 'border-accent bg-accent-soft text-link'
+                    : 'border-edge bg-panel text-muted hover:text-ink',
+                )}
+                onClick={() => setActiveCriterion('')}
+              >
+                전체
+              </button>
+              {availableCriteria.map((crit) => (
+                <button
+                  key={crit}
+                  type="button"
+                  aria-pressed={activeCriterion === crit}
+                  className={classNames(
+                    'rounded-full border px-2 py-0.5 font-semibold transition-colors',
+                    activeCriterion === crit
+                      ? 'border-accent bg-accent-soft text-link'
+                      : 'border-edge bg-panel text-muted hover:text-ink',
+                  )}
+                  onClick={() => setActiveCriterion(activeCriterion === crit ? '' : crit)}
+                >
+                  {crit}
+                </button>
+              ))}
+              {addingCriterion ? (
+                <form
+                  className="inline-flex items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    addCustomCriterion()
+                  }}
+                >
+                  <input
+                    type="text"
+                    aria-label="새 평가 기준 이름"
+                    autoFocus
+                    maxLength={80}
+                    placeholder="기준 입력"
+                    value={customCriterion}
+                    onChange={(e) => setCustomCriterion(e.target.value)}
+                    className="h-6 w-24 rounded-xs border border-edge bg-panel px-1.5 text-[11px] text-ink"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-xs bg-solid px-2 py-0.5 text-[11px] font-semibold text-white"
+                    disabled={!customCriterion.trim()}
+                  >
+                    추가
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded-xs px-1.5 py-0.5 text-[11px] text-muted hover:text-ink"
+                    onClick={() => {
+                      setAddingCriterion(false)
+                      setCustomCriterion('')
+                    }}
+                  >
+                    취소
+                  </button>
+                </form>
+              ) : (
+                (review.criteria?.length ?? 0) < MAX_CRITERIA && (
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-0.5 rounded-full border border-dashed border-edge px-2 py-0.5 font-medium text-muted hover:border-accent hover:text-link"
+                    onClick={() => setAddingCriterion(true)}
+                  >
+                    <Plus size={10} />
+                    기준 추가
+                  </button>
+                )
+              )}
+            </div>
             <input
               type="text"
               aria-label="이번 비교 메모"
@@ -614,21 +1024,105 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
       ) : (
         <div className="flex flex-col items-center pt-2.5 pb-8 min-[781px]:pt-[clamp(5px,4vh,42px)]">
           <div className="w-full max-w-[680px] animate-[idk-slide-up_180ms_ease-out] rounded-[22px] border border-line bg-panel p-[clamp(18px,3vw,36px)] shadow-card">
-            <span className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-link">
-              <ListChecks size={15} />
-              {index} / {pairs.length} 비교 완료
-            </span>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2 text-[13px] font-semibold text-link">
+                <ListChecks size={15} />
+                {index} / {totalPairs} 비교 완료
+              </span>
+              {isAdaptive && (
+                <span className="rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-link">
+                  적응형 토너먼트 (약 {totalPairs}회 비교)
+                </span>
+              )}
+            </div>
             <h2 className="text-[clamp(19px,1.6vw,26px)] leading-snug font-bold tracking-[-0.04em] text-ink [word-break:keep-all]">
-              {scores[0].chosen ? '계속 탐색할 결과를 골라 보세요.' : '마음에 드는 결과가 없었나요?'}
+              {scores[0]?.chosen ? '계속 탐색할 결과를 골라 보세요.' : '마음에 드는 결과가 없었나요?'}
             </h2>
             <p className="mt-1 text-sm text-muted">
               선택한 횟수 / 비교한 횟수입니다. 보류는 빼고 가장 많이 고른 후보에 표시했어요.
             </p>
+
+            {/* Criterion filter tabs when criteria were tagged */}
+            {summaryCriteriaTabs.length > 0 && (
+              <div
+                className="mt-4 flex flex-wrap items-center gap-1.5"
+                role="tablist"
+                aria-label="기준별 결과 보기"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeSummaryFilter === ''}
+                  className={classNames(
+                    'rounded-full border px-3 py-1 text-xs font-semibold transition-colors',
+                    activeSummaryFilter === ''
+                      ? 'border-accent bg-accent-soft text-link'
+                      : 'border-edge bg-panel text-muted hover:text-ink',
+                  )}
+                  onClick={() => {
+                    setSummaryCriterion('')
+                    select(undefined)
+                  }}
+                >
+                  전체
+                </button>
+                {summaryCriteriaTabs.map((crit) => (
+                  <button
+                    key={crit}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeSummaryFilter === crit}
+                    className={classNames(
+                      'rounded-full border px-3 py-1 text-xs font-semibold transition-colors',
+                      activeSummaryFilter === crit
+                        ? 'border-accent bg-accent-soft text-link'
+                        : 'border-edge bg-panel text-muted hover:text-ink',
+                    )}
+                    onClick={() => {
+                      setSummaryCriterion(crit)
+                      select(undefined)
+                    }}
+                  >
+                    {crit}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Calm informational notice on circular preferences (A > B > C > A) */}
+            {cycles.length > 0 && (
+              <div
+                role="note"
+                className="mt-4 flex items-start gap-2.5 rounded-md border border-caution/30 bg-caution-bg/70 px-3.5 py-2.5 text-xs leading-relaxed text-ink"
+              >
+                <AlertCircle size={15} className="mt-0.5 shrink-0 text-caution" />
+                <div className="min-w-0 flex-1">
+                  <strong className="font-semibold text-caution">
+                    순환 선택이 있습니다 ({cycles.length}건)
+                  </strong>
+                  <p className="mt-0.5 text-body">
+                    {cycles
+                      .slice(0, 3)
+                      .map(
+                        ([a, b, c]) =>
+                          `${initialLetter(a)} > ${initialLetter(b)} > ${initialLetter(c)} > ${initialLetter(a)}`,
+                      )
+                      .join(' · ')}
+                    {cycles.length > 3 ? ` 외 ${cycles.length - 3}건` : ''}
+                  </p>
+                  <p className="mt-0.5 text-muted">
+                    기준에 따라 선호가 엇갈릴 수 있는 참고 정보입니다. 자동으로 확정하지 않으며, 원하시면 아래
+                    비교별 기록에서 다시 고를 수 있습니다.
+                  </p>
+                </div>
+              </div>
+            )}
+
             <div className="my-5 grid gap-2.5">
-              {scores.map(({ id, chosen, seen }) => {
+              {scores.map(({ id, chosen, seen, wins, ties, losses, neither, skips, rating }) => {
                 const isSelected = selected.includes(id)
                 const item = entry(id)
-                const stats = recordStats.get(id) ?? { wins: 0, ties: 0, losses: 0 }
+                if (!item) return null
                 const isOpen = expandedPreview === id
                 const excerpt = clean(
                   item.a.summary ||
@@ -659,16 +1153,23 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                       >
                         <i
                           className={classNames(
-                            'grid h-6 w-6 flex-none place-items-center rounded-sm text-xs font-bold not-italic',
+                            'grid h-6 min-w-6 flex-none place-items-center rounded-sm px-1 text-xs font-bold not-italic',
                             isSelected ? 'bg-solid text-white' : 'bg-soft text-muted',
                           )}
                         >
                           {isSelected ? <Check size={15} /> : initialLetter(id)}
                         </i>
                         <div className="min-w-0 flex-1 break-words">
-                          <strong className="font-semibold text-ink">
-                            {initialLetter(id)} · {item.a.title}
-                          </strong>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <strong className="font-semibold text-ink">
+                              {initialLetter(id)} · {item.a.title}
+                            </strong>
+                            {isAdaptive && (
+                              <span className="rounded-xs bg-inset px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-muted">
+                                평점 {rating.toFixed(1)}
+                              </span>
+                            )}
+                          </div>
                           {excerpt && (
                             <p className="mt-0.5 line-clamp-1 text-xs font-normal text-muted">{excerpt}</p>
                           )}
@@ -678,13 +1179,17 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                                 'block h-full rounded-full transition-[width] duration-200',
                                 isSelected ? 'bg-solid' : 'bg-muted/60',
                               )}
-                              style={{ width: (seen ? (chosen / seen) * 100 : 0) + '%' }}
+                              style={{
+                                width: (isAdaptive ? rating : seen ? (chosen / seen) * 100 : 0) + '%',
+                              }}
                             />
                           </span>
-                          <span className="mt-1 flex flex-wrap items-center gap-2 text-[11px] font-medium tabular-nums text-muted">
-                            <span className="text-good">{stats.wins}승</span>
-                            <span>{stats.ties}무</span>
-                            <span>{stats.losses}패</span>
+                          <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium tabular-nums text-muted">
+                            <span className="text-good">{wins}승</span>
+                            <span>{ties}동시</span>
+                            <span>{losses}패</span>
+                            <span>둘 다 아님 {neither}</span>
+                            <span>보류 {skips}</span>
                           </span>
                         </div>
                         <small className="shrink-0 font-semibold tabular-nums text-muted">
@@ -704,10 +1209,52 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                       </button>
                     </div>
                     {isOpen && (
-                      <div className="border-t border-line/80 bg-panel/90 px-3.5 py-3 rounded-b-[13px]">
+                      <div className="rounded-b-[13px] border-t border-line/80 bg-panel/90 px-3.5 py-3">
                         {item.a.files['index.html'] ? (
                           <div className="flex h-[220px] flex-col overflow-hidden rounded-md border border-line">
                             <PreviewFrame html={item.a.files['index.html']} width={width} state={stage} />
+                          </div>
+                        ) : item.a.media?.length ? (
+                          <div className="flex h-[240px] flex-col overflow-hidden rounded-md border border-line">
+                            <Suspense fallback={<Busy />}>
+                              <ImageView
+                                artifact={item.a}
+                                state={s}
+                                pin={(part) =>
+                                  app.safe(() =>
+                                    app.update((state) => pin(state, { ...part, candidateId: item.c.id })),
+                                  )
+                                }
+                              />
+                            </Suspense>
+                          </div>
+                        ) : item.a.diagram?.code.trim() ? (
+                          <div className="flex h-[240px] flex-col overflow-hidden rounded-md border border-line">
+                            <Suspense fallback={<Busy />}>
+                              <DiagramView
+                                artifact={item.a}
+                                state={s}
+                                pin={(part) =>
+                                  app.safe(() =>
+                                    app.update((state) => pin(state, { ...part, candidateId: item.c.id })),
+                                  )
+                                }
+                              />
+                            </Suspense>
+                          </div>
+                        ) : item.a.slides?.length ? (
+                          <div className="flex h-[260px] flex-col overflow-hidden rounded-md border border-line">
+                            <Suspense fallback={<Busy />}>
+                              <SlideView
+                                artifact={item.a}
+                                state={s}
+                                pin={(part) =>
+                                  app.safe(() =>
+                                    app.update((state) => pin(state, { ...part, candidateId: item.c.id })),
+                                  )
+                                }
+                              />
+                            </Suspense>
                           </div>
                         ) : (
                           <div className="paper !m-0 !w-full max-w-none max-h-[220px] overflow-auto rounded-md border border-line bg-soft/60 !p-3.5 !text-[13px] !leading-relaxed [scrollbar-width:thin]">
@@ -722,7 +1269,7 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
               })}
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {current && (
+              {next && (
                 <button type="button" className="secondary small" onClick={() => showScore(false)}>
                   <ChevronLeft size={15} />
                   이어서 비교
@@ -742,7 +1289,7 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                   <Shuffle size={15} />
                   다른 방향 탐색
                 </button>
-              ) : selected.length === 1 ? (
+              ) : selected.length === 1 && singleSelectedInCurrentRound ? (
                 <button
                   type="button"
                   className="primary small"
@@ -752,19 +1299,24 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                   <Check size={15} />
                   확정 검토
                 </button>
-              ) : (
+              ) : selected.length >= 2 ? (
                 <button type="button" className="primary small" disabled={busy} onClick={() => apply('mix')}>
                   <Merge size={15} />
                   조합 검토
                 </button>
-              )}
+              ) : null}
             </div>
             <details className="pair-records mt-5 mb-2.5 border-y border-line py-3 text-[13px]">
               <summary className="font-semibold text-ink">비교별 선택과 메모</summary>
               {review.answers.map((answer, i) => {
-                const [a, b] = pairs[i].map(initialLetter)
+                const pair = resolvePair(answer, i)
+                if (!pair) return null
+                const [a, b] = pair.map(initialLetter)
                 return (
-                  <div key={i} className="grid grid-cols-[52px_72px_1fr_auto] items-baseline gap-1.5 pt-2.5">
+                  <div
+                    key={i}
+                    className="flex flex-wrap items-baseline gap-x-2 gap-y-1 pt-2.5 sm:grid sm:grid-cols-[minmax(52px,auto)_minmax(68px,auto)_1fr_auto] sm:gap-1.5"
+                  >
                     <span className="text-muted">
                       {a} / {b}
                     </span>
@@ -772,6 +1324,11 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
                       {answer.choice === 'left' ? a : answer.choice === 'right' ? b : labels[answer.choice]}
                     </strong>
                     <div className="min-w-0">
+                      {answer.criterion && (
+                        <span className="mb-0.5 mr-1.5 inline-block rounded-xs bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-link">
+                          {answer.criterion}
+                        </span>
+                      )}
                       <p className="break-words text-body">{answer.note || '—'}</p>
                       {answer.note && (
                         <button
@@ -855,7 +1412,7 @@ function PickSession({ round, close, generate, decide, rows }: Props & { rows: E
               className="primary"
               onClick={() => {
                 resetting(false)
-                storeReview(newReview(ids))
+                storeReview(newReview(ids, review.criteria ? { criteria: review.criteria } : undefined))
               }}
             >
               다시 비교

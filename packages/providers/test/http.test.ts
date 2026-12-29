@@ -5,14 +5,19 @@ import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import {
+  PRICING_UPDATED_AT,
+  builtinPricing,
   capabilitiesFor,
+  clearCatalogCache,
   configFromEnv,
+  discoverCatalog,
   generate,
   httpError,
   listProviders,
   parseRetryAfter,
   probe,
   ProviderError,
+  refreshProviderCatalog,
   sanitizeGeminiSchema,
   type ProviderConfig,
 } from '../src/index.ts'
@@ -856,12 +861,26 @@ test('capabilities align with contracts extended fields and allow ACP image nego
   const openaiCaps = capabilitiesFor('openai')
   assert.equal(openaiCaps.structuredOutput, true)
   assert.equal(openaiCaps.promptCaching, true)
-  assert.equal(openaiCaps.webSearch, false)
-  assert.equal(openaiCaps.imageGeneration, false)
+  assert.equal(openaiCaps.webSearch, true)
+  assert.equal(openaiCaps.imageGeneration, true)
 
   const anthropicCaps = capabilitiesFor('anthropic')
   assert.equal(anthropicCaps.structuredOutput, true)
   assert.equal(anthropicCaps.promptCaching, true)
+  assert.equal(anthropicCaps.webSearch, true)
+  assert.equal(anthropicCaps.imageGeneration, false)
+
+  const geminiCaps = capabilitiesFor('gemini')
+  assert.equal(geminiCaps.webSearch, true)
+  assert.equal(geminiCaps.imageGeneration, true)
+
+  const openrouterCaps = capabilitiesFor('openrouter')
+  assert.equal(openrouterCaps.webSearch, false)
+  assert.equal(openrouterCaps.imageGeneration, true)
+
+  const compatibleCaps = capabilitiesFor('compatible')
+  assert.equal(compatibleCaps.webSearch, false)
+  assert.equal(compatibleCaps.imageGeneration, false)
 })
 
 test('prompt caching and structured outputs serialize correctly for Anthropic, OpenAI, Gemini, OpenRouter and compatible', async (t) => {
@@ -1033,4 +1052,422 @@ test('validate rejects malformed schema names and control characters in cacheKey
     generate(config, { ...body, provider: 'openai', cacheKey: 'bad\nkey' }, { signal: signal() }),
     { code: 'invalid' },
   )
+})
+
+test('builtinPricing and configFromEnv attach reference pricing only for official known models and never override env', () => {
+  assert.equal(PRICING_UPDATED_AT, '2026-04-01')
+
+  const oaiMini = builtinPricing('openai', 'gpt-4.1-mini')
+  assert.ok(oaiMini && oaiMini.input > 0 && oaiMini.output > 0 && oaiMini.cachedInput !== undefined)
+  assert.equal(oaiMini.source, 'builtin')
+  assert.equal(builtinPricing('anthropic', 'claude-sonnet-4-6')?.source, 'builtin')
+  assert.equal(builtinPricing('gemini', 'gemini-2.5-flash')?.source, 'builtin')
+  assert.equal(builtinPricing('openrouter', 'openai/gpt-4.1-mini')?.source, 'builtin')
+  assert.equal(builtinPricing('openrouter', 'anthropic/claude-sonnet-4-6')?.source, 'builtin')
+  assert.equal(builtinPricing('openrouter', 'google/gemini-2.5-flash')?.source, 'builtin')
+  assert.equal(builtinPricing('openai', 'unknown-mock-model'), undefined)
+  assert.equal(builtinPricing('compatible', 'gpt-4.1-mini'), undefined)
+
+  // Official endpoint gets builtin pricing for exact known models; env wins when specified
+  const prod = configFromEnv({
+    OPENAI_API_KEY: testKey,
+    IDK_OPENAI_MODELS: 'gpt-4.1-mini,gpt-4.1,custom-model',
+    IDK_OPENAI_PRICING: '{"gpt-4.1":{"input":9.9,"output":19.9}}',
+  })
+  assert.equal(prod.connections.openai?.pricing?.['gpt-4.1-mini']?.source, 'builtin')
+  assert.equal(prod.connections.openai?.pricing?.['gpt-4.1']?.source, 'env')
+  assert.equal(prod.connections.openai?.pricing?.['gpt-4.1']?.input, 9.9)
+  assert.equal(prod.connections.openai?.pricing?.['custom-model'], undefined)
+
+  // Loopback mock server NEVER gets guessed builtin pricing by default
+  const localMock = configFromEnv({
+    OPENAI_API_KEY: testKey,
+    IDK_OPENAI_BASE_URL: 'http://127.0.0.1:9999/v1',
+    IDK_OPENAI_MODELS: 'gpt-4.1-mini',
+  })
+  assert.equal(localMock.connections.openai?.pricing, undefined)
+
+  // Explicit IDK_BUILTIN_PRICING=1 opts in, and IDK_BUILTIN_PRICING=0 disables even for official URL
+  const optIn = configFromEnv({
+    OPENAI_API_KEY: testKey,
+    IDK_OPENAI_BASE_URL: 'http://127.0.0.1:9999/v1',
+    IDK_OPENAI_MODELS: 'gpt-4.1-mini',
+    IDK_BUILTIN_PRICING: '1',
+  })
+  assert.equal(optIn.connections.openai?.pricing?.['gpt-4.1-mini']?.source, 'builtin')
+
+  const optOut = configFromEnv({
+    OPENAI_API_KEY: testKey,
+    IDK_OPENAI_MODELS: 'gpt-4.1-mini',
+    IDK_BUILTIN_PRICING: '0',
+  })
+  assert.equal(optOut.connections.openai?.pricing, undefined)
+})
+
+test('catalog discovers OpenRouter pricing, OpenAI models, Ollama /api/tags fallback, TTL cache, and fails closed', async (t) => {
+  clearCatalogCache()
+  t.after(() => clearCatalogCache())
+
+  let openRouterHits = 0
+  const openRouterBase = await server(t, (req, res) => {
+    openRouterHits++
+    assert.equal(req.url, '/v1/models')
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        data: [
+          {
+            id: 'openai/gpt-4.1-mini',
+            pricing: { prompt: '0.00000035', completion: '0.0000014', input_cache_read: '0.00000009' },
+          },
+          {
+            id: 'anthropic/claude-sonnet-4-6',
+            pricing: { prompt: '0.000003', completion: '0.000015' },
+          },
+          { id: '-bad-flag-model' },
+        ],
+      }),
+    )
+  })
+
+  const orConn = { baseURL: openRouterBase, apiKey: testKey, models: ['openai/gpt-4.1-mini'] }
+  const first = await discoverCatalog('openrouter', orConn, signal())
+  assert.deepEqual(first.models, ['openai/gpt-4.1-mini', 'anthropic/claude-sonnet-4-6'])
+  assert.deepEqual(first.pricing['openai/gpt-4.1-mini'], {
+    input: 0.35,
+    output: 1.4,
+    cachedInput: 0.09,
+    source: 'catalog',
+  })
+  assert.equal(openRouterHits, 1)
+
+  // Cached within TTL
+  const second = await discoverCatalog('openrouter', orConn, signal())
+  assert.equal(openRouterHits, 1)
+  assert.deepEqual(second.models, first.models)
+
+  // Ollama fallback when /v1/models fails on compatible backend
+  const ollamaBase = await server(t, (req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(404).end('not found')
+      return
+    }
+    if (req.url === '/api/tags') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ models: [{ name: 'llama3.3:latest' }, { name: 'qwen2.5-coder:7b' }] }))
+      return
+    }
+    res.writeHead(404).end()
+  })
+  const ollama = await discoverCatalog('compatible', { baseURL: ollamaBase, models: ['default'] }, signal())
+  assert.deepEqual(ollama.models, ['llama3.3:latest', 'qwen2.5-coder:7b'])
+
+  // refreshProviderCatalog merges models & pricing: env wins over catalog, catalog overrides builtin
+  const cfg: ProviderConfig = {
+    timeoutMs: 4000,
+    connections: {
+      openrouter: {
+        baseURL: openRouterBase,
+        apiKey: testKey,
+        models: ['openai/gpt-4.1-mini'],
+        pricing: {
+          'openai/gpt-4.1-mini': { input: 0.4, output: 1.6, source: 'builtin' },
+          'anthropic/claude-sonnet-4-6': { input: 9.9, output: 19.9, source: 'env' },
+        },
+      },
+      compatible: { baseURL: ollamaBase, models: ['custom'] },
+    },
+  }
+  const refreshed = await refreshProviderCatalog(cfg, signal())
+  assert.deepEqual(refreshed.connections.openrouter?.models, [
+    'openai/gpt-4.1-mini',
+    'anthropic/claude-sonnet-4-6',
+  ])
+  assert.equal(refreshed.connections.openrouter?.pricing?.['openai/gpt-4.1-mini']?.source, 'catalog')
+  assert.equal(refreshed.connections.openrouter?.pricing?.['openai/gpt-4.1-mini']?.input, 0.35)
+  assert.equal(refreshed.connections.openrouter?.pricing?.['anthropic/claude-sonnet-4-6']?.source, 'env')
+  assert.equal(refreshed.connections.openrouter?.pricing?.['anthropic/claude-sonnet-4-6']?.input, 9.9)
+  assert.deepEqual(refreshed.connections.compatible?.models, [
+    'custom',
+    'llama3.3:latest',
+    'qwen2.5-coder:7b',
+  ])
+
+  // Fails closed on redirects and HTTP errors
+  const brokenBase = await server(t, (_, res) => {
+    res.writeHead(302, { Location: openRouterBase + '/models' }).end()
+  })
+  const failed = await discoverCatalog('openai', { baseURL: brokenBase, apiKey: testKey, models: ['m'] })
+  assert.deepEqual(failed.models, [])
+  assert.deepEqual({ ...failed.pricing }, {})
+})
+
+test('native webSearch sends provider tools and extracts only safe https citations for OpenAI, Gemini, and Anthropic', async (t) => {
+  const captured: Record<string, Record<string, unknown>> = {}
+  const baseURL = await server(t, (req, res, raw) => {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+    if (req.url === '/v1/responses') {
+      captured.openai = parsed
+      res.end(
+        [
+          { type: 'response.output_text.delta', delta: '검색 결과 요약' },
+          {
+            type: 'response.completed',
+            response: {
+              status: 'completed',
+              output: [
+                {
+                  type: 'message',
+                  content: [
+                    {
+                      type: 'output_text',
+                      text: '검색 결과 요약',
+                      annotations: [
+                        { type: 'url_citation', url: 'https://example.org/oai', title: 'OAI Source' },
+                        { type: 'url_citation', url: 'http://insecure.example/skip', title: 'Skip' },
+                      ],
+                    },
+                  ],
+                },
+              ],
+              usage: { input_tokens: 10, output_tokens: 5 },
+            },
+          },
+        ]
+          .map(evt)
+          .join(''),
+      )
+      return
+    }
+    if (req.url?.startsWith('/v1/models/')) {
+      captured.gemini = parsed
+      res.end(
+        evt({
+          candidates: [
+            {
+              content: { parts: [{ text: '제미나이 검색 요약' }] },
+              finishReason: 'STOP',
+              groundingMetadata: {
+                groundingChunks: [
+                  { web: { uri: 'https://example.org/gem', title: 'Gemini Source' } },
+                  { web: { uri: 'javascript:alert(1)', title: 'Bad' } },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 8, candidatesTokenCount: 4 },
+        }),
+      )
+      return
+    }
+    if (req.url === '/v1/messages') {
+      captured.anthropic = parsed
+      res.end(
+        [
+          { type: 'message_start', message: { usage: { input_tokens: 9 } } },
+          {
+            type: 'content_block_start',
+            content_block: {
+              type: 'web_search_tool_result',
+              content: [
+                {
+                  type: 'web_search_result',
+                  url: 'https://example.org/anth',
+                  title: 'Anthropic Source',
+                  snippet: '확인된 문장',
+                },
+                { type: 'web_search_result', url: 'http://bad.example/no', title: 'No' },
+              ],
+            },
+          },
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: '클로드 검색 요약' } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 6 } },
+          { type: 'message_stop' },
+        ]
+          .map(evt)
+          .join(''),
+      )
+    }
+  })
+
+  for (const provider of ['openai', 'gemini', 'anthropic'] as const) {
+    const config: ProviderConfig = {
+      timeoutMs: 4000,
+      connections: { [provider]: { baseURL, apiKey: testKey, models: ['m'] } },
+    }
+    const out = await generate(config, { ...body, provider, webSearch: true }, { signal: signal() })
+    assert.equal(out.citations?.length, 1)
+    assert.ok(out.citations?.[0].url.startsWith('https://example.org/'))
+  }
+
+  assert.deepEqual(captured.openai.tools, [{ type: 'web_search_preview' }])
+  assert.deepEqual(captured.gemini.tools, [{ google_search: {} }])
+  assert.deepEqual(captured.anthropic.tools, [
+    { type: 'web_search_20250305', name: 'web_search', max_uses: 5 },
+  ])
+
+  // Unsupported provider fails closed before request
+  const compCfg: ProviderConfig = {
+    timeoutMs: 4000,
+    connections: { compatible: { baseURL, models: ['m'] } },
+  }
+  await assert.rejects(
+    generate(compCfg, { ...body, provider: 'compatible', webSearch: true }, { signal: signal() }),
+    { code: 'unsupported' },
+  )
+})
+
+test('imageGeneration supports OpenAI, Gemini, and OpenRouter without retrying failed paid requests', async (t) => {
+  const pngB64 = Buffer.from('fake-png-bytes').toString('base64')
+  const captured: Record<string, { path: string; body: Record<string, unknown> }> = {}
+  let failOnceCalls = 0
+  let forceFail = false
+
+  const baseURL = await server(t, (req, res, raw) => {
+    if (forceFail) {
+      failOnceCalls++
+      res
+        .writeHead(500, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ error: { message: testKey } }))
+      return
+    }
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    res.writeHead(200, { 'content-type': 'application/json' })
+    if (req.url === '/v1/images/generations') {
+      captured['openai:' + String(parsed.model)] = { path: req.url, body: parsed }
+      res.end(
+        JSON.stringify({
+          data: [{ b64_json: pngB64, revised_prompt: '미니멀 포스터' }],
+          usage: { input_tokens: 12, output_tokens: 34 },
+        }),
+      )
+      return
+    }
+    if (req.url?.endsWith(':generateContent')) {
+      captured.gemini = { path: req.url, body: parsed }
+      res.end(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: '생성 완료' }, { inlineData: { mimeType: 'image/webp', data: pngB64 } }],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+          usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 15 },
+        }),
+      )
+      return
+    }
+    if (req.url === '/v1/chat/completions') {
+      captured.openrouter = { path: req.url, body: parsed }
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: '오픈라우터 이미지',
+                images: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${pngB64}` } }],
+              },
+              finish_reason: 'stop',
+            },
+          ],
+          usage: { prompt_tokens: 4, completion_tokens: 8, cost: 0.01 },
+        }),
+      )
+    }
+  })
+
+  const config: ProviderConfig = {
+    timeoutMs: 4000,
+    connections: {
+      openai: { baseURL, apiKey: testKey, models: ['dall-e-3', 'gpt-image-1'] },
+      gemini: { baseURL, apiKey: testKey, models: ['gemini-2.5-flash'] },
+      openrouter: { baseURL, apiKey: testKey, models: ['google/gemini-2.5-flash'] },
+      anthropic: { baseURL, apiKey: testKey, models: ['claude-sonnet-4-6'] },
+    },
+  }
+
+  // OpenAI non-gpt-image sends response_format: b64_json
+  const oaiDalle = await generate(
+    config,
+    {
+      provider: 'openai',
+      model: 'dall-e-3',
+      prompt: '포스터',
+      imageGeneration: { size: '1024x1024', count: 1 },
+    },
+    { signal: signal() },
+  )
+  assert.equal(oaiDalle.images?.length, 1)
+  assert.equal(oaiDalle.images?.[0].dataUrl, `data:image/png;base64,${pngB64}`)
+  assert.equal(captured['openai:dall-e-3'].body.response_format, 'b64_json')
+  assert.deepEqual(oaiDalle.usage, { input: 12, output: 34 })
+
+  // OpenAI gpt-image-1 omits response_format
+  const oaiGptImg = await generate(
+    config,
+    { provider: 'openai', model: 'gpt-image-1', prompt: '배너', imageGeneration: { count: 1 } },
+    { signal: signal() },
+  )
+  assert.equal(oaiGptImg.images?.length, 1)
+  assert.equal('response_format' in captured['openai:gpt-image-1'].body, false)
+
+  // Gemini responseModalities: ['IMAGE', 'TEXT']
+  const gemImg = await generate(
+    config,
+    { provider: 'gemini', model: 'gemini-2.5-flash', prompt: '일러스트', imageGeneration: { count: 1 } },
+    { signal: signal() },
+  )
+  assert.equal(gemImg.images?.[0].dataUrl, `data:image/webp;base64,${pngB64}`)
+  assert.deepEqual(
+    (captured.gemini.body.generationConfig as { responseModalities: string[] }).responseModalities,
+    ['IMAGE', 'TEXT'],
+  )
+
+  // OpenRouter modalities: ['image', 'text']
+  const orImg = await generate(
+    config,
+    {
+      provider: 'openrouter',
+      model: 'google/gemini-2.5-flash',
+      prompt: '아이콘',
+      imageGeneration: { count: 1 },
+    },
+    { signal: signal() },
+  )
+  assert.equal(orImg.images?.[0].dataUrl, `data:image/png;base64,${pngB64}`)
+  assert.deepEqual(captured.openrouter.body.modalities, ['image', 'text'])
+
+  // Unsupported provider & invalid options rejected before network
+  await assert.rejects(
+    generate(
+      config,
+      { provider: 'anthropic', prompt: '그림', imageGeneration: { count: 1 } },
+      { signal: signal() },
+    ),
+    { code: 'unsupported' },
+  )
+  await assert.rejects(
+    generate(
+      config,
+      { provider: 'openai', prompt: '그림', imageGeneration: { size: 'bad' } },
+      { signal: signal() },
+    ),
+    { code: 'invalid' },
+  )
+
+  // Paid image generation NEVER retries on failure and never leaks error body
+  forceFail = true
+  await assert.rejects(
+    generate(
+      config,
+      { provider: 'openai', model: 'gpt-image-1', prompt: '실패 테스트', imageGeneration: { count: 1 } },
+      { signal: signal() },
+    ),
+    (e: unknown) => e instanceof ProviderError && e.code === 'transport' && !String(e).includes(testKey),
+  )
+  assert.equal(failOnceCalls, 1)
 })

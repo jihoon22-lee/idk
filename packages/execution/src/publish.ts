@@ -46,21 +46,23 @@ async function writePage(root: string, id: string, page: string, signal: AbortSi
   }
 }
 
-function streamOf(tree: Tree, ref: string, build: string) {
+class ParentHeadMissingError extends Error {}
+
+function streamOf(tree: Tree, ref: string, build: string, baseSha?: string) {
   const message = 'Publish idk build ' + build
-  const chunks: Buffer[] = [
-    Buffer.from(
-      'commit ' +
-        ref +
-        '\ncommitter idk <idk@localhost> ' +
-        Math.floor(Date.now() / 1000) +
-        ' +0000\ndata ' +
-        Buffer.byteLength(message) +
-        '\n' +
-        message +
-        '\n',
-    ),
-  ]
+  const header =
+    'commit ' +
+    ref +
+    '\ncommitter idk <idk@localhost> ' +
+    Math.floor(Date.now() / 1000) +
+    ' +0000\ndata ' +
+    Buffer.byteLength(message) +
+    '\n' +
+    message +
+    '\n'
+  const parentDirective = baseSha ? 'from ' + baseSha + '\ndeleteall\n' : ''
+  if (baseSha && !/^[0-9a-f]{40}$/.test(baseSha)) throw new Error('Invalid base commit')
+  const chunks: Buffer[] = [Buffer.from(header + parentDirective)]
   for (const [path, bytes] of tree) {
     // File bytes are never passed through a checkout, hooks, executable filters or a shell.
     chunks.push(
@@ -73,7 +75,13 @@ function streamOf(tree: Tree, ref: string, build: string) {
   return Buffer.concat(chunks)
 }
 
-async function sendGit(remote: string, id: string, tree: Tree, signal: AbortSignal) {
+async function sendGit(
+  remote: string,
+  id: string,
+  tree: Tree,
+  signal: AbortSignal,
+  mode: 'orphan' | 'parented' = 'orphan',
+) {
   const cwd = await mkdtemp(join(tmpdir(), 'idk-publish-'))
   const ref = 'refs/heads/idk/' + id
   const env = {
@@ -116,10 +124,35 @@ async function sendGit(remote: string, id: string, tree: Tree, signal: AbortSign
         throw new Error('Choose a bare Git target')
     }
     await git(['init', '--bare', '--template=', '--quiet', '.'])
-    await git(['fast-import', '--quiet', '--done'], streamOf(tree, ref, id))
+    let baseSha: string | undefined
+    if (mode === 'parented') {
+      const symrefOut = await git(['ls-remote', '--symref', remote, 'HEAD'])
+      const lines = symrefOut.split(/\r?\n/).map((line) => line.trim())
+      const headLine = lines.find((line) => /^[0-9a-f]{40}\tHEAD$/.test(line))
+      baseSha = headLine?.slice(0, 40)
+      if (!baseSha || !/^[0-9a-f]{40}$/.test(baseSha)) {
+        throw new ParentHeadMissingError(
+          '원격 저장소에 기본 브랜치(HEAD) 커밋이 없습니다. 기본 브랜치에 첫 커밋을 푸시하거나 독립 브랜치(orphan) 모드로 게시하세요.',
+        )
+      }
+      try {
+        await git(['fetch', '--no-tags', '--depth=1', remote, baseSha])
+      } catch {
+        const symLine = lines.find((line) => /^ref: refs\/heads\/[^\s\0]+\tHEAD$/.test(line))
+        const symTarget = symLine?.slice(5, symLine.indexOf('\t'))
+        if (!symTarget) throw new Error('Failed to fetch base commit')
+        await git(['fetch', '--no-tags', '--depth=1', remote, symTarget])
+        if ((await git(['rev-parse', '--verify', 'FETCH_HEAD'])) !== baseSha)
+          throw new Error('Base commit mismatch')
+      }
+      if ((await git(['cat-file', '-t', baseSha])) !== 'commit') throw new Error('Invalid base commit')
+    }
+    await git(['fast-import', '--quiet', '--done'], streamOf(tree, ref, id, baseSha))
     const revision = await git(['rev-parse', '--verify', ref])
     if (!/^[0-9a-f]{40}$/.test(revision) || (await git(['ls-remote', '--refs', remote, ref])))
       throw new Error('Ref exists')
+    if (baseSha && (await git(['rev-parse', '--verify', ref + '^'])) !== baseSha)
+      throw new Error('Parent verification failed')
     // An empty expected value requires the remote ref not to exist, including concurrent pushes.
     await git(['push', '--porcelain', '--force-with-lease=' + ref + ':', remote, ref + ':' + ref])
     if ((await git(['ls-remote', '--refs', remote, ref])) !== revision + '\t' + ref)
@@ -168,24 +201,30 @@ export async function publishBuild(
     seal !== sealFor('git', git, buildId, manifest.archiveDigest)
   )
     throw invalid()
+  const gitMode = request.gitMode ?? 'orphan'
+  if (gitMode !== 'orphan' && gitMode !== 'parented') throw invalid()
   const tree = extract(bytes)
   if (!tree.size || fingerprint(tree) !== manifest.gitTree) throw invalid()
+  const branchKind = gitMode === 'parented' ? 'PR용 부모 커밋 기반 브랜치' : '새 독립 브랜치'
   await approve(
     '소스 전체 ' +
       tree.size +
       '개 파일 전송 · ' +
       git +
-      ' · 새 독립 브랜치 idk/' +
+      ' · ' +
+      branchKind +
+      ' idk/' +
       buildId +
       ' · 원격 자동 배포가 시작될 수 있습니다',
     buildId,
   )
   signal.throwIfAborted()
   try {
-    const revision = await sendGit(git, buildId, tree, signal)
+    const revision = await sendGit(git, buildId, tree, signal, gitMode)
     opts.onLog?.('원격 브랜치 idk/' + buildId + ' · 커밋 ' + revision)
     return { ...receipt, revision }
-  } catch {
+  } catch (err) {
+    if (err instanceof ParentHeadMissingError) throw err
     throw new Error(
       '원격 게시 여부를 확인하지 못했습니다. Git 접근 권한과 idk/' + buildId + ' 브랜치를 확인하세요.',
     )

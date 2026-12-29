@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { ArrowUpRight, GitBranch, Globe, LoaderCircle } from 'lucide-react'
+import { ArrowUpRight, GitBranch, GitPullRequest, Globe, LoaderCircle } from 'lucide-react'
 import { baseJob, uid } from '@idk/engine'
 import { isActive, type Channel, type Job } from '@idk/contracts'
-import { Modal, failText } from '../common.tsx'
+import { Modal, classNames, failText } from '../common.tsx'
 import { btn, ui } from '../ui/primitives.tsx'
 import type { BuildProps } from '../buildProps.ts'
 
@@ -16,6 +16,7 @@ export default function Publication({
   valid: boolean
 }) {
   const [channel, choose] = useState<Channel>()
+  const [gitMode, setGitMode] = useState<'orphan' | 'parented'>('orphan')
   const [confirmed, confirm] = useState(false)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
@@ -38,6 +39,7 @@ export default function Publication({
   function select(kind?: Channel) {
     setError('')
     confirm(false)
+    setGitMode('orphan')
     choose(kind)
   }
   const ready = valid && options.runner.connected
@@ -59,6 +61,7 @@ export default function Publication({
         channel,
         seal: target.seal,
         confirmed: true,
+        ...(channel === 'git' && gitMode === 'parented' ? { gitMode: 'parented' as const } : {}),
       })
       confirm(false)
     } catch (e) {
@@ -130,9 +133,59 @@ export default function Publication({
             </div>
             {channel === 'git' && git ? (
               <>
+                {git.parented && !done && !active && (
+                  <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="Git 브랜치 생성 방식">
+                    <span className="text-xs font-semibold text-ink">브랜치 생성 방식</span>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={gitMode === 'orphan'}
+                        disabled={sending}
+                        className={classNames(
+                          'flex flex-col items-start gap-0.5 rounded-md border px-3 py-2.5 text-left transition-colors',
+                          gitMode === 'orphan'
+                            ? 'border-accent bg-accent-soft text-link'
+                            : 'border-edge bg-panel text-ink hover:border-edge-strong hover:bg-surface-hover',
+                        )}
+                        onClick={() => setGitMode('orphan')}
+                      >
+                        <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold">
+                          <GitBranch size={14} />
+                          독립 브랜치 (기본)
+                        </span>
+                        <span className="text-[11px] leading-snug text-muted">
+                          초기 커밋이 없는 저장소에서도 새 이력으로 안전하게 게시합니다.
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={gitMode === 'parented'}
+                        disabled={sending}
+                        className={classNames(
+                          'flex flex-col items-start gap-0.5 rounded-md border px-3 py-2.5 text-left transition-colors',
+                          gitMode === 'parented'
+                            ? 'border-accent bg-accent-soft text-link'
+                            : 'border-edge bg-panel text-ink hover:border-edge-strong hover:bg-surface-hover',
+                        )}
+                        onClick={() => setGitMode('parented')}
+                      >
+                        <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold">
+                          <GitPullRequest size={14} />
+                          PR용 부모 커밋 브랜치
+                        </span>
+                        <span className="text-[11px] leading-snug text-muted">
+                          원격 기본 브랜치 기준 diff 생성
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <p className="m-0 text-body leading-relaxed">
-                  실행한 소스 전체를 새 이력의 독립 브랜치로 보냅니다. 기존 브랜치는 바뀌지 않습니다. 대상
-                  저장소에서 자동 배포가 시작될 수 있습니다.
+                  {gitMode === 'parented'
+                    ? '원격 기본 브랜치(HEAD)를 부모 커밋으로 새 브랜치를 만들어 PR용 diff를 생성합니다. 기존 브랜치는 바뀌지 않습니다. 대상 저장소에서 자동 배포가 시작될 수 있습니다.'
+                    : '실행한 소스 전체를 새 이력의 독립 브랜치로 보냅니다. 기존 브랜치는 바뀌지 않습니다. 대상 저장소에서 자동 배포가 시작될 수 있습니다.'}
                 </p>
                 <details open>
                   <summary className="cursor-pointer font-semibold text-ink">

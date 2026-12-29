@@ -5,11 +5,14 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   CodeXml,
+  Columns2,
   FolderGit2,
   Layers,
   Link2,
   Maximize2,
+  Merge,
   MessageCircle,
   Monitor,
   Pencil,
@@ -26,6 +29,7 @@ import {
   type Candidate,
   type Constraint,
   type ElementPin,
+  type Format,
   type Job,
   type Payload,
   type Round,
@@ -64,7 +68,6 @@ import Composer, { type Request } from './Composer.tsx'
 import { PreviewFrame } from './Preview.tsx'
 import { EditDocument } from './Document.tsx'
 import { Evaluation, Impact, Remember } from './Feedback.tsx'
-import type { SourceDocument } from './DocumentMixer.tsx'
 import type { SourceProps } from './buildProps.ts'
 import Notes, { letter } from './Notes.tsx'
 import Recovery from './Recovery.tsx'
@@ -77,7 +80,10 @@ import { btn, ui } from './ui/primitives.tsx'
 import { CardSkeleton } from './ui/Skeleton.tsx'
 import './workspace.css'
 
-const DocumentMixer = lazy(() => import('./DocumentMixer.tsx'))
+const MultimodalMixer = lazy(() => import('./mixers/MultimodalMixer.tsx'))
+const ImageWipeCompare = lazy(() =>
+  import('./formats/ImageView.tsx').then((m) => ({ default: m.ImageWipeCompare })),
+)
 const Comparison = lazy(() => import('./Comparison.tsx'))
 const ScreenEditor = lazy(() => import('./ScreenEditor.tsx'))
 const PairPicker = lazy(() => import('./PairPicker.tsx'))
@@ -86,6 +92,38 @@ const BuildView = lazy(() => import('./build/BuildView.tsx'))
 const SourcePicker = lazy(() => import('./build/SourcePicker.tsx'))
 
 type Choose = (request: Request) => void
+type MixCandidate = { id: string; label: string; roundLabel?: string; artifact: Artifact }
+type AllMixCandidate = {
+  id: string
+  label: string
+  roundLabel: string
+  format: Format
+  artifact: Artifact
+}
+type WipeSide = { label: string; title: string; src: string }
+
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp|svg\+xml)(?:;[a-z0-9=+-]+)*,/i
+const isSafeDataImage = (src: string | undefined): src is string =>
+  typeof src === 'string' && SAFE_DATA_IMAGE_RE.test(src.trim())
+
+function mixKindOf(
+  a: Artifact,
+  format: Format,
+): 'document' | 'code' | 'table' | 'prototype' | 'slide' | null {
+  if (a.proposal) return null
+  if (a.slides?.length) return 'slide'
+  if (format === 'prototype' && a.files['index.html']) return 'prototype'
+  if (format === 'code' && Object.keys(a.files).length) return 'code'
+  if (a.table) return 'table'
+  if (Object.keys(a.files).length) {
+    if (a.files['index.html'] && Object.keys(a.files).length === 1) return 'prototype'
+    return 'code'
+  }
+  if (!a.media?.length && !a.diagram?.code.trim() && (a.markdown.trim() || a.summary.trim())) {
+    return 'document'
+  }
+  return null
+}
 
 export default function WorkspacePage() {
   const app = useApp()
@@ -101,6 +139,9 @@ export default function WorkspacePage() {
   const [stageSync, setStageSync] = useState(true)
   const [sharedWidth, setSharedWidth] = useState(0)
   const [sharedStage, setSharedStage] = useState('default')
+  const [slideSync, setSlideSync] = useState(true)
+  const [sharedSlide, setSharedSlide] = useState(0)
+  const [wipeCompare, setWipeCompare] = useState<{ left: WipeSide; right: WipeSide }>()
   const [aside, right] = useState(!round || window.innerWidth >= 1536)
   const [history, left] = useState(false)
   const [log, bottom] = useState(false)
@@ -108,7 +149,7 @@ export default function WorkspacePage() {
   const [source, showSource] = useState(false)
   const [revealed, reveal] = useState(false)
   const [editing, edit] = useState<CandidatePair>()
-  const [mixer, mix] = useState<{ sources: SourceDocument[]; roundId: string; request: Request }>()
+  const [mixer, mix] = useState<{ candidates: MixCandidate[]; roundId: string; request: Request }>()
   const [compare, compareWith] = useState<Candidate>()
   const [portion, selectPortion] = useState<CandidatePair & { target: ElementPin }>()
   const [retry, again] = useState<{ job: Job; c: Candidate }>()
@@ -149,6 +190,61 @@ export default function WorkspacePage() {
         : 0,
     [round, activeCandidates, app.jobs],
   )
+  const slideCandidates = useMemo(
+    () =>
+      activeCandidates.flatMap((c) => {
+        const a = contentOf(c, app.jobs)
+        return a?.slides?.length ? [{ c, a }] : []
+      }),
+    [activeCandidates, app.jobs],
+  )
+  const maxSlideCount = useMemo(
+    () => slideCandidates.reduce((max, item) => Math.max(max, item.a.slides?.length ?? 0), 0),
+    [slideCandidates],
+  )
+  const effectiveSlide = maxSlideCount > 0 ? Math.min(sharedSlide, maxSlideCount - 1) : 0
+  const imageCompareChoices = useMemo(
+    () =>
+      list.flatMap((c, i) => {
+        if (c.rejected) return []
+        const a = contentOf(c, app.jobs)
+        const firstSafe = a?.media?.find((m) => isSafeDataImage(m.src))
+        if (!a || !firstSafe) return []
+        return [{ id: c.id, label: letter(i), title: a.title, src: firstSafe.src }]
+      }),
+    [list, app.jobs],
+  )
+  const allMixCandidates = useMemo<AllMixCandidate[]>(
+    () =>
+      state.rounds.flatMap((r, rIdx) =>
+        r.candidates.flatMap((c, cIdx) => {
+          if (c.rejected) return []
+          const a = contentOf(c, app.jobs)
+          if (!a || !mixKindOf(a, r.format)) return []
+          return [
+            {
+              id: c.id,
+              label: letter(cIdx),
+              roundLabel: `${rIdx + 1}차`,
+              format: r.format,
+              artifact: a,
+            },
+          ]
+        }),
+      ),
+    [state.rounds, app.jobs],
+  )
+  const mixableInRound = useMemo<MixCandidate[]>(() => {
+    if (!round) return []
+    const rIdx = state.rounds.indexOf(round)
+    const roundLabel = `${rIdx + 1}차`
+    return list.flatMap((c, i) => {
+      if (c.rejected) return []
+      const a = contentOf(c, app.jobs)
+      if (!a || !mixKindOf(a, round.format)) return []
+      return [{ id: c.id, label: letter(i), roundLabel, artifact: a }]
+    })
+  }, [round, state.rounds, list, app.jobs])
   const allRejected = list.length > 0 && list.every((c) => c.rejected)
 
   // Refs synced on render so memoized child callbacks stay stable across state changes.
@@ -189,6 +285,7 @@ export default function WorkspacePage() {
   useEffect(() => {
     reveal(false)
     setSharedStage('default')
+    setSharedSlide(0)
     if (stage.current) stage.current.scrollLeft = 0
   }, [round?.id])
 
@@ -523,36 +620,84 @@ export default function WorkspacePage() {
     else showSource(true)
   }, [signedIn, openLogin])
 
+  const openManualMixer = useCallback(() => {
+    const active = roundRef.current
+    if (!active) return
+    const selectedIds = new Set(selectedRef.current.map((s) => s.id))
+    const chosenFromSelected = allMixCandidates.filter((item) => selectedIds.has(item.id))
+    const chosenKinds = new Set(
+      chosenFromSelected.map((item) => mixKindOf(item.artifact, item.format)).filter(Boolean),
+    )
+    const targetList: MixCandidate[] =
+      chosenFromSelected.length >= 2 && chosenKinds.size === 1
+        ? chosenFromSelected.map(({ id, label, roundLabel, artifact }) => ({
+            id,
+            label,
+            roundLabel,
+            artifact,
+          }))
+        : mixableInRound
+    if (targetList.length < 2) return
+    app.notify('')
+    mix({
+      candidates: targetList,
+      roundId: active.id,
+      request: { action: 'mix', parentIds: targetList.map((c) => c.id) },
+    })
+  }, [allMixCandidates, mixableInRound, app.notify])
+
+  const openWipeCompare = useCallback(() => {
+    if (imageCompareChoices.length < 2) return
+    const selectedImages = imageCompareChoices.filter((item) => stateRef.current.selection.includes(item.id))
+    const pair = selectedImages.length >= 2 ? selectedImages : imageCompareChoices
+    setWipeCompare({
+      left: { label: pair[0].label, title: pair[0].title, src: pair[0].src },
+      right: { label: pair[1].label, title: pair[1].title, src: pair[1].src },
+    })
+  }, [imageCompareChoices])
+
   const generate: Choose = useCallback(
     (r) => {
       const active = roundRef.current
       if (r.action === 'mix' && active && !r.text) {
-        const candidates = listRef.current
-        const activeIds = new Set(candidates.filter((c) => !c.rejected).map((c) => c.id))
-        const hasMultiRoundSelection = !r.parentIds && selectedRef.current.some((p) => !activeIds.has(p.id))
+        const s = stateRef.current
         const ids = r.parentIds
           ? new Set(r.parentIds)
-          : hasMultiRoundSelection
-            ? undefined
-            : new Set([...pinnedRef.current].filter((id): id is string => !!id && activeIds.has(id)))
-        const sources = ids
-          ? candidates.flatMap((candidate, i) => {
-              if (candidate.rejected || !ids.has(candidate.id)) return []
-              const a = contentOf(candidate, jobsRef.current)
-              if (
-                !a ||
-                a.table ||
-                a.proposal ||
-                Object.keys(a.files).length ||
-                !(a.markdown.trim() || a.summary.trim())
-              )
-                return []
-              return [{ id: candidate.id, letter: String.fromCharCode(65 + i), artifact: a }]
-            })
-          : []
-        if (ids && sources.length >= 2 && sources.length === ids.size) {
+          : new Set([...pinnedRef.current].filter((id): id is string => !!id))
+        const resolved = s.rounds.flatMap((roundItem, rIdx) =>
+          roundItem.candidates.flatMap((candidate, cIdx) => {
+            if (candidate.rejected || !ids.has(candidate.id)) return []
+            const a = contentOf(candidate, jobsRef.current)
+            if (!a) return []
+            const kind = mixKindOf(a, roundItem.format)
+            if (!kind) return []
+            return [
+              {
+                id: candidate.id,
+                label: letter(cIdx),
+                roundLabel: `${rIdx + 1}차`,
+                artifact: a,
+                kind,
+              },
+            ]
+          }),
+        )
+        const hasElementPin = s.pins.some((p) => !!p.element)
+        const sameKind = new Set(resolved.map((item) => item.kind)).size === 1
+        const prototypeWithElementPin =
+          hasElementPin && resolved.length >= 2 && resolved.every((item) => item.kind === 'prototype')
+        if (!prototypeWithElementPin && sameKind && resolved.length >= 2 && resolved.length === ids.size) {
           app.notify('')
-          mix({ sources, roundId: active.id, request: r })
+          mix({
+            candidates: resolved.map(({ id, label, roundLabel, artifact }) => ({
+              id,
+              label,
+              roundLabel,
+              artifact,
+            })),
+            roundId: active.id,
+            request: r,
+          })
           return
         }
       }
@@ -781,120 +926,204 @@ export default function WorkspacePage() {
                   </div>
                 )}
               </div>
-              {!display && (activeCandidates.length >= 2 || htmlCandidateCount >= 2) && (
-                <div className="stage-controls flex flex-wrap items-center justify-between gap-2 px-5 pb-2 max-[780px]:px-3 min-w-0">
-                  {activeCandidates.length >= 2 && (
-                    <div
-                      className="flex flex-wrap items-center gap-1 min-w-0"
-                      role="group"
-                      aria-label="일괄 후보 작업"
-                    >
-                      <button
-                        type="button"
-                        className={btn('ghost', 'sm', 'min-h-7 px-2 text-xs text-muted hover:text-ink')}
-                        disabled={selectedInRound.length >= Math.min(activeCandidates.length, 6)}
-                        onClick={selectAllInRound}
+              {!display &&
+                (activeCandidates.length >= 2 ||
+                  htmlCandidateCount >= 2 ||
+                  slideCandidates.length >= 2 ||
+                  imageCompareChoices.length >= 2) && (
+                  <div className="stage-controls flex flex-wrap items-center justify-between gap-2 px-5 pb-2 max-[780px]:px-3 min-w-0">
+                    {activeCandidates.length >= 2 && (
+                      <div
+                        className="flex flex-wrap items-center gap-1 min-w-0"
+                        role="group"
+                        aria-label="일괄 후보 작업"
                       >
-                        <CheckSquare size={13} />
-                        전체 선택
-                      </button>
-                      <button
-                        type="button"
-                        className={btn('ghost', 'sm', 'min-h-7 px-2 text-xs text-muted hover:text-ink')}
-                        disabled={selectedInRound.length === 0}
-                        onClick={clearSelectionInRound}
-                      >
-                        <Square size={13} />
-                        선택 해제
-                      </button>
-                      <button
-                        type="button"
-                        className={btn(
-                          'ghost',
-                          'sm',
-                          'min-h-7 px-2 text-xs text-muted hover:text-error hover:bg-error-bg',
-                        )}
-                        disabled={
-                          selectedInRound.length === 0 || selectedInRound.length >= activeCandidates.length
-                        }
-                        onClick={rejectUnselectedInRound}
-                      >
-                        <Ban size={13} />
-                        미선택 제외
-                      </button>
-                    </div>
-                  )}
-                  {htmlCandidateCount >= 2 && (
-                    <div
-                      className="flex flex-wrap items-center gap-1.5 rounded-sm border border-line bg-surface px-2 py-1 text-xs min-w-0"
-                      role="group"
-                      aria-label="비교 화면 동기화"
-                    >
-                      <button
-                        type="button"
-                        aria-pressed={stageSync}
-                        title={stageSync ? '모든 카드 뷰포트·상태 동기화 켜짐' : '카드별 개별 제어'}
-                        className={classNames(
-                          'inline-flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-semibold transition-colors',
-                          stageSync
-                            ? 'bg-accent-soft text-link'
-                            : 'text-muted hover:bg-surface-hover hover:text-ink',
-                        )}
-                        onClick={() => setStageSync((on) => !on)}
-                      >
-                        {stageSync ? <Link2 size={13} /> : <Unlink2 size={13} />}
-                        동기화
-                      </button>
-                      <div className="flex items-center gap-0.5">
-                        {(
-                          [
-                            [0, Maximize2, '맞춤', '동기화 맞춤'],
-                            [1440, Monitor, '1440', '동기화 1440'],
-                            [768, Tablet, '768', '동기화 768'],
-                            [390, Smartphone, '390', '동기화 390'],
-                          ] as const
-                        ).map(([w, Icon, text, label]) => (
+                        <button
+                          type="button"
+                          className={btn('ghost', 'sm', 'min-h-7 px-2 text-xs text-muted hover:text-ink')}
+                          disabled={selectedInRound.length >= Math.min(activeCandidates.length, 6)}
+                          onClick={selectAllInRound}
+                        >
+                          <CheckSquare size={13} />
+                          전체 선택
+                        </button>
+                        <button
+                          type="button"
+                          className={btn('ghost', 'sm', 'min-h-7 px-2 text-xs text-muted hover:text-ink')}
+                          disabled={selectedInRound.length === 0}
+                          onClick={clearSelectionInRound}
+                        >
+                          <Square size={13} />
+                          선택 해제
+                        </button>
+                        <button
+                          type="button"
+                          className={btn(
+                            'ghost',
+                            'sm',
+                            'min-h-7 px-2 text-xs text-muted hover:text-error hover:bg-error-bg',
+                          )}
+                          disabled={
+                            selectedInRound.length === 0 || selectedInRound.length >= activeCandidates.length
+                          }
+                          onClick={rejectUnselectedInRound}
+                        >
+                          <Ban size={13} />
+                          미선택 제외
+                        </button>
+                        {mixableInRound.length >= 2 && (
                           <button
-                            key={w}
                             type="button"
-                            aria-label={label}
-                            title={label}
-                            aria-pressed={stageSync && sharedWidth === w}
-                            className={classNames(
-                              'inline-flex items-center gap-1 rounded-xs px-1.5 py-1 text-[11px] font-medium transition-colors',
-                              stageSync && sharedWidth === w
-                                ? 'bg-accent-soft text-link font-semibold'
-                                : 'text-muted hover:bg-surface-hover hover:text-ink',
+                            className={btn(
+                              'ghost',
+                              'sm',
+                              'min-h-7 px-2 text-xs text-link hover:bg-accent-soft',
                             )}
-                            onClick={() => {
-                              setSharedWidth(w)
-                              if (!stageSync) setStageSync(true)
-                            }}
+                            onClick={openManualMixer}
                           >
-                            <Icon size={12} />
-                            <span className="max-[480px]:hidden">{text}</span>
+                            <Merge size={13} />
+                            직접 조합
                           </button>
-                        ))}
+                        )}
+                        {imageCompareChoices.length >= 2 && (
+                          <button
+                            type="button"
+                            className={btn(
+                              'secondary',
+                              'sm',
+                              'min-h-7 px-2.5 text-xs border-accent-edge/70 text-link hover:bg-accent-soft',
+                            )}
+                            onClick={openWipeCompare}
+                          >
+                            <Columns2 size={13} />
+                            와이프 비교
+                          </button>
+                        )}
                       </div>
-                      <select
-                        className="rounded-xs border border-line bg-panel px-1.5 py-0.5 text-[11px] text-body cursor-pointer hover:border-edge-strong focus:border-accent"
-                        aria-label="동기화 미리보기 상태"
-                        value={sharedStage}
-                        onChange={(e) => {
-                          setSharedStage(e.target.value)
-                          if (!stageSync) setStageSync(true)
-                        }}
+                    )}
+                    {slideCandidates.length >= 2 && (
+                      <div
+                        className="flex flex-wrap items-center gap-1 rounded-sm border border-line bg-surface px-2 py-1 text-xs min-w-0"
+                        role="group"
+                        aria-label="슬라이드 동기화"
                       >
-                        <option value="default">기본</option>
-                        <option value="loading">로딩</option>
-                        <option value="empty">빈 상태</option>
-                        <option value="error">오류</option>
-                        <option value="long">긴 글</option>
-                      </select>
-                    </div>
-                  )}
-                </div>
-              )}
+                        <button
+                          type="button"
+                          aria-pressed={slideSync}
+                          title={slideSync ? '모든 카드 슬라이드 동기화 켜짐' : '카드별 슬라이드 개별 이동'}
+                          className={classNames(
+                            'inline-flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-semibold transition-colors',
+                            slideSync
+                              ? 'bg-accent-soft text-link'
+                              : 'text-muted hover:bg-surface-hover hover:text-ink',
+                          )}
+                          onClick={() => setSlideSync((on) => !on)}
+                        >
+                          {slideSync ? <Link2 size={13} /> : <Unlink2 size={13} />}
+                          동기화
+                        </button>
+                        <button
+                          type="button"
+                          className={btn('ghost', 'sm', 'min-h-7 px-1.5 text-xs')}
+                          aria-label="동기화 이전 슬라이드"
+                          disabled={effectiveSlide <= 0}
+                          onClick={() => {
+                            setSharedSlide(Math.max(0, effectiveSlide - 1))
+                            if (!slideSync) setSlideSync(true)
+                          }}
+                        >
+                          <ChevronLeft size={13} />
+                          이전
+                        </button>
+                        <span className="px-1.5 text-xs font-semibold text-body tabular-nums">
+                          슬라이드 {effectiveSlide + 1} / {maxSlideCount}
+                        </span>
+                        <button
+                          type="button"
+                          className={btn('ghost', 'sm', 'min-h-7 px-1.5 text-xs')}
+                          aria-label="동기화 다음 슬라이드"
+                          disabled={effectiveSlide >= maxSlideCount - 1}
+                          onClick={() => {
+                            setSharedSlide(Math.min(maxSlideCount - 1, effectiveSlide + 1))
+                            if (!slideSync) setSlideSync(true)
+                          }}
+                        >
+                          다음
+                          <ChevronRight size={13} />
+                        </button>
+                      </div>
+                    )}
+                    {htmlCandidateCount >= 2 && (
+                      <div
+                        className="flex flex-wrap items-center gap-1.5 rounded-sm border border-line bg-surface px-2 py-1 text-xs min-w-0"
+                        role="group"
+                        aria-label="비교 화면 동기화"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={stageSync}
+                          title={stageSync ? '모든 카드 뷰포트·상태 동기화 켜짐' : '카드별 개별 제어'}
+                          className={classNames(
+                            'inline-flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-semibold transition-colors',
+                            stageSync
+                              ? 'bg-accent-soft text-link'
+                              : 'text-muted hover:bg-surface-hover hover:text-ink',
+                          )}
+                          onClick={() => setStageSync((on) => !on)}
+                        >
+                          {stageSync ? <Link2 size={13} /> : <Unlink2 size={13} />}
+                          동기화
+                        </button>
+                        <div className="flex items-center gap-0.5">
+                          {(
+                            [
+                              [0, Maximize2, '맞춤', '동기화 맞춤'],
+                              [1440, Monitor, '1440', '동기화 1440'],
+                              [768, Tablet, '768', '동기화 768'],
+                              [390, Smartphone, '390', '동기화 390'],
+                            ] as const
+                          ).map(([w, Icon, text, label]) => (
+                            <button
+                              key={w}
+                              type="button"
+                              aria-label={label}
+                              title={label}
+                              aria-pressed={stageSync && sharedWidth === w}
+                              className={classNames(
+                                'inline-flex items-center gap-1 rounded-xs px-1.5 py-1 text-[11px] font-medium transition-colors',
+                                stageSync && sharedWidth === w
+                                  ? 'bg-accent-soft text-link font-semibold'
+                                  : 'text-muted hover:bg-surface-hover hover:text-ink',
+                              )}
+                              onClick={() => {
+                                setSharedWidth(w)
+                                if (!stageSync) setStageSync(true)
+                              }}
+                            >
+                              <Icon size={12} />
+                              <span className="max-[480px]:hidden">{text}</span>
+                            </button>
+                          ))}
+                        </div>
+                        <select
+                          className="rounded-xs border border-line bg-panel px-1.5 py-0.5 text-[11px] text-body cursor-pointer hover:border-edge-strong focus:border-accent"
+                          aria-label="동기화 미리보기 상태"
+                          value={sharedStage}
+                          onChange={(e) => {
+                            setSharedStage(e.target.value)
+                            if (!stageSync) setStageSync(true)
+                          }}
+                        >
+                          <option value="default">기본</option>
+                          <option value="loading">로딩</option>
+                          <option value="empty">빈 상태</option>
+                          <option value="error">오류</option>
+                          <option value="long">긴 글</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
               {round.review && (
                 <div
                   className="mx-4.5 mb-2.5 max-[780px]:mx-3 flex items-center gap-2.5 shrink-0 rounded-md border border-caution/25 bg-caution-bg px-3 py-1.5 text-[13px] text-caution"
@@ -979,6 +1208,12 @@ export default function WorkspacePage() {
                       syncStage={stageSync && htmlCandidateCount >= 2 && !display ? sharedStage : undefined}
                       onSyncStage={
                         stageSync && htmlCandidateCount >= 2 && !display ? setSharedStage : undefined
+                      }
+                      syncSlide={
+                        slideSync && slideCandidates.length >= 2 && !display ? effectiveSlide : undefined
+                      }
+                      onSyncSlide={
+                        slideSync && slideCandidates.length >= 2 && !display ? setSharedSlide : undefined
                       }
                       onFocus={focusId}
                       onToggleEnlarge={toggleEnlarge}
@@ -1134,19 +1369,32 @@ export default function WorkspacePage() {
       {mixer && (
         <Recovery overlay key={'mixer:' + mixer.roundId} onClose={() => mix(undefined)}>
           <Suspense fallback={<Busy />}>
-            <DocumentMixer
-              sources={mixer.sources}
+            <MultimodalMixer
+              candidates={mixer.candidates}
+              allCandidates={allMixCandidates}
               roundId={mixer.roundId}
-              close={() => mix(undefined)}
+              close={() => {
+                const originRound = mixer.roundId
+                mix(undefined)
+                if (stateRef.current.active !== originRound) start()
+              }}
               review={() => {
+                const req = mixer.request
                 mix(undefined)
-                ask({ ...mixer.request })
+                ask({ ...req })
               }}
-              saved={() => {
-                mix(undefined)
-                start()
-                app.notify('새 문서를 만들었습니다. 사용한 원문은 탐색 지도에서 다시 열 수 있습니다.')
-              }}
+            />
+          </Suspense>
+        </Recovery>
+      )}
+      {wipeCompare && (
+        <Recovery overlay key="wipe-compare" onClose={() => setWipeCompare(undefined)}>
+          <Suspense fallback={<Busy />}>
+            <ImageWipeCompare
+              left={wipeCompare.left}
+              right={wipeCompare.right}
+              choices={imageCompareChoices.map(({ label, title, src }) => ({ label, title, src }))}
+              close={() => setWipeCompare(undefined)}
             />
           </Suspense>
         </Recovery>

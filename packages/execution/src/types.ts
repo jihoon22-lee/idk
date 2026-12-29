@@ -38,11 +38,15 @@ export type BrowserAuditResult = {
 }
 export type Destination = { name: string; seal: string }
 export type Publication = {
-  git?: Destination & { paths: string[] }
+  git?: Destination & { paths: string[]; parented?: boolean }
   site?: Destination
 }
 export type Destinations = { git?: string; site?: { root: string; base: string } }
-export type PublishRequest = BuildReference & { channel: 'git' | 'site'; seal: string }
+export type PublishRequest = BuildReference & {
+  channel: 'git' | 'site'
+  seal: string
+  gitMode?: 'orphan' | 'parented'
+}
 export type PublishApproval = (summary: string, buildId: string) => Promise<void>
 export type BuildResult = {
   publication?: Publication

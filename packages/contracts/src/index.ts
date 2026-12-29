@@ -8,6 +8,7 @@ export const VERSION = 1 as const
 export const WIRE_VERSION = VERSION
 export const STATE_VERSION = 1 as const
 export const PORTABLE_VERSION = 1 as const
+export const PORTABLE_V2 = 2 as const
 export const formats = {
   idea: '아이디어',
   plan: '제품 기획',
@@ -17,6 +18,9 @@ export const formats = {
   decision: '비교·결정',
   data: '데이터',
   code: '개발',
+  image: '이미지',
+  diagram: '다이어그램',
+  slide: '슬라이드',
 } as const
 export type Format = keyof typeof formats
 export const strategies = {
@@ -165,7 +169,12 @@ export const publicationTarget = z.object({
   seal: z.string().regex(/^[0-9a-f]{64}$/),
 })
 export const publicationSchema = z.object({
-  git: publicationTarget.extend({ paths: z.array(z.string().min(1).max(500)).min(1).max(4096) }).optional(),
+  git: publicationTarget
+    .extend({
+      paths: z.array(z.string().min(1).max(500)).min(1).max(4096),
+      parented: z.boolean().optional(),
+    })
+    .optional(),
   site: publicationTarget.extend({ name: z.url({ protocol: /^https$/ }).max(800) }).optional(),
 })
 export type Publication = z.infer<typeof publicationSchema>
@@ -510,6 +519,7 @@ export const jobSchema = z.discriminatedUnion('kind', [
       runId: z.uuid(),
       seal: publicationTarget.shape.seal,
       confirmed: z.literal(true),
+      gitMode: z.enum(['orphan', 'parented']).optional(),
     })
     .strict(),
   common.extend({ kind: z.literal('apply'), binding, buildId: id, paths: paths.optional() }),

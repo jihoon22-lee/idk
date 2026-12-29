@@ -16,6 +16,8 @@ import {
 } from './types.ts'
 
 export { capabilitiesFor, configFromEnv, listProviders } from './config.ts'
+export { PRICING_UPDATED_AT, builtinPricing } from './pricing.ts'
+export { clearCatalogCache, discoverCatalog, refreshProviderCatalog, type CatalogResult } from './catalog.ts'
 export { sanitizeGeminiSchema } from './http.ts'
 export { ProviderError, httpError, parseRetryAfter, type ProviderErrorCode } from './protocol.ts'
 export type * from './types.ts'
@@ -83,6 +85,28 @@ function validate(id: ProviderId, connection: Connection, input: GenerationReque
   if (input.images && (!Array.isArray(input.images) || input.images.length > 12))
     throw new ProviderError('invalid')
   if (input.images?.length && !caps.images) throw new ProviderError('unsupported')
+  if (input.webSearch !== undefined && typeof input.webSearch !== 'boolean')
+    throw new ProviderError('invalid')
+  if (input.webSearch === true && !caps.webSearch) throw new ProviderError('unsupported')
+  let imageGeneration: GenerationRequest['imageGeneration']
+  if (input.imageGeneration !== undefined) {
+    if (
+      !input.imageGeneration ||
+      typeof input.imageGeneration !== 'object' ||
+      Array.isArray(input.imageGeneration)
+    )
+      throw new ProviderError('invalid')
+    if (!caps.imageGeneration) throw new ProviderError('unsupported')
+    const { size, count } = input.imageGeneration
+    if (size !== undefined && (typeof size !== 'string' || !/^\d{2,4}x\d{2,4}$/.test(size)))
+      throw new ProviderError('invalid')
+    if (count !== undefined && (!Number.isSafeInteger(count) || count < 1 || count > 4))
+      throw new ProviderError('invalid')
+    imageGeneration = {
+      ...(size !== undefined ? { size } : {}),
+      ...(count !== undefined ? { count } : {}),
+    }
+  }
   let size =
     Buffer.byteLength(input.prompt) +
     Buffer.byteLength(input.system ?? '') +
@@ -112,6 +136,8 @@ function validate(id: ProviderId, connection: Connection, input: GenerationReque
     ...(cachePrefix ? { cachePrefix } : {}),
     ...(cacheKey ? { cacheKey } : {}),
     ...(schema ? { schema } : {}),
+    ...(input.webSearch ? { webSearch: true } : {}),
+    ...(imageGeneration ? { imageGeneration } : {}),
   }
 }
 

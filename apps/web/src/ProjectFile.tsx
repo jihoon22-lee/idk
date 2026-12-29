@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   FileArchive,
@@ -8,6 +8,8 @@ import {
   ArrowDownToLine,
   FolderOpen,
   Layers,
+  Package,
+  ShieldCheck,
 } from 'lucide-react'
 import type { Artifact, Job, Project } from '@idk/contracts'
 import { isActive } from '@idk/contracts'
@@ -15,15 +17,31 @@ import { runFor } from '@idk/engine'
 import {
   exportRounds,
   fileLimit,
-  readProjectFile,
-  writeProjectFile,
+  readProjectBundle,
+  writeProjectBundle,
   type FileScope,
+  type PortableBundle,
 } from '@idk/engine/portable'
 import { api, jobs as fullHistory } from './api.ts'
-import { Modal, failText, saveFile } from './common.tsx'
+import { Modal, classNames, failText, saveFile } from './common.tsx'
 import { useApp } from './state.tsx'
 
-async function gather(project: Project, jobs: Job[], scope: FileScope, signal: AbortSignal) {
+type BundleFormat = 'json' | 'zip'
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+async function gatherBundle(
+  project: Project,
+  jobs: Job[],
+  scope: FileScope,
+  format: BundleFormat,
+  includeEvidence: boolean,
+  signal: AbortSignal,
+): Promise<PortableBundle> {
   const results = new Map<string, Artifact>()
   const rounds = exportRounds(project.state, scope)
   const tickets = new Set(
@@ -53,7 +71,13 @@ async function gather(project: Project, jobs: Job[], scope: FileScope, signal: A
       throw new Error('내보낼 결과가 6MB를 넘습니다. 현재 탐색을 선택하거나 후보별로 내보내세요.')
     results.set(ticket, content)
   }
-  return writeProjectFile(project, scope, results)
+  const compressed = format === 'zip'
+  return writeProjectBundle(project, scope, results, {
+    compressed,
+    version: compressed || includeEvidence ? 2 : 1,
+    includeEvidence,
+    jobs,
+  })
 }
 
 const scopeBtnCls =
@@ -63,12 +87,45 @@ export function ExportProject() {
   const app = useApp()
   const project = app.project!
   const [scope, change] = useState<FileScope>('all')
+  const [format, setFormat] = useState<BundleFormat>('json')
+  const [includeEvidence, setIncludeEvidence] = useState(false)
   const [error, warn] = useState('')
   const [busy, wait] = useState(false)
   const controller = useRef<AbortController | undefined>(undefined)
   const close = () => app.show(undefined)
   useEffect(() => () => controller.current?.abort(), [])
   const rounds = project.state.rounds
+
+  const zipPreview = useMemo(() => {
+    if (format !== 'zip' || !rounds.length) return null
+    try {
+      const targetRounds = exportRounds(project.state, scope)
+      const localResults = new Map<string, Artifact>()
+      let hasDeferred = false
+      for (const r of targetRounds) {
+        for (const c of r.candidates) {
+          if (c.content || !c.ticket) continue
+          const run = runFor(app.jobs, c.ticket)
+          if (run?.result?.artifact) localResults.set(c.ticket, run.result.artifact)
+          else if (run?.deferred || (run && isActive(run))) hasDeferred = true
+        }
+      }
+      const bundle = writeProjectBundle(project, scope, localResults, {
+        compressed: true,
+        version: 2,
+        includeEvidence,
+        jobs: app.jobs,
+      })
+      const ratio =
+        bundle.stats.rawBytes > 0
+          ? Math.max(0, Math.round((1 - bundle.stats.finalBytes / bundle.stats.rawBytes) * 100))
+          : 0
+      return { stats: bundle.stats, ratio, hasDeferred }
+    } catch {
+      return null
+    }
+  }, [format, rounds.length, project, scope, includeEvidence, app.jobs])
+
   async function download(raw = false) {
     if (busy) return
     const ctrl = new AbortController()
@@ -76,17 +133,22 @@ export function ExportProject() {
     wait(true)
     warn('')
     try {
-      let text: string
       if (raw) {
         const runs = project.id.startsWith('guest/') ? [] : await fullHistory(project.id, 'all', ctrl.signal)
-        text = JSON.stringify({ project, runs }, null, 2)
-      } else text = await gather(project, app.jobs, scope, ctrl.signal)
+        const text = JSON.stringify({ project, runs }, null, 2)
+        if (ctrl.signal.aborted || app.current.current?.id !== project.id) return
+        saveFile(project.title + '.archive.json', text, 'application/json')
+        close()
+        app.notify('실행 기록을 포함한 보관용 JSON을 만들었습니다.')
+        return
+      }
+      const bundle = await gatherBundle(project, app.jobs, scope, format, includeEvidence, ctrl.signal)
       if (ctrl.signal.aborted || app.current.current?.id !== project.id) return
-      saveFile(project.title + (raw ? '.archive.json' : '.idk.json'), text, 'application/json')
+      saveFile(bundle.filename, bundle.bytes, bundle.mime)
       close()
       app.notify(
-        raw
-          ? '실행 기록을 포함한 보관용 JSON을 만들었습니다.'
+        format === 'zip'
+          ? `압축 번들(${formatBytes(bundle.stats.finalBytes)})을 저장했습니다. 홈의 idk 파일 열기에서 이어서 작업할 수 있어요.`
           : '홈의 idk 파일 열기에서 이어서 작업할 수 있어요.',
       )
     } catch (e) {
@@ -103,8 +165,15 @@ export function ExportProject() {
     >
       <div className="flex flex-col gap-4">
         <div className="flex items-center gap-2.5 rounded-md border border-line bg-soft p-3.5">
-          <FileJson size={20} className="text-accent" />
-          <strong className="text-[15px] font-semibold break-words text-ink">{project.title}.idk.json</strong>
+          {format === 'zip' ? (
+            <Package size={20} className="shrink-0 text-accent" />
+          ) : (
+            <FileJson size={20} className="shrink-0 text-accent" />
+          )}
+          <strong className="min-w-0 truncate text-[15px] font-semibold text-ink">
+            {project.title}
+            {format === 'zip' ? '.idk.zip' : '.idk.json'}
+          </strong>
         </div>
         <div className="flex items-center gap-2.5">
           <button
@@ -134,6 +203,95 @@ export function ExportProject() {
             현재 탐색만
           </button>
         </div>
+        <div className="flex flex-col gap-2" role="radiogroup" aria-label="저장 형식">
+          <span className="text-xs font-semibold text-ink">저장 형식</span>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={format === 'json'}
+              disabled={busy}
+              className={classNames(
+                'flex flex-col items-start gap-0.5 rounded-md border px-3 py-2.5 text-left transition-colors',
+                format === 'json'
+                  ? 'border-accent bg-accent-soft text-link'
+                  : 'border-edge bg-panel text-ink hover:border-edge-strong hover:bg-surface-hover',
+              )}
+              onClick={() => {
+                setFormat('json')
+                warn('')
+              }}
+            >
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold">
+                <FileJson size={14} />
+                일반 JSON (.idk.json)
+              </span>
+              <span className="text-[11px] leading-snug text-muted">텍스트로 열람 가능한 기본 호환 형식</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={format === 'zip'}
+              disabled={busy}
+              className={classNames(
+                'flex flex-col items-start gap-0.5 rounded-md border px-3 py-2.5 text-left transition-colors',
+                format === 'zip'
+                  ? 'border-accent bg-accent-soft text-link'
+                  : 'border-edge bg-panel text-ink hover:border-edge-strong hover:bg-surface-hover',
+              )}
+              onClick={() => {
+                setFormat('zip')
+                warn('')
+              }}
+            >
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold">
+                <Package size={14} />
+                압축 번들 (.idk.zip · v2, 자산 중복 제거)
+              </span>
+              <span className="text-[11px] leading-snug text-muted">이미지 자산 중복 제거 및 ZIP 압축</span>
+            </button>
+          </div>
+          {format === 'zip' && zipPreview && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-soft px-3 py-2 text-xs text-body"
+              role="status"
+            >
+              <span className="tabular-nums">
+                {formatBytes(zipPreview.stats.rawBytes)} →{' '}
+                <strong className="font-semibold text-ink">{formatBytes(zipPreview.stats.finalBytes)}</strong>{' '}
+                <span className="rounded-xs bg-good-bg px-1.5 py-0.5 font-semibold text-good">
+                  {zipPreview.ratio}% 절감
+                </span>
+              </span>
+              <span className="text-muted">
+                중복 제거 자산 {zipPreview.stats.dedupedAssets}개
+                {zipPreview.hasDeferred ? ' (일부 결과는 저장 시 포함)' : ''}
+              </span>
+            </div>
+          )}
+        </div>
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-line bg-soft/70 px-3 py-2.5 text-[13px] leading-relaxed text-ink">
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-accent"
+            checked={includeEvidence}
+            disabled={busy}
+            onChange={(e) => {
+              setIncludeEvidence(e.target.checked)
+              warn('')
+            }}
+          />
+          <span className="min-w-0 flex-1">
+            <span className="inline-flex items-center gap-1 font-semibold">
+              <ShieldCheck size={14} className="text-accent" />
+              비비밀 증빙 포함 (결정 타임라인 · 검사 요약)
+            </span>
+            <small className="mt-0.5 block text-xs font-normal text-muted">
+              토큰·이메일·로컬 경로를 제거한 결정 타임라인과 빌드 검사 결과 요약만 v2 포맷으로 함께
+              저장합니다.
+            </small>
+          </span>
+        </label>
         <p className="text-[13px] leading-relaxed break-words text-muted [word-break:keep-all]">
           실행 설정, 원본 연결, 대화, 첨부, 실행 이력과 개인 선호 설정은 제외합니다. 결과와 고정한 내용에
           민감한 정보가 있는지 확인하세요.
@@ -178,7 +336,7 @@ export function ExportProject() {
 
 export function ImportProject() {
   const app = useApp()
-  const [data, load] = useState<ReturnType<typeof readProjectFile>>()
+  const [data, load] = useState<ReturnType<typeof readProjectBundle>>()
   const [error, warn] = useState('')
   const [busy, wait] = useState(false)
   const file = useRef<HTMLInputElement>(null)
@@ -189,7 +347,7 @@ export function ImportProject() {
     load(undefined)
     try {
       if (f.size > fileLimit) throw new Error('6MB 미만의 idk 파일을 선택하세요.')
-      load(readProjectFile(new TextDecoder('utf-8', { fatal: true }).decode(await f.arrayBuffer())))
+      load(readProjectBundle(new Uint8Array(await f.arrayBuffer())))
     } catch (e) {
       warn(e instanceof TypeError ? '읽을 수 없는 파일입니다.' : failText(e))
     } finally {
@@ -221,14 +379,14 @@ export function ImportProject() {
         >
           <FolderOpen size={23} className="text-accent" />
           <strong>{busy ? '파일 확인 중…' : data ? '다른 파일 선택' : '내 기기에서 선택'}</strong>
-          <span className="text-[13px] font-normal text-muted">.idk.json · 6MB 미만</span>
+          <span className="text-[13px] font-normal text-muted">.idk.json · .idk.zip · 6MB 미만</span>
         </button>
         <input
           type="file"
           hidden
           ref={file}
           aria-label="idk 프로젝트 파일"
-          accept=".json,application/json"
+          accept=".idk.zip,.zip,.idk.json,.json,application/json,application/zip"
           onChange={(e) => {
             const f = e.target.files?.[0]
             if (f) void read(f)

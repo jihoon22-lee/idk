@@ -4,6 +4,8 @@ import {
   FileText,
   CodeXml,
   Images,
+  Network,
+  Presentation,
   Plus,
   FolderOpen,
   Trash2,
@@ -11,7 +13,7 @@ import {
   Monitor,
 } from 'lucide-react'
 import { empty, now, uid } from '@idk/engine'
-import type { Artifact, Workspace } from '@idk/contracts'
+import type { Artifact, Format, SlideItem, Workspace } from '@idk/contracts'
 import { Modal, IconButton, failText, useLeaveWarning, classNames } from './common.tsx'
 import { askConfirm } from './ConfirmDialog.tsx'
 import { useApp } from './state.tsx'
@@ -20,11 +22,49 @@ const modes = [
   ['text', '글·기획', FileText],
   ['html', 'HTML', CodeXml],
   ['image', '이미지', Images],
+  ['diagram', '다이어그램', Network],
+  ['slide', '슬라이드', Presentation],
 ] as const
 type Mode = (typeof modes)[number][0]
 type Field = { id: string; name: string; value: string }
 const letter = (i: number) => String.fromCharCode(65 + i)
 const fresh = (): Field => ({ id: uid(), name: '', value: '' })
+
+function parseDirectSlides(raw: string): SlideItem[] {
+  const chunks = raw
+    .split(/^\s*---+\s*$/m)
+    .map((chunk) => chunk.trim())
+    .filter(Boolean)
+    .slice(0, 60)
+  return chunks.map((chunk, i) => {
+    const lines = chunk.split(/\r?\n/)
+    const firstNonEmptyIdx = lines.findIndex((line) => line.trim().length > 0)
+    const firstLine = firstNonEmptyIdx >= 0 ? lines[firstNonEmptyIdx].trim() : ''
+    const headingMatch = /^#{1,3}\s+(.+)$/.exec(firstLine)
+    let title = `슬라이드 ${i + 1}`
+    let body = chunk
+    if (headingMatch) {
+      title = headingMatch[1].trim().slice(0, 300)
+      body = lines
+        .slice(firstNonEmptyIdx + 1)
+        .join('\n')
+        .trim()
+    } else if (firstLine) {
+      title = firstLine.slice(0, 80)
+      const rest = lines
+        .slice(firstNonEmptyIdx + 1)
+        .join('\n')
+        .trim()
+      body = rest || firstLine
+    }
+    return {
+      id: `s${i + 1}`,
+      title,
+      body: body.slice(0, 20_000),
+      layout: i === 0 ? 'cover' : 'content',
+    }
+  })
+}
 
 function workspace(mode: Mode, title: string, fields: Field[]): Workspace {
   const id = uid()
@@ -36,8 +76,23 @@ function workspace(mode: Mode, title: string, fields: Field[]): Workspace {
     if (mode === 'image')
       content.files['index.html'] =
         `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>시안</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#ffffff}img{display:block;width:100%;cursor:zoom-in}img:focus-visible{outline:2px solid #6947e9}img[aria-pressed=true]{width:auto;cursor:zoom-out}</style></head><body><img src="${value}" data-idk="screenshot" alt="이미지 시안, 누르면 크기 전환" role="button" tabindex="0" aria-pressed="false"><script>const el=document.querySelector('img');el.onclick=()=>el.setAttribute('aria-pressed',String(el.getAttribute('aria-pressed')!=='true'));el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click()}}</script></body></html>`
+    if (mode === 'diagram') {
+      const trimmed = value.trim()
+      content.diagram = {
+        kind: /^\s*<svg\b/i.test(trimmed) ? 'svg' : 'mermaid',
+        code: trimmed,
+      }
+    }
+    if (mode === 'slide') {
+      const slides = parseDirectSlides(value)
+      content.slides = slides
+      content.markdown = value
+      content.summary = `슬라이드 ${slides.length}장`
+    }
     return { id: uid(), angle: heading, content }
   })
+  const format: Format =
+    mode === 'text' ? 'document' : mode === 'diagram' ? 'diagram' : mode === 'slide' ? 'slide' : 'prototype'
   return {
     ...empty(),
     active: id,
@@ -45,7 +100,7 @@ function workspace(mode: Mode, title: string, fields: Field[]): Workspace {
       {
         id,
         createdAt: now(),
-        format: mode === 'text' ? 'document' : 'prototype',
+        format,
         goal: title,
         action: 'new',
         strategy: 'varied',
@@ -88,8 +143,14 @@ async function imageDraft(file: File) {
   }
 }
 
-const limits = { text: 300000, html: 1_500_000, image: 840000 }
-const options = {
+const limits: Record<Mode, number> = {
+  text: 300000,
+  html: 1_500_000,
+  image: 840000,
+  diagram: 200_000,
+  slide: 300_000,
+}
+const options: Record<Mode, { accept: string; detail: string }> = {
   text: {
     accept: '.md,.txt,.markdown,text/plain,text/markdown',
     detail: '텍스트나 Markdown을 붙여 넣거나 파일을 선택하세요.',
@@ -102,10 +163,19 @@ const options = {
     accept: 'image/png,image/jpeg,image/webp',
     detail: '10MB 이하 PNG, JPG, WebP를 탭 안에서 압축합니다. 시안을 누르면 크기가 바뀝니다.',
   },
+  diagram: {
+    accept: '.mmd,.mermaid,.svg,image/svg+xml,text/plain',
+    detail: 'Mermaid 코드나 SVG 마크업을 붙여 넣거나 파일을 선택하세요.',
+  },
+  slide: {
+    accept: '.md,.txt,.markdown,text/plain,text/markdown',
+    detail: '--- 구분선으로 슬라이드를 나눠 작성하거나 Markdown 파일을 선택하세요.',
+  },
 }
 
 function kind(file: File): Mode | undefined {
   if (/^image\/(png|jpeg|webp)$/.test(file.type)) return 'image'
+  if (/\.(mmd|mermaid|svg)$/i.test(file.name) || file.type === 'image/svg+xml') return 'diagram'
   if (/\.html?$/i.test(file.name) || file.type === 'text/html') return 'html'
   if (/\.(md|markdown|txt)$/i.test(file.name) || /^text\/(plain|markdown)$/.test(file.type)) return 'text'
 }
@@ -127,6 +197,8 @@ export default function Direct() {
     text: [fresh(), fresh()],
     html: [fresh(), fresh()],
     image: [fresh(), fresh()],
+    diagram: [fresh(), fresh()],
+    slide: [fresh(), fresh()],
   }))
   const fields = groups[mode]
   const [busy, wait] = useState(false)
@@ -152,7 +224,7 @@ export default function Direct() {
     if (!list.length || busy) return
     const section = source === 'picker' ? mode : kind(list[0])
     if (!section || list.some((file) => kind(file) !== section))
-      return warning('글, HTML, 이미지 중 같은 종류의 시안을 한 번에 가져오세요.')
+      return warning('글, HTML, 이미지, 다이어그램, 슬라이드 중 같은 종류의 시안을 한 번에 가져오세요.')
     const next = [...groups[section]]
     // A deliberate file picker on a specific card is the only way to replace its draft.
     const index = source === 'picker' ? target.current : undefined
@@ -307,12 +379,12 @@ export default function Direct() {
     >
       <div className="flex flex-col gap-3.5" spellCheck={false}>
         <div className="direct-toolbar flex flex-wrap items-center justify-between gap-2">
-          <div className="seg max-[660px]:flex-1 max-[660px]:justify-around">
+          <div className="seg flex-wrap max-[660px]:flex-1">
             {modes.map(([id, label, I]) => (
               <button
                 type="button"
                 key={id}
-                className="max-[660px]:gap-1 max-[660px]:px-2 max-[660px]:text-[13px] max-[425px]:[&>svg]:hidden"
+                className="max-[660px]:gap-1 max-[660px]:px-2 max-[660px]:text-xs max-[480px]:[&>svg]:hidden"
                 onClick={() => {
                   change(id)
                   warning('')
@@ -419,12 +491,20 @@ export default function Direct() {
                 <textarea
                   className={classNames(
                     'block h-[105px] min-h-[84px] w-full min-w-0 resize-y border-0 bg-transparent px-1 pt-2.5 text-base leading-relaxed font-normal text-ink sm:text-sm min-[661px]:h-[166px] min-[661px]:min-h-[110px]',
-                    mode === 'html' && 'font-mono sm:text-[13px]',
+                    (mode === 'html' || mode === 'diagram') && 'font-mono sm:text-[13px]',
                   )}
                   disabled={busy}
                   aria-label={letter(i) + ' 내용'}
                   maxLength={limits[mode]}
-                  placeholder={mode === 'html' ? '<!doctype html>…' : letter(i) + ' 시안을 입력하세요.'}
+                  placeholder={
+                    mode === 'html'
+                      ? '<!doctype html>…'
+                      : mode === 'diagram'
+                        ? 'flowchart TD\n  A[시작] --> B[비교]'
+                        : mode === 'slide'
+                          ? '# 첫 슬라이드\n요약\n\n---\n\n## 두 번째 슬라이드\n- 핵심 포인트'
+                          : letter(i) + ' 시안을 입력하세요.'
+                  }
                   value={value}
                   onChange={(e) => item(i, { value: e.target.value })}
                 />

@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef } from 'react'
+import { useMemo, useState, useRef, type ReactNode } from 'react'
 import {
   Plus,
   ArrowUp,
@@ -23,14 +23,15 @@ import { askConfirm } from './ConfirmDialog.tsx'
 import { useApp } from './state.tsx'
 import { Prose } from './Document.tsx'
 
-export type SourceDocument = { id: string; letter: string; artifact: Artifact }
-type Block = Piece & { key: string; letter: string; ordinal: number; custom?: boolean }
+export type SourceDocument = { id: string; letter: string; roundLabel?: string; artifact: Artifact }
+type Block = Piece & { key: string; letter: string; roundLabel?: string; ordinal: number; custom?: boolean }
 type Props = {
   roundId: string
   sources: SourceDocument[]
+  headerExtra?: ReactNode
   close: () => void
   review: () => void
-  saved: () => void
+  saved?: () => void
 }
 
 function headingLevel(block: string): number {
@@ -100,7 +101,7 @@ function normalizeDraftVisible(markdown: string): string {
     .trim()
 }
 
-export default function DocumentMixer({ roundId, sources, close, review, saved }: Props) {
+export default function DocumentMixer({ roundId, sources, headerExtra, close, review, saved }: Props) {
   const app = useApp()
   const originalTitle = clean(app.project!.title, 100) + ' · 조합'
   const [title, rename] = useState(originalTitle)
@@ -119,8 +120,13 @@ export default function DocumentMixer({ roundId, sources, close, review, saved }
   const selected = useRef<HTMLDivElement>(null)
   const dirty = !!pieces.length || title !== originalTitle || !!customText.trim()
   useLeaveWarning(dirty)
-  const source = sources[index]
-  const blocks = useMemo(() => paragraphs(source.artifact), [source])
+  const safeIndex = Math.min(index, Math.max(0, sources.length - 1))
+  const source = sources[safeIndex]
+  const hasMultipleRounds = useMemo(
+    () => new Set(sources.map((s) => s.roundLabel).filter(Boolean)).size > 1,
+    [sources],
+  )
+  const blocks = useMemo(() => (source ? paragraphs(source.artifact) : []), [source])
   const pins = useMemo(
     () => app.project!.state.pins.filter((p) => p.label === '문장'),
     [app.project!.state.pins],
@@ -215,6 +221,7 @@ export default function DocumentMixer({ roundId, sources, close, review, saved }
           key,
           text: blocks[idx],
           letter: source.letter,
+          roundLabel: source.roundLabel,
           candidateId: source.id,
           ordinal: idx + 1,
         })
@@ -304,7 +311,11 @@ export default function DocumentMixer({ roundId, sources, close, review, saved }
         })
       }
       await app.update((s) => composeDocument(s, app.jobs, roundId, title, payloadPieces))
-      saved()
+      if (saved) saved()
+      else {
+        app.notify('새 문서를 만들었습니다. 사용한 원문은 탐색 지도에서 다시 열 수 있습니다.')
+        close()
+      }
     } catch (e) {
       warn(failText(e))
     } finally {
@@ -363,6 +374,7 @@ export default function DocumentMixer({ roundId, sources, close, review, saved }
             disabled={busy}
           />
         </label>
+        {headerExtra}
         {!!pins.length && (
           <details className="rounded-md border border-accent-edge/70 bg-accent-soft/60 px-3 py-2 text-[13px] text-link open:max-h-[96px] open:overflow-auto">
             <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-semibold">
@@ -448,17 +460,22 @@ export default function DocumentMixer({ roundId, sources, close, review, saved }
                   <button
                     type="button"
                     key={v.id}
-                    title={v.artifact.title}
+                    title={v.roundLabel ? `${v.roundLabel} · ${v.artifact.title}` : v.artifact.title}
                     aria-label={v.letter + ' 원문'}
-                    aria-pressed={i === index}
-                    className="grid h-8 w-8 flex-none place-items-center rounded-[9px] border border-line bg-panel text-[13px] font-bold text-body transition-colors hover:border-edge-strong hover:text-ink aria-pressed:border-transparent aria-pressed:bg-accent aria-pressed:text-surface"
+                    aria-pressed={i === safeIndex}
+                    className="inline-flex h-8 min-w-8 flex-none items-center justify-center rounded-[9px] border border-line bg-panel px-2 text-[13px] font-bold text-body transition-colors hover:border-edge-strong hover:text-ink aria-pressed:border-transparent aria-pressed:bg-accent aria-pressed:text-surface"
                     onClick={() => choose(i)}
                   >
                     {v.letter}
                   </button>
                 ))}
+                {hasMultipleRounds && source?.roundLabel && (
+                  <span className="shrink-0 rounded-xs bg-inset px-1.5 py-0.5 text-[11px] font-semibold text-muted">
+                    {source.roundLabel}
+                  </span>
+                )}
                 <strong className="ml-1 min-w-0 flex-1 truncate text-sm font-semibold text-ink">
-                  {source.artifact.title}
+                  {source?.artifact.title}
                 </strong>
                 <div className="seg flex-none" role="group" aria-label="원문 표시 방식">
                   <button
@@ -483,7 +500,7 @@ export default function DocumentMixer({ roundId, sources, close, review, saved }
               </div>
               <div
                 className="min-h-0 flex-1 space-y-2 overflow-auto overscroll-contain p-2.5 [scrollbar-width:thin]"
-                key={source.id}
+                key={source?.id}
               >
                 {blocks.map((text, i) => {
                   const key = source.id + '/' + i
@@ -519,7 +536,14 @@ export default function DocumentMixer({ roundId, sources, close, review, saved }
                             : 'border-line bg-panel text-ink hover:border-accent hover:shadow-card',
                         )}
                         onClick={() =>
-                          add({ key, text, letter: source.letter, candidateId: source.id, ordinal: i + 1 })
+                          add({
+                            key,
+                            text,
+                            letter: source.letter,
+                            roundLabel: source.roundLabel,
+                            candidateId: source.id,
+                            ordinal: i + 1,
+                          })
                         }
                       >
                         <span className="sr-only">
@@ -654,7 +678,9 @@ export default function DocumentMixer({ roundId, sources, close, review, saved }
                             {i + 1}
                           </span>
                           <span className="text-xs font-medium text-muted">
-                            {piece.custom ? '직접 작성' : `원문 ${piece.letter} · ${piece.ordinal}번`}
+                            {piece.custom
+                              ? '직접 작성'
+                              : `${hasMultipleRounds && piece.roundLabel ? piece.roundLabel + ' · ' : ''}원문 ${piece.letter} · ${piece.ordinal}번`}
                           </span>
                         </strong>
                         <div className="inline gap-0.5">

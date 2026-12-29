@@ -1,5 +1,11 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { Readable } from 'node:stream'
+import { deflateSync, gzipSync } from 'node:zlib'
+import { strToU8, zipSync } from 'fflate'
 import type { Artifact, Format, Route, Settings, Workspace } from '@idk/contracts'
 import { actions, formats, jobSchema } from '@idk/contracts'
 import {
@@ -33,9 +39,20 @@ import {
   createPrompt,
   extractLargestJsonObject,
   formatFullPrompt,
+  parseArtifact,
   readOutput,
   repeatedDirection,
 } from '../src/prompt.ts'
+import {
+  articleText,
+  decodeResponseBytes,
+  decompressBounded,
+  detectCharset,
+  readAttachment,
+} from '../src/material.ts'
+import { decodeXmlEntities, parseDocx, parsePptx } from '../src/parsers/office.ts'
+import { parseCsv, parseOds, parseXlsx } from '../src/parsers/spreadsheet.ts'
+import { createRuntime } from '../src/node.ts'
 
 const route: Route = { provider: 'compatible', model: 'local-fixture', via: 'server' }
 const settings: Settings = { ...defaultSettings(), route }
@@ -92,6 +109,9 @@ test('a plan proposes the requested format and distinct roles, viewpoints, and m
     plan: '제품 명세',
     code: '새 함수 구현',
     research: '출처 조사',
+    image: '포스터 이미지 생성',
+    diagram: '시스템 흐름도 다이어그램',
+    slide: '투자 발표 슬라이드',
   }
   for (const k of Object.keys(formats) as Format[]) {
     assert.equal(suggestFormat(requests[k]), k)
@@ -766,4 +786,442 @@ test('calibrated token estimation differentiates English, Korean, code, and rast
   const rawBytes = Buffer.byteLength(JSON.stringify(gen))
   const calibrated = estimateTokens(gen)
   assert.ok(calibrated > 0 && calibrated < rawBytes * 0.5)
+})
+
+test('image, diagram, and slide formats work end-to-end across suggestFormat, directions, createPrompt, schema, and parseArtifact', () => {
+  assert.equal(suggestFormat('결제 시스템 플로우차트'), 'diagram')
+  assert.equal(suggestFormat('Mermaid sequence diagram for login'), 'diagram')
+  assert.equal(suggestFormat('시리즈 A 피치 덱 발표 자료'), 'slide')
+  assert.equal(suggestFormat('신제품 런칭 배너 일러스트'), 'image')
+  assert.equal(suggestFormat('화면 이미지를 참고해서 프로토타입 만들어 줘'), 'prototype')
+  assert.equal(suggestFormat('매출 차트 분석'), 'data')
+
+  for (const fmt of ['image', 'diagram', 'slide'] as const) {
+    const dirs = directions(settings, fmt)
+    assert.equal(dirs.length, 3)
+    assert.equal(new Set(dirs.map((d) => d.angle)).size, 3)
+    const gen = createRound(empty(settings), {
+      action: 'new',
+      format: fmt,
+      text: '새 형식 테스트',
+      jobs: [],
+    }).payloads[0]
+    const built = createPrompt(gen, material)
+    assert.ok(built.cachePrefix.includes(formats[fmt]))
+    const schema = artifactJsonSchema(fmt, 'new')
+    assert.equal(schema.name, 'idk_artifact_' + fmt)
+    if (fmt === 'diagram') assert.ok((schema.schema.required as string[]).includes('diagram'))
+    if (fmt === 'slide') assert.ok((schema.schema.required as string[]).includes('slides'))
+  }
+
+  // Diagram parsing: Mermaid fence stripping + SVG sanitization
+  const mermaidRes = parseArtifact(
+    JSON.stringify({
+      title: '결제 흐름',
+      summary: '간결한 흐름도',
+      markdown: '단계 설명',
+      parts: [{ label: '핵심', value: '검증 단계' }],
+      diagram: { kind: 'mermaid', code: '```mermaid\nflowchart TD\n  A --> B\n```' },
+    }),
+    'diagram',
+    [],
+  )
+  assert.deepEqual(mermaidRes.artifact.diagram, { kind: 'mermaid', code: 'flowchart TD\n  A --> B' })
+
+  const svgRes = parseArtifact(
+    JSON.stringify({
+      title: '구조도',
+      summary: 'SVG',
+      markdown: '설명',
+      parts: [],
+      diagram: {
+        kind: 'svg',
+        code: '<svg viewBox="0 0 100 100" onload="alert(1)"><script>evil()</script><rect width="50" height="50"/></svg>',
+      },
+    }),
+    'diagram',
+    [],
+  )
+  assert.equal(svgRes.artifact.diagram?.kind, 'svg')
+  assert.doesNotMatch(svgRes.artifact.diagram?.code ?? '', /<script|onload/i)
+  assert.match(svgRes.artifact.diagram?.code ?? '', /<rect/)
+
+  // Raw mermaid fallback for diagram
+  const rawMermaid = parseArtifact('flowchart LR\n  Start --> End', 'diagram', [])
+  assert.deepEqual(rawMermaid.artifact.diagram, { kind: 'mermaid', code: 'flowchart LR\n  Start --> End' })
+
+  // Slide parsing & visual sanitization
+  const slideRes = parseArtifact(
+    JSON.stringify({
+      title: '분기 보고',
+      summary: '5장 구성',
+      markdown: '전체 요약',
+      parts: [{ label: '표지', value: '핵심 메시지' }],
+      slides: [
+        { id: 's1', title: '표지', body: '부제', layout: 'cover', notes: '오프닝 멘트' },
+        {
+          id: 's2',
+          title: '지표',
+          body: '- 성장률 42%',
+          layout: 'metric',
+          visual: 'javascript:alert(1)',
+        },
+      ],
+    }),
+    'slide',
+    [],
+  )
+  assert.equal(slideRes.artifact.slides?.length, 2)
+  assert.equal(slideRes.artifact.slides?.[0].layout, 'cover')
+  assert.equal(slideRes.artifact.slides?.[1].visual, undefined)
+
+  // Image parsing: keeps safe data/https/asset URLs, drops unsafe schemes
+  const imgRes = parseArtifact(
+    JSON.stringify({
+      title: '포스터 시안',
+      summary: '미니멀 구도',
+      markdown: '시각 가이드',
+      parts: [{ label: '톤', value: '따뜻한 색감' }],
+      media: [
+        { src: 'data:image/png;base64,aGVsbG8=', alt: '메인', width: 1024, height: 1024, prompt: 'poster' },
+        { src: 'javascript:alert(1)', alt: '악성' },
+        { src: 'http://insecure.example/a.png', alt: '비보안' },
+      ],
+    }),
+    'image',
+    [],
+  )
+  assert.equal(imgRes.artifact.media?.length, 1)
+  assert.equal(imgRes.artifact.media?.[0].src, 'data:image/png;base64,aGVsbG8=')
+})
+
+test('extended material parsers handle UTF-8/EUC-KR CSV, XLSX, ODS, PPTX, enhanced DOCX, and scanned PDFs', async () => {
+  // 1. UTF-8 CSV with BOM, RFC-4180 quotes/newlines, numeric & date schema summary
+  const csvUtf8 = Buffer.concat([
+    Buffer.from([0xef, 0xbb, 0xbf]),
+    Buffer.from(
+      '날짜,항목,매출,메모\r\n2026-01-01,"사과, ""특상""",1000,"첫째 줄\n둘째 줄"\r\n2026-01-02,배,2000,정상\r\n2026-01-03,감,3000,완료\r\n',
+      'utf8',
+    ),
+  ])
+  const parsedCsv = parseCsv(csvUtf8, 'sales.csv')
+  assert.match(parsedCsv, /# sales\.csv \(3행 × 4열\)/)
+  assert.match(parsedCsv, /\| 매출 \| number \| 3 \| 최소 1000, 최대 3000, 평균 2000 \|/)
+  assert.match(parsedCsv, /\| 날짜 \| date \| 3 \| 2026-01-01 ~ 2026-01-03 \|/)
+  assert.match(parsedCsv, /사과, "특상"/)
+
+  // 2. EUC-KR CSV fallback (bytes for "이름,점수\n홍길동,95\n" in EUC-KR)
+  const eucKrBytes = Uint8Array.from([
+    0xc0, 0xcc, 0xb8, 0xa7, 0x2c, 0xc1, 0xa1, 0xbc, 0xf6, 0x0a, 0xc8, 0xab, 0xb1, 0xe6, 0xb5, 0xbf, 0x2c,
+    0x39, 0x35, 0x0a,
+  ])
+  const parsedEucKr = await readAttachment({
+    name: 'korean.csv',
+    mimeType: 'text/csv',
+    data: Buffer.from(eucKrBytes).toString('base64'),
+  })
+  assert.match(parsedEucKr.text, /이름/)
+  assert.match(parsedEucKr.text, /홍길동/)
+  assert.match(parsedEucKr.text, /최소 95, 최대 95, 평균 95/)
+
+  // 3. XLSX with sharedStrings, inlineStr, str, numeric, and sparse column coords
+  const xlsxZip = zipSync({
+    'xl/sharedStrings.xml': strToU8(
+      '<sst><si><t>제품 &amp; 서비스</t></si><si><t>월매출</t></si><si><t>알파</t></si></sst>',
+    ),
+    'xl/workbook.xml': strToU8(
+      '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="요약시트" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    ),
+    'xl/_rels/workbook.xml.rels': strToU8(
+      '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+    ),
+    'xl/worksheets/sheet1.xml': strToU8(
+      '<worksheet><sheetData>' +
+        '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>1</v></c></row>' +
+        '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" t="inlineStr"><is><t>인라인</t></is></c><c r="C2"><v>420</v></c></row>' +
+        '</sheetData></worksheet>',
+    ),
+  })
+  const parsedXlsx = await readAttachment({
+    name: 'report.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    data: Buffer.from(xlsxZip).toString('base64'),
+  })
+  assert.match(parsedXlsx.text, /## 요약시트/)
+  assert.match(parsedXlsx.text, /제품 & 서비스/)
+  assert.match(parsedXlsx.text, /\| 알파 \| 인라인 \| 420 \|/)
+  assert.equal(parseXlsx(xlsxZip), parsedXlsx.text)
+
+  // 4. ODS with huge table:number-columns-repeated safely clamped & trailing empty repeats skipped
+  const odsZip = zipSync({
+    'content.xml': strToU8(
+      '<office:document-content><office:body><office:spreadsheet>' +
+        '<table:table table:name="예산표">' +
+        '<table:table-row><table:table-cell><text:p>항목</text:p></table:table-cell><table:table-cell><text:p>금액</text:p></table:table-cell><table:table-cell table:number-columns-repeated="1024"/></table:table-row>' +
+        '<table:table-row><table:table-cell><text:p>서버 &amp; DB</text:p></table:table-cell><table:table-cell office:value="500"><text:p>500</text:p></table:table-cell><table:table-cell table:number-columns-repeated="16384"/></table:table-row>' +
+        '</table:table></office:spreadsheet></office:body></office:document-content>',
+    ),
+  })
+  const parsedOds = await readAttachment({
+    name: 'budget.ods',
+    mimeType: 'application/vnd.oasis.opendocument.spreadsheet',
+    data: Buffer.from(odsZip).toString('base64'),
+  })
+  assert.match(parsedOds.text, /## 예산표/)
+  assert.match(parsedOds.text, /\| 서버 & DB \| 500 \|/)
+  assert.ok(parseOds(odsZip).length < 500)
+
+  // 5. PPTX sorted numerically (slide1, slide2, slide10) + presenter notes + XML entities
+  const pptxZip = zipSync({
+    'ppt/slides/slide10.xml': strToU8('<p:sld><a:p><a:t>마지막 10번 &#x1F4A1;</a:t></a:p></p:sld>'),
+    'ppt/slides/slide2.xml': strToU8('<p:sld><a:p><a:t>두 번째 슬라이드</a:t></a:p></p:sld>'),
+    'ppt/slides/slide1.xml': strToU8('<p:sld><a:p><a:t>표지 &lt;2026&gt;</a:t></a:p></p:sld>'),
+    'ppt/notesSlides/notesSlide1.xml': strToU8('<p:notes><a:p><a:t>인사말 메모</a:t></a:p></p:notes>'),
+  })
+  const parsedPptx = await readAttachment({
+    name: 'deck.pptx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    data: Buffer.from(pptxZip).toString('base64'),
+  })
+  const idx1 = parsedPptx.text.indexOf('## 슬라이드 1\n')
+  const idx2 = parsedPptx.text.indexOf('## 슬라이드 2\n')
+  const idx10 = parsedPptx.text.indexOf('## 슬라이드 10\n')
+  assert.ok(idx1 >= 0 && idx2 > idx1 && idx10 > idx2)
+  assert.match(parsedPptx.text, /표지 <2026>/)
+  assert.match(parsedPptx.text, /발표자 노트: 인사말 메모/)
+  assert.match(parsedPptx.text, /💡/)
+  assert.equal(parsePptx(pptxZip), parsedPptx.text)
+
+  // 6. Enhanced DOCX: headers, tables with ' | ', footers, and XML entities
+  assert.equal(decodeXmlEntities('&amp;lt; &quot;hi&quot; &#65; &#x1F4A1;'), '&lt; "hi" A 💡')
+  const docxZip = zipSync({
+    'word/header1.xml': strToU8('<w:hdr><w:p><w:r><w:t>문서 머리글</w:t></w:r></w:p></w:hdr>'),
+    'word/document.xml': strToU8(
+      '<w:document><w:body>' +
+        '<w:p><w:r><w:t>본문 &amp; 개요</w:t></w:r></w:p>' +
+        '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>구분</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>수치</w:t></w:r></w:p></w:tc></w:tr>' +
+        '<w:tr><w:tc><w:p><w:r><w:t>A안</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>98%</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
+        '</w:body></w:document>',
+    ),
+    'word/footer1.xml': strToU8('<w:ftr><w:p><w:r><w:t>바닥글 1/1</w:t></w:r></w:p></w:ftr>'),
+  })
+  const docxText = parseDocx(docxZip)
+  assert.match(docxText, /문서 머리글/)
+  assert.match(docxText, /본문 & 개요/)
+  assert.match(docxText, /구분 \| 수치/)
+  assert.match(docxText, /A안 \| 98%/)
+  assert.match(docxText, /바닥글 1\/1/)
+
+  // 7. Scanned multi-page PDF detection (2 pages, sparse text < 40 chars/page)
+  const makeSparseTwoPagePdf = () => {
+    const content = 'BT /F1 12 Tf 20 100 Td (1) Tj ET\n'
+    const objects = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      '<< /Length ' + content.length + ' >>\nstream\n' + content + 'endstream',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    ]
+    let pdf = '%PDF-1.4\n'
+    const entries = ['0000000000 65535 f \n']
+    for (const [i, object] of objects.entries()) {
+      entries.push(String(pdf.length).padStart(10, '0') + ' 00000 n \n')
+      pdf += i + 1 + ' 0 obj\n' + object + '\nendobj\n'
+    }
+    const start = pdf.length
+    pdf += 'xref\n0 ' + entries.length + '\n' + entries.join('')
+    pdf += 'trailer\n<< /Root 1 0 R /Size ' + entries.length + ' >>\nstartxref\n' + start + '\n%%EOF\n'
+    return Buffer.from(pdf, 'ascii').toString('base64')
+  }
+  const scannedPdf = await readAttachment({
+    name: 'scan.pdf',
+    mimeType: 'application/pdf',
+    data: makeSparseTwoPagePdf(),
+  })
+  assert.equal(scannedPdf.scanned, true)
+  assert.equal(scannedPdf.coverage, '스캔 PDF (텍스트 부족 · 비전 모델 첨부 권장)')
+  assert.match(scannedPdf.text, /스캔 PDF/)
+})
+
+test('articleText metadata/structured markers, EUC-KR charset detection, and bounded gzip/deflate decompression work safely', async () => {
+  const html = [
+    '<html><head>',
+    '<meta property="og:title" content="OG 제목">',
+    '<meta name="description" content="핵심 메타 요약">',
+    '</head><body><main>',
+    '<h1>대제목</h1><h2>소제목</h2>',
+    '<ul><li>항목 하나</li><li>항목 둘</li></ul>',
+    '<p>본문 문단</p>',
+    '</main></body></html>',
+  ].join('')
+
+  // Default articleText falls back to og:title and exposes meta description
+  const plain = articleText(html)
+  assert.equal(plain.title, 'OG 제목')
+  assert.equal(plain.description, '핵심 메타 요약')
+
+  // Structured articleText preserves meta description, heading markers (#, ##) and list markers (- )
+  const rich = articleText(html, { structured: true })
+  assert.equal(rich.title, 'OG 제목')
+  assert.match(rich.text, /핵심 메타 요약/)
+  assert.match(rich.text, /# 대제목/)
+  assert.match(rich.text, /## 소제목/)
+  assert.match(rich.text, /- 항목 하나/)
+  assert.match(rich.text, /- 항목 둘/)
+
+  // EUC-KR detection via Content-Type header and via HTML <meta charset>
+  // EUC-KR bytes for "한글" = [0xc7, 0xd1, 0xb1, 0xdb]
+  const eucKrHtml = Buffer.concat([
+    Buffer.from('<meta charset="euc-kr"><p>', 'ascii'),
+    Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]),
+    Buffer.from('</p>', 'ascii'),
+  ])
+  assert.equal(detectCharset(eucKrHtml, 'text/html'), 'euc-kr')
+  assert.match(decodeResponseBytes(eucKrHtml, 'text/html'), /한글/)
+  assert.equal(detectCharset(Buffer.from('plain'), 'text/html; charset=CP949'), 'euc-kr')
+
+  // Bounded gzip & deflate decompression + gzip-bomb rejection
+  const payload = Buffer.from('압축 테스트 본문 '.repeat(100), 'utf8')
+  const gz = await decompressBounded(Readable.from([gzipSync(payload)]), 'gzip', 100_000)
+  assert.equal(gz.toString('utf8'), payload.toString('utf8'))
+
+  const df = await decompressBounded(Readable.from([deflateSync(payload)]), 'deflate', 100_000)
+  assert.equal(df.toString('utf8'), payload.toString('utf8'))
+
+  const bomb = gzipSync(Buffer.alloc(100_000, 0x41))
+  await assert.rejects(decompressBounded(Readable.from([bomb]), 'gzip', 4096), /너무 깁니다/)
+})
+
+test('runtime supports native web search citations, search query composition, and image format execution with fallback', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'idk-phase4-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const runtime = createRuntime(
+    {
+      HOME: root,
+      IDK_EXECUTION_DIR: join(root, 'jobs'),
+      OPENAI_API_KEY: 'fixture-key',
+      IDK_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+      IDK_OPENAI_MODELS: 'gpt-4.1-mini',
+      IDK_COMPATIBLE_BASE_URL: 'http://127.0.0.1:1/v1',
+      IDK_COMPATIBLE_MODELS: 'local-text',
+    },
+    'personal',
+  )
+
+  // Runtime info advertises search=true via OpenAI native webSearch even without IDK_BRAVE_SEARCH_KEY
+  assert.equal(runtime.info().search, true)
+
+  const pngB64 = Buffer.from('generated-image-bytes').toString('base64')
+  const seenUrls: string[] = []
+  const seenBodies: Record<string, unknown>[] = []
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init?: RequestInit) => {
+    const href = String(url)
+    seenUrls.push(href)
+    const reqBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    seenBodies.push(reqBody)
+    if (href.endsWith('/images/generations')) {
+      return new Response(
+        JSON.stringify({ data: [{ b64_json: pngB64, revised_prompt: '미니멀 포스터 완성' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (href.endsWith('/responses')) {
+      const artifact = {
+        title: '네이티브 검색 조사',
+        summary: '웹 근거 반영',
+        markdown: '근거 링크 [공식 문서](https://example.org/native-doc)',
+        parts: [{ label: '요약', value: '핵심 사실' }],
+        sources: [],
+      }
+      return new Response(
+        JSON.stringify({
+          status: 'completed',
+          output: [
+            {
+              type: 'message',
+              content: [
+                {
+                  type: 'output_text',
+                  text: JSON.stringify(artifact),
+                  annotations: [
+                    {
+                      type: 'url_citation',
+                      url: 'https://example.org/native-doc',
+                      title: '공식 문서',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    // compatible text fallback for image format
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                title: '텍스트 이미지 시안',
+                summary: '구도 설명',
+                markdown: '중앙 피사체 중심의 미니멀 포스터 프롬프트',
+                parts: [{ label: '프롬프트', value: 'minimal poster' }],
+              }),
+            },
+            finish_reason: 'stop',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  })
+
+  const oaiRoute: Route = { provider: 'openai', model: 'gpt-4.1-mini', via: 'server' }
+  const runOpts = { signal: new AbortController().signal, log: () => {} }
+
+  // 1. Native webSearch merges citations into artifact.sources and verifies markdown URLs
+  const searchGen = createRound(empty({ ...defaultSettings(), route: oaiRoute }), {
+    action: 'new',
+    format: 'research',
+    text: '최신 동향 조사',
+    search: true,
+    jobs: [],
+  }).payloads[0]
+  const searchOut = await runtime.run({ user: 'u1', project: 'p1', payload: searchGen, uploads: [] }, runOpts)
+  assert.deepEqual(seenBodies[0].tools, [{ type: 'web_search_preview' }])
+  assert.equal(searchOut.artifact?.sources.length, 1)
+  assert.equal(searchOut.artifact?.sources[0].url, 'https://example.org/native-doc')
+  assert.match(searchOut.artifact?.markdown ?? '', /https:\/\/example\.org\/native-doc/)
+
+  // 2. Image format on image-capable OpenAI invokes /images/generations and populates artifact.media
+  const imgGen = createRound(empty({ ...defaultSettings(), route: oaiRoute }), {
+    action: 'new',
+    format: 'image',
+    text: '커피 브랜드 포스터 이미지 생성',
+    jobs: [],
+  }).payloads[0]
+  const imgOut = await runtime.run({ user: 'u1', project: 'p1', payload: imgGen, uploads: [] }, runOpts)
+  assert.ok(seenUrls[1].endsWith('/images/generations'))
+  assert.equal(imgOut.artifact?.media?.length, 1)
+  assert.equal(imgOut.artifact?.media?.[0].src, `data:image/png;base64,${pngB64}`)
+
+  // 3. Image format on compatible (imageGeneration: false) falls back gracefully to text prompt artifact
+  const compRoute: Route = { provider: 'compatible', model: 'local-text', via: 'server' }
+  const fallbackGen = createRound(empty({ ...defaultSettings(), route: compRoute }), {
+    action: 'new',
+    format: 'image',
+    text: '포스터 이미지 생성',
+    jobs: [],
+  }).payloads[0]
+  const fallbackOut = await runtime.run(
+    { user: 'u1', project: 'p1', payload: fallbackGen, uploads: [] },
+    runOpts,
+  )
+  assert.match(fallbackOut.artifact?.markdown ?? '', /포스터 프롬프트/)
+  assert.ok(fallbackOut.warnings?.some((w) => w.includes('직접 이미지 생성을 지원하지 않아')))
 })

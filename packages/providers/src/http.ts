@@ -1,4 +1,4 @@
-import type { Generation, GenerationOptions } from './types.ts'
+import type { GeneratedImage, Generation, GenerationCitation, GenerationOptions, Usage } from './types.ts'
 import { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_TTFB_TIMEOUT_MS, capabilitiesFor } from './config.ts'
 import {
   ProviderError,
@@ -21,6 +21,54 @@ import type { Connection, Input, ObjectMap } from './protocol.ts'
 export interface HttpTimeouts {
   ttfbTimeoutMs?: number
   idleTimeoutMs?: number
+}
+
+const MAX_CITATIONS = 60
+const MAX_IMAGE_DATA_URL_CHARS = 1_800_000
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const BASE64_PATTERN = /^[0-9a-zA-Z+/=\s]+$/
+
+function isSafeHttpsUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || raw.length > 2048) return false
+  try {
+    const u = new URL(raw)
+    return u.protocol === 'https:' && !u.username && !u.password
+  } catch {
+    return false
+  }
+}
+
+function addCitation(
+  citations: GenerationCitation[],
+  seen: Set<string>,
+  url: unknown,
+  title: unknown,
+  quote?: unknown,
+) {
+  if (citations.length >= MAX_CITATIONS || !isSafeHttpsUrl(url)) return
+  if (seen.has(url)) return
+  seen.add(url)
+  const cleanTitle =
+    typeof title === 'string' && title.trim() ? title.trim().slice(0, 500) : new URL(url).hostname
+  const cleanQuote = typeof quote === 'string' && quote.trim() ? quote.trim().slice(0, 1200) : undefined
+  citations.push(cleanQuote ? { url, title: cleanTitle, quote: cleanQuote } : { url, title: cleanTitle })
+}
+
+function buildDataUrl(mimeType: string, b64: string): string {
+  const cleanMime = mimeType.toLowerCase().trim()
+  if (!ALLOWED_IMAGE_MIMES.has(cleanMime)) throw new ProviderError('protocol')
+  const cleanB64 = b64.replace(/\s+/g, '')
+  if (!cleanB64 || !BASE64_PATTERN.test(cleanB64)) throw new ProviderError('protocol')
+  const dataUrl = `data:${cleanMime};base64,${cleanB64}`
+  if (dataUrl.length > MAX_IMAGE_DATA_URL_CHARS) throw new ProviderError('limit')
+  return dataUrl
+}
+
+function validateDataUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([0-9a-zA-Z+/=\s]+)$/i.exec(raw.trim())
+  if (!match) return undefined
+  return buildDataUrl(match[1], match[2])
 }
 
 const GEMINI_SCHEMA_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object'])
@@ -161,6 +209,7 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
     cachePrefix,
     cacheKey,
     schema,
+    webSearch,
     images = [],
     maxTokens = 8192,
     reasoning,
@@ -198,6 +247,9 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
           content: userContent,
         },
       ],
+      ...(webSearch === true
+        ? { tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 5 }] }
+        : {}),
       ...(reasoning ? { output_config: { effort: reasoning } } : {}),
     }
   } else if (provider === 'gemini') {
@@ -208,6 +260,7 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
       contents: [
         { role: 'user', parts: [...images.map((inlineData) => ({ inlineData })), { text: userPrompt }] },
       ],
+      ...(webSearch === true ? { tools: [{ google_search: {} }] } : {}),
       generationConfig: {
         maxOutputTokens: maxTokens,
         ...(reasoning ? { thinkingConfig: { thinkingLevel: reasoning.toUpperCase() } } : {}),
@@ -237,6 +290,7 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
           ],
         },
       ],
+      ...(webSearch === true ? { tools: [{ type: 'web_search_preview' }] } : {}),
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
       ...(schema && caps.structuredOutput
         ? {
@@ -324,7 +378,13 @@ function assertStop(value: unknown, expected: string) {
   if (value !== expected) throw new ProviderError('incomplete')
 }
 
-function openaiResponse(event: ObjectMap, result: Result, emitReasoning: boolean) {
+function openaiResponse(
+  event: ObjectMap,
+  result: Result,
+  emitReasoning: boolean,
+  citations: GenerationCitation[],
+  seenCitations: Set<string>,
+) {
   if (event.status === 'incomplete') {
     const incompleteReason = obj(event.incomplete_details).reason
     if (incompleteReason === 'max_output_tokens') throw new ProviderError('truncated')
@@ -347,6 +407,12 @@ function openaiResponse(event: ObjectMap, result: Result, emitReasoning: boolean
     if (item.type !== 'message') continue
     const parts = rows(item.content)
     if (parts.some((part) => part.type === 'refusal')) throw new ProviderError('refused')
+    for (const part of parts) {
+      if (part.type !== 'output_text') continue
+      for (const ann of rows(part.annotations)) {
+        if (ann.type === 'url_citation') addCitation(citations, seenCitations, ann.url, ann.title, ann.text)
+      }
+    }
     result.fallback(
       parts
         .filter((part) => part.type === 'output_text')
@@ -415,6 +481,8 @@ async function attemptHttp(
     }
 
     const result = new Result(opts)
+    const citations: GenerationCitation[] = []
+    const seenCitations = new Set<string>()
     const { provider, model } = request
     const streaming = !!response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')
     let finished = false
@@ -427,6 +495,10 @@ async function attemptHttp(
       }
       if (provider === 'openai') {
         if (event.type === 'response.output_text.delta') result.append(event.delta)
+        if (event.type === 'response.output_text.annotation.added') {
+          const ann = obj(event.annotation)
+          if (ann.type === 'url_citation') addCitation(citations, seenCitations, ann.url, ann.title, ann.text)
+        }
         if (
           event.type === 'response.reasoning_summary_text.delta' ||
           event.type === 'response.reasoning_text.delta'
@@ -443,7 +515,13 @@ async function attemptHttp(
           throw new ProviderError(structuredErrorCode(obj(event.response)) ?? 'incomplete')
         }
         if (!streaming || event.type === 'response.completed') {
-          openaiResponse(streaming ? obj(event.response) : event, result, !streaming)
+          openaiResponse(
+            streaming ? obj(event.response) : event,
+            result,
+            !streaming,
+            citations,
+            seenCitations,
+          )
           finished = true
           return true
         }
@@ -471,16 +549,46 @@ async function attemptHttp(
             cachedInput: usage.cache_read_input_tokens,
           })
         }
+        if (event.type === 'content_block_start') {
+          const block = obj(event.content_block)
+          if (block.type === 'web_search_tool_result') {
+            for (const entry of rows(block.content)) {
+              if (entry.type === 'web_search_result') {
+                addCitation(citations, seenCitations, entry.url, entry.title, entry.snippet ?? entry.text)
+              }
+            }
+          }
+        }
         if (event.type === 'content_block_delta') {
           const delta = obj(event.delta)
           if (delta.type === 'text_delta') result.append(delta.text)
           else if (delta.type === 'thinking_delta') result.reasoning(delta.thinking)
+          else if (delta.type === 'citations_delta') {
+            const cit = obj(delta.citation)
+            if (cit.type === 'web_search_result_location') {
+              addCitation(citations, seenCitations, cit.url, cit.title, cit.cited_text)
+            }
+          }
         }
         if (!streaming) {
           reason = event.stop_reason
           for (const chunk of rows(event.content)) {
-            if (chunk.type === 'text') result.append(chunk.text)
-            else if (chunk.type === 'thinking') result.reasoning(chunk.thinking)
+            if (chunk.type === 'text') {
+              result.append(chunk.text)
+              for (const cit of rows(chunk.citations)) {
+                if (cit.type === 'web_search_result_location') {
+                  addCitation(citations, seenCitations, cit.url, cit.title, cit.cited_text)
+                }
+              }
+            } else if (chunk.type === 'thinking') {
+              result.reasoning(chunk.thinking)
+            } else if (chunk.type === 'web_search_tool_result') {
+              for (const entry of rows(chunk.content)) {
+                if (entry.type === 'web_search_result') {
+                  addCitation(citations, seenCitations, entry.url, entry.title, entry.snippet ?? entry.text)
+                }
+              }
+            }
           }
         }
         if (!streaming || event.type === 'message_stop') {
@@ -504,6 +612,11 @@ async function attemptHttp(
           },
         )
         if (candidate) {
+          const grounding = obj(candidate.groundingMetadata)
+          for (const chunk of rows(grounding.groundingChunks)) {
+            const web = obj(chunk.web)
+            addCitation(citations, seenCitations, web.uri ?? web.url, web.title)
+          }
           for (const part of rows(obj(candidate.content).parts)) {
             if (part.thought) result.reasoning(part.text)
             else result.append(part.text)
@@ -569,7 +682,230 @@ async function attemptHttp(
     }
 
     if (!finished) throw new ProviderError('incomplete')
-    return result.finish(model)
+    const out = result.finish(model)
+    return citations.length ? { ...out, citations } : out
+  } catch (e) {
+    if (timedOut && !opts.signal.aborted) throw new ProviderError('timeout')
+    throw e
+  } finally {
+    clearTimers()
+  }
+}
+
+async function generateImageHttp(
+  connection: Connection,
+  request: Input,
+  opts: GenerationOptions,
+  timeouts: { ttfbTimeoutMs: number; idleTimeoutMs: number },
+): Promise<Generation> {
+  const { provider, model, system, prompt, images = [], maxTokens, imageGeneration } = request
+  const userPrompt = combinedPrompt(request)
+  const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/json' })
+  const key = connection.apiKey
+  let path: string
+  let payload: ObjectMap
+
+  if (provider === 'openai') {
+    path = '/images/generations'
+    headers.set('Authorization', 'Bearer ' + key!)
+    const isGptImage = /^gpt-image-/i.test(model)
+    payload = {
+      model,
+      prompt: userPrompt,
+      n: imageGeneration?.count ?? 1,
+      ...(imageGeneration?.size ? { size: imageGeneration.size } : {}),
+      ...(isGptImage ? {} : { response_format: 'b64_json' }),
+    }
+  } else if (provider === 'gemini') {
+    path = '/models/' + encodeURIComponent(model) + ':generateContent'
+    headers.set('x-goog-api-key', key!)
+    payload = {
+      ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+      contents: [
+        { role: 'user', parts: [...images.map((inlineData) => ({ inlineData })), { text: userPrompt }] },
+      ],
+      generationConfig: {
+        responseModalities: ['IMAGE', 'TEXT'],
+        ...(maxTokens ? { maxOutputTokens: maxTokens } : {}),
+      },
+    }
+  } else if (provider === 'openrouter') {
+    path = '/chat/completions'
+    headers.set('Authorization', 'Bearer ' + key!)
+    const content =
+      images.length === 0
+        ? userPrompt
+        : [
+            { type: 'text', text: userPrompt },
+            ...images.map((image) => ({ type: 'image_url', image_url: { url: imageURL(image) } })),
+          ]
+    payload = {
+      model,
+      stream: false,
+      modalities: ['image', 'text'],
+      provider: { allow_fallbacks: false },
+      messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content }],
+    }
+  } else {
+    throw new ProviderError('unsupported')
+  }
+
+  const phase = new AbortController()
+  let timedOut = false
+  let ttfbTimer: NodeJS.Timeout | undefined
+  let idleTimer: NodeJS.Timeout | undefined
+
+  const triggerTimeout = () => {
+    timedOut = true
+    phase.abort()
+  }
+  const clearTimers = () => {
+    clearTimeout(ttfbTimer)
+    clearTimeout(idleTimer)
+    ttfbTimer = undefined
+    idleTimer = undefined
+  }
+  const armIdle = () => {
+    clearTimeout(ttfbTimer)
+    ttfbTimer = undefined
+    clearTimeout(idleTimer)
+    idleTimer = setTimeout(triggerTimeout, timeouts.idleTimeoutMs)
+    idleTimer.unref()
+  }
+
+  ttfbTimer = setTimeout(triggerTimeout, timeouts.ttfbTimeoutMs)
+  ttfbTimer.unref()
+  const requestSignal = AbortSignal.any([opts.signal, phase.signal])
+
+  try {
+    // Paid image generation requests are never automatically retried.
+    const response = await fetch(connection.baseURL! + path, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      redirect: 'error',
+      signal: requestSignal,
+    })
+    if (!response.ok) {
+      const errBody = await readErrorBody(response)
+      throw httpError(response.status, response.headers, errBody)
+    }
+
+    const data = await jsonResponse(response, armIdle)
+    if (data.error) throw new ProviderError(structuredErrorCode(data) ?? 'refused')
+
+    const generated: GeneratedImage[] = []
+    const textParts: string[] = []
+    const usage: Usage = {}
+    const recordUsage = (input?: unknown, output?: unknown, costUsd?: unknown) => {
+      if (typeof input === 'number' && Number.isSafeInteger(input) && input >= 0) usage.input = input
+      if (typeof output === 'number' && Number.isSafeInteger(output) && output >= 0) usage.output = output
+      if (typeof costUsd === 'number' && Number.isFinite(costUsd) && costUsd >= 0) usage.costUsd = costUsd
+    }
+
+    if (provider === 'openai') {
+      const rawUsage = obj(data.usage)
+      recordUsage(rawUsage.input_tokens, rawUsage.output_tokens)
+      for (const item of rows(data.data)) {
+        if (typeof item.b64_json !== 'string' || !item.b64_json.trim()) continue
+        const dataUrl = buildDataUrl('image/png', item.b64_json)
+        const revised =
+          typeof item.revised_prompt === 'string' && item.revised_prompt.trim()
+            ? item.revised_prompt.trim()
+            : undefined
+        if (revised) textParts.push(revised)
+        generated.push({
+          dataUrl,
+          alt: (revised ?? prompt).slice(0, 500),
+          prompt: (revised ?? userPrompt).slice(0, 4000),
+        })
+      }
+    } else if (provider === 'gemini') {
+      if (obj(data.promptFeedback).blockReason) throw new ProviderError('refused')
+      const rawUsage = obj(data.usageMetadata)
+      recordUsage(
+        totalTokens(rawUsage.promptTokenCount, rawUsage.toolUsePromptTokenCount),
+        totalTokens(rawUsage.candidatesTokenCount, rawUsage.thoughtsTokenCount),
+      )
+      const candidate = rows(data.candidates)[0]
+      if (candidate?.finishReason) {
+        if (candidate.finishReason === 'MAX_TOKENS') throw new ProviderError('truncated')
+        if (
+          typeof candidate.finishReason === 'string' &&
+          ['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'].includes(candidate.finishReason)
+        )
+          throw new ProviderError('refused')
+      }
+      for (const part of rows(obj(candidate?.content).parts)) {
+        const inline = obj(part.inlineData ?? part.inline_data)
+        const mime =
+          typeof inline.mimeType === 'string'
+            ? inline.mimeType
+            : typeof inline.mime_type === 'string'
+              ? inline.mime_type
+              : ''
+        const b64 = typeof inline.data === 'string' ? inline.data : ''
+        if (mime && b64) {
+          const dataUrl = buildDataUrl(mime, b64)
+          generated.push({
+            dataUrl,
+            alt: prompt.slice(0, 500),
+            prompt: userPrompt.slice(0, 4000),
+          })
+        } else if (typeof part.text === 'string' && part.text.trim() && !part.thought) {
+          textParts.push(part.text.trim())
+        }
+      }
+    } else if (provider === 'openrouter') {
+      const rawUsage = obj(data.usage)
+      recordUsage(rawUsage.prompt_tokens, rawUsage.completion_tokens, rawUsage.cost)
+      const choice = rows(data.choices)[0]
+      if (choice?.error) throw new ProviderError(structuredErrorCode(choice) ?? 'refused')
+      if (choice?.finish_reason === 'content_filter') throw new ProviderError('refused')
+      const msg = obj(choice?.message)
+      if (typeof msg.content === 'string' && msg.content.trim()) {
+        textParts.push(msg.content.trim())
+      } else if (Array.isArray(msg.content)) {
+        for (const part of msg.content) {
+          const item = obj(part)
+          if (typeof item.text === 'string' && item.text.trim()) textParts.push(item.text.trim())
+          const imgUrl = obj(item.image_url).url ?? item.url
+          const dataUrl = validateDataUrl(imgUrl)
+          if (dataUrl) {
+            generated.push({
+              dataUrl,
+              alt: prompt.slice(0, 500),
+              prompt: userPrompt.slice(0, 4000),
+            })
+          }
+        }
+      }
+      if (Array.isArray(msg.images)) {
+        for (const entry of msg.images) {
+          const candidateUrl =
+            typeof entry === 'string'
+              ? entry
+              : (obj(obj(entry).image_url).url ?? obj(entry).url ?? obj(entry).dataUrl)
+          const dataUrl = validateDataUrl(candidateUrl)
+          if (dataUrl) {
+            generated.push({
+              dataUrl,
+              alt: prompt.slice(0, 500),
+              prompt: userPrompt.slice(0, 4000),
+            })
+          }
+        }
+      }
+    }
+
+    if (!generated.length) throw new ProviderError('incomplete')
+    const out: Generation = {
+      text: (textParts.join('\n').trim() || prompt).slice(0, 8000),
+      model,
+      images: generated,
+    }
+    if (Object.keys(usage).length) out.usage = usage
+    return out
   } catch (e) {
     if (timedOut && !opts.signal.aborted) throw new ProviderError('timeout')
     throw e
@@ -593,6 +929,9 @@ export async function generateHttp(
       Number.isSafeInteger(timeouts?.idleTimeoutMs) && timeouts!.idleTimeoutMs! > 0
         ? timeouts!.idleTimeoutMs!
         : DEFAULT_IDLE_TIMEOUT_MS,
+  }
+  if (request.imageGeneration) {
+    return generateImageHttp(connection, request, opts, effectiveTimeouts)
   }
   const includeStreamOptions = connection.streamOptions !== false
   const first = await attemptHttp(connection, request, opts, effectiveTimeouts, includeStreamOptions)

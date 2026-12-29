@@ -13,12 +13,32 @@ import {
   RefreshCw,
   FileText,
 } from 'lucide-react'
-import { RELEASE, VERSION, type Settings, type Connection, type Attachment } from '@idk/contracts'
+import {
+  RELEASE,
+  VERSION,
+  type Settings,
+  type Connection,
+  type Attachment,
+  type ExtendedCapability,
+} from '@idk/contracts'
 import { Brand, Modal, Pill, IconButton, Empty, selectDefault, failText } from './common.tsx'
 import { askConfirm, askPrompt } from './ConfirmDialog.tsx'
 import { useApp } from './state.tsx'
 import * as api from './api.ts'
 import { locationLabel, ModelForm } from './ModelForm.tsx'
+
+const extendedCapabilityLabels: [ExtendedCapability, string][] = [
+  ['webSearch', '웹 검색'],
+  ['imageGeneration', '이미지 생성'],
+  ['structuredOutput', '구조화 출력'],
+  ['promptCaching', '캐싱'],
+]
+
+const pricingSourceBadgeLabels = {
+  env: '환경 설정',
+  catalog: '동적 카탈로그',
+  builtin: '기본 기준표',
+} as const
 
 function ListProvider({ p }: { p: Connection }) {
   const labels = {
@@ -33,9 +53,15 @@ function ListProvider({ p }: { p: Connection }) {
     tokenLimit: '토큰 제한',
     reasoning: '추론 강도',
   }
+  const extendedPills = p.available ? extendedCapabilityLabels.filter(([key]) => !!p.capabilities[key]) : []
+  const pricingSources = p.pricing
+    ? (['env', 'catalog', 'builtin'] as const).filter((src) =>
+        Object.values(p.pricing!).some((entry) => entry?.source === src),
+      )
+    : []
   return (
     <div className="provider flex min-w-0 items-center gap-3 border-b border-line pb-3 text-sm break-words">
-      <Cpu size={18} className="text-muted" />
+      <Cpu size={18} className="text-muted shrink-0" />
       <div className="min-w-0 flex-1">
         <strong className="font-semibold text-ink">{p.name}</strong>{' '}
         <small className="inline text-xs font-normal text-muted">· {locationLabel(p.via)}</small>
@@ -49,6 +75,27 @@ function ListProvider({ p }: { p: Connection }) {
               .map(([, v]) => v)
               .join(' · ')}
           </small>
+        )}
+        {(extendedPills.length > 0 || pricingSources.length > 0) && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {extendedPills.map(([key, label]) => (
+              <span
+                key={key}
+                className="inline-flex items-center rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-link"
+              >
+                {label}
+              </span>
+            ))}
+            {pricingSources.map((src) => (
+              <span
+                key={src}
+                title="예상 비용 단가 출처"
+                className="inline-flex items-center rounded-full bg-inset px-2 py-0.5 text-[11px] font-medium text-body"
+              >
+                {pricingSourceBadgeLabels[src]}
+              </span>
+            ))}
+          </div>
         )}
       </div>
       <Pill className={p.available ? 'succeeded' : ''}>{p.available ? '설정됨' : '미연결'}</Pill>

@@ -13,6 +13,9 @@ import {
   NotebookPen,
   ChartNoAxesCombined,
   CodeXml,
+  Image as ImageIcon,
+  Network,
+  Presentation,
   PenLine,
   Ellipsis,
   Pin,
@@ -35,7 +38,7 @@ import { LibrarySkeleton } from './ui/Skeleton.tsx'
 import * as apiModule from './api.ts'
 import { api } from './api.ts'
 
-const icons = {
+const icons: Record<Format, typeof PanelsTopLeft> = {
   prototype: PanelsTopLeft,
   plan: NotebookPen,
   code: CodeXml,
@@ -44,6 +47,9 @@ const icons = {
   idea: Compass,
   research: Search,
   document: PenLine,
+  image: ImageIcon,
+  diagram: Network,
+  slide: Presentation,
 }
 
 const typeTone: Record<Format | 'default', { text: string; box: string }> = {
@@ -55,6 +61,9 @@ const typeTone: Record<Format | 'default', { text: string; box: string }> = {
   document: { text: 'text-caution', box: 'bg-caution-bg' },
   decision: { text: 'text-caution', box: 'bg-caution-bg' },
   plan: { text: 'text-fuchsia-800 dark:text-fuchsia-300', box: 'bg-fuchsia-100 dark:bg-fuchsia-950/60' },
+  image: { text: 'text-rose-800 dark:text-rose-300', box: 'bg-rose-100 dark:bg-rose-950/60' },
+  diagram: { text: 'text-teal-800 dark:text-teal-300', box: 'bg-teal-100 dark:bg-teal-950/60' },
+  slide: { text: 'text-amber-800 dark:text-amber-300', box: 'bg-amber-100 dark:bg-amber-950/60' },
   default: { text: 'text-link', box: 'bg-accent-soft' },
 }
 
@@ -72,6 +81,9 @@ const formatChips = [
   ['code', '코드'],
   ['data', '표'],
   ['decision', '의사결정'],
+  ['image', '이미지'],
+  ['diagram', '다이어그램'],
+  ['slide', '슬라이드'],
 ] as const
 
 type FormatChip = (typeof formatChips)[number][0]
