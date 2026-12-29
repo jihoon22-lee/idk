@@ -100,7 +100,6 @@ export default function Library() {
   const [filter, choose] = useState<Bucket | 'stars'>('active')
   const [formatFilter, setFormatFilter] = useState<FormatChip>('all')
   const [sort, order] = useState('recent')
-  const [target, confirm] = useState<ProjectInfo>()
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [busy, wait] = useState('')
   const [limit, more] = useState(24)
@@ -511,14 +510,16 @@ export default function Library() {
                     )}
                   >
                     <div className="-mt-1 -mr-1 mb-3.5 flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        className="relative z-1 h-4 w-4 shrink-0 cursor-pointer accent-accent"
-                        aria-label={p.title + ' 선택'}
-                        checked={isSelected}
-                        disabled={!!busy}
-                        onChange={() => toggleSelect(p.id)}
-                      />
+                      <label className="relative z-1 -ml-1.5 inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center rounded-xs hover:bg-surface-hover">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 shrink-0 cursor-pointer accent-accent"
+                          aria-label={p.title + ' 선택'}
+                          checked={isSelected}
+                          disabled={!!busy}
+                          onChange={() => toggleSelect(p.id)}
+                        />
+                      </label>
                       <span
                         className={classNames(
                           'mr-auto flex items-center gap-2 text-[13px] font-semibold',
@@ -547,7 +548,20 @@ export default function Library() {
                         </IconButton>
                       )}
                       {trash ? (
-                        <IconButton label="영구 삭제" className="relative z-1" onClick={() => confirm(p)}>
+                        <IconButton
+                          label="영구 삭제"
+                          className="relative z-1"
+                          onClick={() => {
+                            void askConfirm({
+                              title: '이 프로젝트를 영구 삭제할까요?',
+                              message: `‘${p.title}’의 탐색, 저장 지점과 실행 기록이 사라집니다. 첨부 보관함과 원본 소스, 이미 공개한 결과는 남습니다. 이 작업은 되돌릴 수 없습니다.`,
+                              confirmLabel: '영구 삭제',
+                              danger: true,
+                            }).then((ok) => {
+                              if (ok) act(p.id, () => app.purgeProject(p))
+                            })
+                          }}
+                        >
                           <Trash2 size={16} />
                         </IconButton>
                       ) : (
@@ -652,37 +666,6 @@ export default function Library() {
             <button type="button" className="secondary mx-auto my-6 flex" onClick={() => more((n) => n + 24)}>
               프로젝트 더 보기
             </button>
-          )}
-          {target && (
-            <Modal
-              title="이 프로젝트를 영구 삭제할까요?"
-              close={() => {
-                if (!busy) confirm(undefined)
-              }}
-            >
-              <p className="sub">
-                ‘{target.title}’의 탐색, 저장 지점과 실행 기록이 사라집니다. 첨부 보관함과 원본 소스, 이미
-                공개한 결과는 남습니다. 이 작업은 되돌릴 수 없습니다.
-              </p>
-              <div className="row end">
-                <button type="button" className="ghost" disabled={!!busy} onClick={() => confirm(undefined)}>
-                  취소
-                </button>
-                <button
-                  type="button"
-                  className="primary danger-fill"
-                  disabled={!!busy}
-                  onClick={() =>
-                    act(target.id, async () => {
-                      await app.purgeProject(target)
-                      confirm(undefined)
-                    })
-                  }
-                >
-                  영구 삭제
-                </button>
-              </div>
-            </Modal>
           )}
         </>
       )}

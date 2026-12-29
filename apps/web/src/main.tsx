@@ -30,7 +30,8 @@ import Appearance from './Appearance.tsx'
 import { AppContext, useApp, useWorkbench } from './state.tsx'
 import { Brand, IconButton, Busy, Modal, Menu, nav, saveFile, classNames } from './common.tsx'
 import { Home } from './Home.tsx'
-import { LibrarySkeleton } from './ui/Skeleton.tsx'
+import { LibrarySkeleton, CardSkeleton } from './ui/Skeleton.tsx'
+import { Drawer } from './ui/Drawer.tsx'
 import { askConfirm, ConfirmHost } from './ConfirmDialog.tsx'
 import { ToastStack } from './ToastStack.tsx'
 
@@ -208,25 +209,21 @@ function Sidebar() {
     </>
   )
 
-  return (
-    <>
-      {app.compact && (
-        <button
-          type="button"
-          className="fixed inset-0 z-[32] block animate-[idk-fade_150ms_ease-out] bg-black/35 backdrop-blur-[2px] dark:bg-black/55"
-          aria-label="목록 닫기"
-          onClick={() => app.toggle(false)}
-        />
-      )}
-      {app.compact ? (
-        <div role="dialog" aria-modal="true" aria-label="탐색 메뉴" className={sidebarClass}>
-          {sidebarContent}
-        </div>
-      ) : (
-        <aside className={sidebarClass}>{sidebarContent}</aside>
-      )}
-    </>
-  )
+  if (app.compact) {
+    return (
+      <Drawer
+        open
+        side="left"
+        title="탐색 메뉴"
+        onClose={() => app.toggle(false)}
+        className="sidebar w-[min(288px,84vw)] bg-sidebar px-4 pb-3"
+      >
+        {sidebarContent}
+      </Drawer>
+    )
+  }
+
+  return <aside className={sidebarClass}>{sidebarContent}</aside>
 }
 
 function Toolbar() {
@@ -306,7 +303,16 @@ function Toolbar() {
                       {
                         label: '휴지통으로 이동',
                         icon: <Trash2 />,
-                        run: () => app.show('delete'),
+                        run: () => {
+                          void askConfirm({
+                            title: '휴지통으로 이동할까요?',
+                            message: `‘${p.title}’의 탐색과 실행 기록은 내 프로젝트의 휴지통에서 복원할 수 있습니다.`,
+                            confirmLabel: '휴지통으로 이동',
+                            danger: true,
+                          }).then((ok) => {
+                            if (ok) app.safe(() => app.removeProject(p.id))
+                          })
+                        },
                         danger: true,
                       },
                     ]
@@ -487,6 +493,19 @@ function Shell() {
   const app = useApp()
   const appRef = useRef(app)
   appRef.current = app
+
+  useEffect(() => {
+    const title =
+      app.page === 'workspace' && app.project
+        ? `${app.project.title} · idk`
+        : app.page === 'projects'
+          ? '내 프로젝트 · idk'
+          : app.page === 'examples'
+            ? '예시 둘러보기 · idk'
+            : 'idk'
+    document.title = title
+  }, [app.page, app.project?.title])
+
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
       const current = appRef.current
@@ -537,7 +556,7 @@ function Shell() {
     <div className={classNames('shell', app.sidebar ? 'expanded' : 'collapsed', app.page)}>
       <a
         href="#idk-main"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[200] focus:rounded-sm focus:bg-solid focus:px-3.5 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-pop"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[var(--z-skip)] focus:rounded-sm focus:bg-solid focus:px-3.5 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-pop"
       >
         본문으로 바로가기
       </a>
@@ -597,7 +616,15 @@ function Shell() {
         <div id="idk-main" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">
           <Recovery key={app.project?.id ?? app.page}>
             {!app.loaded || app.loading ? (
-              <Busy className="h-[65vh]" />
+              app.page === 'workspace' ? (
+                <div className="grid flex-1 grid-cols-1 gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
+                  <CardSkeleton />
+                  <CardSkeleton />
+                  <CardSkeleton />
+                </div>
+              ) : (
+                <Busy className="h-[65vh]" />
+              )
             ) : app.page === 'workspace' && app.project ? (
               <Suspense fallback={<Busy className="h-[65vh]" />}>
                 <WorkspacePage key={app.project.id} />

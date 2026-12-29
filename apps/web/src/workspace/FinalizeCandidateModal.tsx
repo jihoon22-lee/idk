@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Artifact, Candidate, Workspace } from '@idk/contracts'
+import type { Artifact, Candidate, Workspace } from '@idk/contracts/lite'
 import { Modal } from '../common.tsx'
 import { ExportMenu } from '../Document.tsx'
 import { btn, ui } from '../ui/primitives.tsx'
@@ -13,7 +13,7 @@ type Props = {
   onConfirm: (c: Candidate, a: Artifact, reason: string) => void
 }
 
-export function ConfirmModal({ confirm, state, onClose, onConfirm }: Props) {
+export function FinalizeCandidateModal({ confirm, state, onClose, onConfirm }: Props) {
   const [reason, describe] = useState(confirm.c.notes ?? '')
   return (
     <Modal title="결과 확정" close={onClose}>
@@ -37,7 +37,7 @@ export function ConfirmModal({ confirm, state, onClose, onConfirm }: Props) {
         </label>
         <div className="flex items-center justify-between gap-2">
           <ExportMenu artifact={confirm.a} state={state} />
-          <button type="submit" className={btn('primary', 'md', 'primary')}>
+          <button type="submit" className={btn('primary', 'md')}>
             확정하기
           </button>
         </div>

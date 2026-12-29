@@ -392,7 +392,7 @@ export default function RunDialog({
             취소
           </button>
           <button
-            className={btn('primary', 'sm', 'primary')}
+            className={btn('primary', 'sm')}
             type="button"
             onClick={() => void submit()}
             disabled={busy || unavailable || (location === 'cloud' && !cloudConsent)}

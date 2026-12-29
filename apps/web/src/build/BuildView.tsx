@@ -478,7 +478,11 @@ function BuildSession(props: BuildProps) {
               title="실시간 미리보기"
               aria-label="실시간 미리보기"
               aria-pressed={live}
-              onClick={() => setLive(!live)}
+              onClick={() => {
+                const next = !live
+                setLive(next)
+                if (next && window.innerWidth < 1100) setSidebarOpen(false)
+              }}
             >
               <Monitor size={16} />
             </button>
@@ -622,7 +626,7 @@ function BuildSession(props: BuildProps) {
                           aria-label={tabPath + ' 탭 닫기'}
                           onClick={() => closeTab(tabPath)}
                           className={classNames(
-                            'inline-grid place-items-center h-5 w-5 mr-1 rounded-xs text-muted hover:bg-inset hover:text-ink transition-opacity shrink-0',
+                            'inline-grid place-items-center h-6 w-6 min-h-6 min-w-6 mr-1 rounded-xs text-muted hover:bg-inset hover:text-ink transition-opacity shrink-0 [@media(hover:none)]:opacity-85',
                             isCurrent
                               ? 'opacity-80 hover:opacity-100'
                               : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',

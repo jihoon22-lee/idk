@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { createTwoFilesPatch, diffChars, diffWordsWithSpace, parsePatch } from 'diff'
+import { createTwoFilesPatch } from 'diff'
 import {
   CodeXml,
   Eye,
@@ -18,123 +18,12 @@ import { useApp } from './state.tsx'
 import { Modal, clean, Busy, failText, classNames } from './common.tsx'
 import { PreviewFrame } from './Preview.tsx'
 import DocumentView from './Document.tsx'
-import { btn, ui } from './ui/primitives.tsx'
+import { btn, scrollBehavior, ui } from './ui/primitives.tsx'
+import { computeInlineDiffParts, DiffInlineText, parseUnifiedPatchRows } from './ui/CodeDiff.tsx'
 
 type Version = { c: Candidate; a: Artifact; label: string; format: string }
-type DiffLine = { n: number; text: string }
-type DiffRow = {
-  before?: DiffLine
-  after?: DiffLine
-  heading?: string
-  hunkIndex?: number
-  same?: boolean
-}
-type InlinePart = { text: string; changed: boolean }
 
 const files = (v: Version) => ({ ...v.a.files, '(문서)': markdownFor(v.a) }) as Record<string, string>
-
-function inlineDiffParts(before: string, after: string): { left: InlinePart[]; right: InlinePart[] } {
-  const parts =
-    before.length + after.length <= 800 ? diffChars(before, after) : diffWordsWithSpace(before, after)
-  const left: InlinePart[] = []
-  const right: InlinePart[] = []
-  for (const part of parts) {
-    if (part.removed) left.push({ text: part.value, changed: true })
-    else if (part.added) right.push({ text: part.value, changed: true })
-    else {
-      left.push({ text: part.value, changed: false })
-      right.push({ text: part.value, changed: false })
-    }
-  }
-  return { left, right }
-}
-
-function parseDiffRows(patchText: string): {
-  rows: DiffRow[]
-  added: number
-  removed: number
-  hunks: number
-} {
-  const rows: DiffRow[] = []
-  let added = 0
-  let removed = 0
-  let hunks = 0
-  let lineCount = 0
-  try {
-    const patches = parsePatch(patchText)
-    for (const p of patches) {
-      for (const block of p.hunks) {
-        const hunkIndex = hunks++
-        let left = block.oldStart
-        let right = block.newStart
-        rows.push({
-          heading: `@@ −${block.oldStart},${block.oldLines} +${block.newStart},${block.newLines} @@`,
-          hunkIndex,
-        })
-        let del: DiffLine[] = []
-        let ins: DiffLine[] = []
-        const flush = () => {
-          const len = Math.max(del.length, ins.length)
-          for (let i = 0; i < len; i++) {
-            rows.push({ before: del[i], after: ins[i] })
-          }
-          del = []
-          ins = []
-        }
-        for (const line of block.lines) {
-          if (++lineCount > 20_000) return { rows: [], added, removed, hunks: 0 }
-          if (line.startsWith('-')) {
-            removed++
-            del.push({ text: line.slice(1), n: left++ })
-          } else if (line.startsWith('+')) {
-            added++
-            ins.push({ text: line.slice(1), n: right++ })
-          } else if (line.startsWith(' ')) {
-            flush()
-            rows.push({
-              before: { text: line.slice(1), n: left++ },
-              after: { text: line.slice(1), n: right++ },
-              same: true,
-            })
-          }
-        }
-        flush()
-      }
-    }
-  } catch {
-    return { rows: [], added: 0, removed: 0, hunks: 0 }
-  }
-  return { rows, added, removed, hunks }
-}
-
-function InlineLine({
-  text,
-  parts,
-  tone,
-}: {
-  text: string
-  parts?: InlinePart[]
-  tone: 'removed' | 'added'
-}) {
-  if (!parts) return <>{text || ' '}</>
-  const markCls =
-    tone === 'removed'
-      ? 'rounded-[2px] bg-error/25 text-ink dark:bg-error/35'
-      : 'rounded-[2px] bg-good/25 text-ink dark:bg-good/35'
-  return (
-    <>
-      {parts.map((p, idx) =>
-        p.changed ? (
-          <mark key={idx} className={markCls}>
-            {p.text}
-          </mark>
-        ) : (
-          p.text
-        ),
-      )}
-    </>
-  )
-}
 
 function Changes({ left, right }: { left: Version; right: Version }) {
   const [path, pick] = useState('')
@@ -177,7 +66,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
     )
   }, [chosen, prev, next])
 
-  const parsed = useMemo(() => parseDiffRows(patch), [patch])
+  const parsed = useMemo(() => parseUnifiedPatchRows(patch), [patch])
   const rawLines = useMemo(() => patch.split('\n'), [patch])
 
   useEffect(() => {
@@ -193,7 +82,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
     if (rowIdx >= count) setCount(rowIdx + 200)
     requestAnimationFrame(() => {
       const target = scroller.current?.querySelector(`[data-diff-hunk="${wrapped}"]`)
-      target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      target?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
     })
   }
 
@@ -325,7 +214,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                   }
                   const inline =
                     charHighlight && !r.same && r.before && r.after
-                      ? inlineDiffParts(r.before.text, r.after.text)
+                      ? computeInlineDiffParts(r.before.text, r.after.text)
                       : undefined
                   return (
                     <div className="grid grid-cols-2" key={i}>
@@ -341,7 +230,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                         </small>
                         <pre className="m-0 min-w-0 flex-1 px-2 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
                           {r.before ? (
-                            <InlineLine text={r.before.text} parts={inline?.left} tone="removed" />
+                            <DiffInlineText text={r.before.text} parts={inline?.left} tone="removed" />
                           ) : (
                             ' '
                           )}
@@ -359,7 +248,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                         </small>
                         <pre className="m-0 min-w-0 flex-1 px-2 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
                           {r.after ? (
-                            <InlineLine text={r.after.text} parts={inline?.right} tone="added" />
+                            <DiffInlineText text={r.after.text} parts={inline?.right} tone="added" />
                           ) : (
                             ' '
                           )}
@@ -404,7 +293,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                   }
                   const inline =
                     charHighlight && r.before && r.after
-                      ? inlineDiffParts(r.before.text, r.after.text)
+                      ? computeInlineDiffParts(r.before.text, r.after.text)
                       : undefined
                   return (
                     <div key={i}>
@@ -416,7 +305,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                           <small className="w-9 shrink-0 pr-1.5 select-none text-right text-[11px] leading-[21px] text-muted border-r border-line" />
                           <pre className="m-0 min-w-0 flex-1 px-2.5 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
                             {'− '}
-                            <InlineLine text={r.before.text} parts={inline?.left} tone="removed" />
+                            <DiffInlineText text={r.before.text} parts={inline?.left} tone="removed" />
                           </pre>
                         </div>
                       )}
@@ -428,7 +317,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                           </small>
                           <pre className="m-0 min-w-0 flex-1 px-2.5 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
                             {'+ '}
-                            <InlineLine text={r.after.text} parts={inline?.right} tone="added" />
+                            <DiffInlineText text={r.after.text} parts={inline?.right} tone="added" />
                           </pre>
                         </div>
                       )}

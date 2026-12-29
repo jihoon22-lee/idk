@@ -1,5 +1,4 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react'
-import DOMPurify from 'dompurify'
 import {
   ArrowDown,
   ArrowUp,
@@ -17,7 +16,7 @@ import type { Artifact, SlideItem, SlideLayout } from '@idk/contracts'
 import { composeSlides, type SlidePiece } from '@idk/engine/composition'
 import { Modal, IconButton, useLeaveWarning, useNarrow, clean, failText, classNames } from '../common.tsx'
 import { askConfirm } from '../ConfirmDialog.tsx'
-import { Prose } from '../Document.tsx'
+import { SlideStage, slideLayoutLabels } from '../formats/SlideStage.tsx'
 import { useApp } from '../state.tsx'
 import { ui } from '../ui/primitives.tsx'
 
@@ -44,120 +43,12 @@ type DeckEntry = {
   slide: SlideItem
 }
 
-const layoutLabels: Record<SlideLayout, string> = {
-  cover: '표지',
-  content: '본문',
-  'two-column': '2단 구성',
-  quote: '인용',
-  metric: '지표',
-  image: '이미지',
-}
-
-function isSafeVisualUrl(src: string): boolean {
-  return /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp);base64,/i.test(src.trim())
-}
+const layoutLabels: Record<SlideLayout, string> = slideLayoutLabels
 
 function SlideStagePreview({ slide }: { slide: SlideItem }) {
-  const layout = slide.layout ?? 'content'
-  const safeSvgDataUrl = useMemo(() => {
-    if (!slide.visual?.trim().startsWith('<svg')) return undefined
-    const sanitized = DOMPurify.sanitize(slide.visual, {
-      USE_PROFILES: { svg: true, svgFilters: true },
-      FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed'],
-      FORBID_ATTR: ['onload', 'onerror', 'onclick', 'onmouseover', 'href', 'xlink:href'],
-    }).trim()
-    if (!sanitized.startsWith('<svg')) return undefined
-    const openEnd = sanitized.indexOf('>')
-    const withXmlns =
-      openEnd !== -1 && /\bxmlns=/.test(sanitized.slice(0, openEnd + 1))
-        ? sanitized
-        : sanitized.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"')
-    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(withXmlns)}`
-  }, [slide.visual])
-  const safeImg = slide.visual && isSafeVisualUrl(slide.visual) ? slide.visual : undefined
-  const visualSrc = safeImg ?? safeSvgDataUrl
-
-  const twoColumns = useMemo(() => {
-    if (layout !== 'two-column') return null
-    const parts = slide.body.split(/\n---+\n/)
-    if (parts.length >= 2) return [parts[0], parts.slice(1).join('\n\n')] as const
-    const paras = slide.body.split(/\n\n+/).filter(Boolean)
-    const mid = Math.ceil(paras.length / 2)
-    return [paras.slice(0, mid).join('\n\n'), paras.slice(mid).join('\n\n')] as const
-  }, [layout, slide.body])
-
   return (
     <div className="flex flex-col gap-3">
-      <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-edge bg-surface shadow-card">
-        <div
-          className={classNames(
-            'flex h-full w-full flex-col overflow-auto p-6 [scrollbar-width:thin]',
-            layout === 'cover' && 'items-center justify-center bg-accent-soft/45 text-center',
-            layout === 'quote' && 'items-center justify-center bg-soft text-center',
-          )}
-        >
-          <span className="mb-2 inline-flex self-start rounded-full bg-inset px-2 py-0.5 text-[10px] font-semibold text-muted">
-            {layoutLabels[layout]}
-          </span>
-          {layout === 'cover' ? (
-            <div className="my-auto max-w-[85%] space-y-3">
-              <h3 className="text-xl font-bold tracking-tight text-ink sm:text-2xl">{slide.title}</h3>
-              {slide.body && (
-                <div className="text-sm text-body">
-                  <Prose text={slide.body} />
-                </div>
-              )}
-            </div>
-          ) : layout === 'quote' ? (
-            <div className="my-auto max-w-[85%] space-y-3">
-              <blockquote className="border-l-4 border-accent pl-4 text-left text-base font-semibold italic text-ink sm:text-lg">
-                <Prose text={slide.body || slide.title} />
-              </blockquote>
-              {slide.body && <p className="text-right text-xs font-semibold text-muted">— {slide.title}</p>}
-            </div>
-          ) : layout === 'two-column' && twoColumns ? (
-            <>
-              <h3 className="mb-3 text-base font-bold text-ink sm:text-lg">{slide.title}</h3>
-              <div className="grid flex-1 grid-cols-1 gap-4 text-xs leading-relaxed text-body sm:grid-cols-2 sm:text-[13px]">
-                <div className="rounded-md border border-line bg-soft/60 p-3">
-                  <Prose text={twoColumns[0]} />
-                </div>
-                <div className="rounded-md border border-line bg-soft/60 p-3">
-                  <Prose text={twoColumns[1]} />
-                </div>
-              </div>
-            </>
-          ) : layout === 'image' && visualSrc ? (
-            <>
-              <h3 className="mb-3 text-base font-bold text-ink sm:text-lg">{slide.title}</h3>
-              <div className="grid flex-1 grid-cols-1 items-center gap-4 sm:grid-cols-2">
-                <div className="text-xs leading-relaxed text-body sm:text-[13px]">
-                  <Prose text={slide.body} />
-                </div>
-                <div className="flex max-h-full items-center justify-center overflow-hidden rounded-md border border-line bg-soft p-2">
-                  <img
-                    src={visualSrc}
-                    alt={slide.title}
-                    className="max-h-40 max-w-full rounded-xs object-contain"
-                  />
-                </div>
-              </div>
-            </>
-          ) : (
-            <>
-              <h3 className="mb-2.5 text-base font-bold tracking-tight text-ink sm:text-lg">{slide.title}</h3>
-              <div
-                className={classNames(
-                  'paper !m-0 !w-full max-w-none flex-1 !p-0 !text-xs !leading-relaxed sm:!text-[13px]',
-                  layout === 'metric' && '[&_strong]:text-link',
-                )}
-              >
-                <Prose text={slide.body} />
-              </div>
-            </>
-          )}
-        </div>
-      </div>
+      <SlideStage slide={slide} index={0} total={1} />
       {slide.notes && (
         <div className="rounded-md border border-line bg-soft px-3 py-2 text-xs text-body">
           <strong className="mb-0.5 block text-[11px] font-semibold text-muted">발표자 노트</strong>

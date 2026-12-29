@@ -3,7 +3,7 @@
   .shell.workspace {
     height: 100dvh;
     overflow: hidden;
-    --ground: var(--idk-backdrop, var(--backdrop));
+    --ground: var(--idk-backdrop);
   }
   .workspace .main-shell {
     display: flex;
@@ -15,7 +15,7 @@
     height: 56px;
     padding-inline: 18px;
     gap: 6px;
-    border-bottom: 1px solid var(--idk-line, var(--line));
+    border-bottom: 1px solid var(--idk-line);
   }
   @media (max-width: 780px) {
     .workspace .top {
@@ -277,10 +277,7 @@
 
   /* Preview surface canvas & strict color-scheme: light iframe isolation */
   .preview-frame {
-    background: repeating-conic-gradient(#f4f4f7 0 25%, #efeff3 0 50%) 0 0 / 14px 14px;
-  }
-  [data-scheme='dark'] .preview-frame {
-    background: repeating-conic-gradient(#24232d 0 25%, #2b2a36 0 50%) 0 0 / 14px 14px;
+    background: var(--idk-canvas-pattern);
   }
   .preview-frame > iframe {
     position: absolute;

@@ -140,11 +140,11 @@ export default function MultimodalMixer(props: MultimodalMixerProps): JSX.Elemen
               </span>
               <button
                 type="button"
-                className="inline-grid h-4 w-4 shrink-0 place-items-center rounded-full hover:bg-accent/20"
+                className="inline-grid h-6 w-6 min-h-6 min-w-6 shrink-0 place-items-center rounded-full hover:bg-accent/20"
                 aria-label={`${item.roundLabel} ${item.label} 원문 빼기`}
                 onClick={() => toggleExtra(item.id)}
               >
-                <X size={11} />
+                <X size={12} />
               </button>
             </span>
           ))

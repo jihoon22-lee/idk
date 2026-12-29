@@ -301,7 +301,7 @@ export default function Publication({
                 )}
                 <div className="flex items-center justify-end gap-2">
                   <button
-                    className={btn('primary', 'sm', 'primary')}
+                    className={btn('primary', 'sm')}
                     type="button"
                     disabled={!ready || !confirmed || sending}
                     onClick={() => void request()}

@@ -307,8 +307,11 @@ export function watchProject(
   projectId: string,
   onRun: (run: RunUpdate) => void,
   onDelta?: (delta: RunDelta) => void,
+  ids?: string[],
 ) {
-  const path = '/api/projects/' + encodeURIComponent(projectId) + '/events?view=progress'
+  const params = new URLSearchParams({ view: 'progress' })
+  if (ids?.length) params.set('ids', ids.slice(0, 32).join(','))
+  const path = '/api/projects/' + encodeURIComponent(projectId) + '/events?' + params.toString()
   let closed = false
   let alive = 0
   const events = new EventSource(path)

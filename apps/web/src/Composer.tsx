@@ -88,6 +88,7 @@ export default function Composer({
   nested = false,
   request,
   onStarted,
+  onDiscuss,
   openSource,
   dialogue = false,
   focus,
@@ -97,6 +98,7 @@ export default function Composer({
   focus?: string
   request?: Request
   onStarted?: () => void
+  onDiscuss?: () => void
   openSource?: () => void
 }) {
   const app = useApp()
@@ -269,13 +271,9 @@ export default function Composer({
             {files.map((f) => {
               const thumb = thumbs[f.id]
               return (
-                <button
-                  type="button"
+                <span
                   key={f.id}
-                  onClick={() => {
-                    revokeThumb(f.id)
-                    setFiles((old) => old.filter((v) => v.id !== f.id))
-                  }}
+                  className="inline-flex max-w-full items-center gap-1 rounded-[7px] bg-accent-soft py-0.5 pr-1 pl-2 text-xs font-medium text-link"
                 >
                   {thumb ? (
                     <img
@@ -284,11 +282,22 @@ export default function Composer({
                       className="h-5 w-5 shrink-0 rounded-[4px] border border-edge object-cover"
                     />
                   ) : (
-                    <Paperclip size={13} />
+                    <Paperclip size={13} className="shrink-0" />
                   )}
-                  {clean(f.name, 23)}
-                  <X size={13} />
-                </button>
+                  <span className="truncate">{clean(f.name, 23)}</span>
+                  <button
+                    type="button"
+                    className="inline-grid h-6 w-6 min-h-6 min-w-6 shrink-0 place-items-center rounded-xs bg-transparent p-0 text-link hover:bg-accent/15"
+                    aria-label={`${f.name} 첨부 제거`}
+                    title="첨부 제거"
+                    onClick={() => {
+                      revokeThumb(f.id)
+                      setFiles((old) => old.filter((v) => v.id !== f.id))
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                </span>
               )
             })}
             {pendingUploads.map((p) => (
@@ -308,11 +317,22 @@ export default function Composer({
               </span>
             ))}
             {urls.map((u) => (
-              <button type="button" key={u} onClick={() => setUrls((old) => old.filter((v) => v !== u))}>
-                <Link2 size={13} />
-                {new URL(u).hostname}
-                <X size={13} />
-              </button>
+              <span
+                key={u}
+                className="inline-flex max-w-full items-center gap-1 rounded-[7px] bg-accent-soft py-0.5 pr-1 pl-2 text-xs font-medium text-link"
+              >
+                <Link2 size={13} className="shrink-0" />
+                <span className="truncate">{new URL(u).hostname}</span>
+                <button
+                  type="button"
+                  className="inline-grid h-6 w-6 min-h-6 min-w-6 shrink-0 place-items-center rounded-xs bg-transparent p-0 text-link hover:bg-accent/15"
+                  aria-label={`${new URL(u).hostname} URL 제거`}
+                  title="URL 제거"
+                  onClick={() => setUrls((old) => old.filter((v) => v !== u))}
+                >
+                  <X size={13} />
+                </button>
+              </span>
             ))}
             {uploading && !pendingUploads.length && <LoaderCircle size={17} className="spin text-accent" />}
           </div>
@@ -453,7 +473,7 @@ export default function Composer({
             className="go"
             type="button"
             aria-label="탐색 계획 열기"
-            title="탐색 계획 열기"
+            title="탐색 계획 열기 (Enter · 줄바꿈 Shift+Enter)"
             disabled={uploading}
             onClick={submit}
           >
@@ -518,7 +538,8 @@ export default function Composer({
                   custom(undefined)
                 }
                 showPlan(undefined)
-                if (plan.action !== 'discuss') onStarted?.()
+                if (plan.action === 'discuss') onDiscuss?.()
+                else onStarted?.()
               }}
             />
           </Suspense>

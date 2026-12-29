@@ -73,9 +73,10 @@ import Notes, { letter } from './Notes.tsx'
 import Recovery from './Recovery.tsx'
 import { RunPanel } from './RunPanel.tsx'
 import { CandidateCard } from './workspace/CandidateCard.tsx'
-import { ConfirmModal, type CandidatePair } from './workspace/ConfirmModal.tsx'
+import { FinalizeCandidateModal, type CandidatePair } from './workspace/FinalizeCandidateModal.tsx'
 import { HistoryDrawer } from './workspace/HistoryDrawer.tsx'
 import { DiscoveryActions, WorkspaceToolbar, type View } from './workspace/WorkspaceToolbar.tsx'
+import { Drawer } from './ui/Drawer.tsx'
 import { btn, ui } from './ui/primitives.tsx'
 import { CardSkeleton } from './ui/Skeleton.tsx'
 import './workspace.css'
@@ -831,7 +832,7 @@ export default function WorkspacePage() {
               <div className="flex items-center justify-center flex-wrap gap-2 mt-2">
                 <button
                   type="button"
-                  className={btn('primary', 'sm', 'primary')}
+                  className={btn('primary', 'sm')}
                   onClick={() => {
                     right(true)
                     setTab('thread')
@@ -856,7 +857,7 @@ export default function WorkspacePage() {
             </Empty>
           ) : (
             <>
-              <div className="round-heading flex items-center justify-between flex-none min-w-0 gap-3.5 max-[780px]:gap-2 px-5 pt-3.5 pb-2.5 max-[780px]:px-3 max-[780px]:py-2 min-h-[52px] max-[780px]:min-h-[44px]">
+              <div className="round-heading flex items-center justify-between flex-none min-w-0 gap-3 max-[780px]:gap-2 px-5 pt-2.5 pb-1.5 max-[780px]:px-3 max-[780px]:py-1.5 min-h-[44px]">
                 <div className="flex items-center gap-2 max-[780px]:gap-1.5 min-w-0">
                   {single && list.length > 1 && (
                     <button
@@ -1238,19 +1239,11 @@ export default function WorkspacePage() {
             </>
           )}
         </main>
-        {aside && (
-          <button
-            type="button"
-            className="hidden max-[1100px]:block absolute inset-0 z-10 bg-ink/20 dark:bg-black/45"
-            aria-label="의견 닫기"
-            onClick={() => right(false)}
-          />
-        )}
         {(() => {
           const notesClass = classNames(
             'notes',
             aside &&
-              'visible flex flex-col min-w-0 min-h-0 gap-3 w-[326px] flex-none bg-panel border-l border-line p-3.5 relative max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-11 max-[1100px]:w-[min(370px,94vw)] max-[1100px]:shadow-pop',
+              'visible flex flex-col min-w-0 min-h-0 gap-3 w-[326px] flex-none bg-panel border-l border-line p-3.5 relative',
           )
           const notesInner = (
             <>
@@ -1290,14 +1283,21 @@ export default function WorkspacePage() {
                 dialogue={tab === 'thread' && !!round}
                 request={request}
                 onStarted={start}
+                onDiscuss={() => setTab('thread')}
                 openSource={openSource}
               />
             </>
           )
-          return aside && narrowNotes ? (
-            <div className={notesClass} role="dialog" aria-modal="true" aria-label="탐색 피드백">
+          return narrowNotes ? (
+            <Drawer
+              open={aside}
+              side="right"
+              title="탐색 피드백"
+              onClose={() => right(false)}
+              className="notes visible gap-3 p-3.5"
+            >
               {notesInner}
-            </div>
+            </Drawer>
           ) : (
             <aside className={notesClass} aria-label="탐색 피드백" hidden={!aside}>
               {notesInner}
@@ -1442,7 +1442,7 @@ export default function WorkspacePage() {
             </p>
             <button
               type="button"
-              className={btn('primary', 'md', 'primary')}
+              className={btn('primary', 'md')}
               disabled={launching}
               onClick={() => app.safe(rerun)}
             >
@@ -1452,7 +1452,7 @@ export default function WorkspacePage() {
         </Modal>
       )}
       {confirm && (
-        <ConfirmModal
+        <FinalizeCandidateModal
           key={confirm.c.id}
           confirm={confirm}
           state={state}

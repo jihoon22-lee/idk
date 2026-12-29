@@ -213,6 +213,20 @@ export default function Preview({
   }, [html, iteration])
 
   useEffect(() => {
+    if (!pick) return
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        picking(undefined)
+        setHoverInfo(null)
+      }
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [pick])
+
+  useEffect(() => {
     if (!customOpen) return
     function onDown(e: MouseEvent) {
       if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) setCustomOpen(false)
@@ -238,46 +252,56 @@ export default function Preview({
     onSyncStage?.(next)
   }
 
+  const isSyncedViewport = syncWidth !== undefined && syncStage !== undefined
+
   return (
     <div className="@container flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden relative">
       <div className="preview-tools flex items-center justify-between flex-none min-w-0 gap-1.5 @max-[340px]:gap-0.5 px-2.5 py-1 @max-[340px]:px-1.5 bg-soft border-b border-line">
         <div className="flex items-center gap-0.5 min-w-0">
-          {(
-            [
-              [0, Maximize2, '맞춤'],
-              [1440, Monitor, '데스크톱 1440'],
-              [768, Tablet, '태블릿 768'],
-              [390, Smartphone, '모바일 390'],
-            ] as const
-          ).map(([n, I, label]) => (
+          {!isSyncedViewport &&
+            (
+              [
+                [0, Maximize2, '맞춤'],
+                [1440, Monitor, '데스크톱 1440'],
+                [768, Tablet, '태블릿 768'],
+                [390, Smartphone, '모바일 390'],
+              ] as const
+            ).map(([n, I, label]) => (
+              <button
+                type="button"
+                key={n}
+                aria-label={label}
+                title={label}
+                aria-pressed={width === n}
+                className={toolBtn(width === n)}
+                onClick={() => {
+                  applyWidth(n)
+                  setCustomOpen(false)
+                }}
+              >
+                <I size={15} />
+              </button>
+            ))}
+          {!isSyncedViewport && (
             <button
               type="button"
-              key={n}
-              aria-label={label}
-              title={label}
-              aria-pressed={width === n}
-              className={toolBtn(width === n)}
+              aria-label="사용자 지정 너비"
+              title={isCustomWidth ? `사용자 지정 너비 (${width}px)` : '사용자 지정 너비 (320–1920px)'}
+              aria-pressed={isCustomWidth || customOpen}
+              className={classNames(toolBtn(isCustomWidth || customOpen), '@max-[360px]:hidden')}
               onClick={() => {
-                applyWidth(n)
-                setCustomOpen(false)
+                setCustomInput(String(width >= 320 && width <= 1920 ? width : 1024))
+                setCustomOpen((open) => !open)
               }}
             >
-              <I size={15} />
+              <SlidersHorizontal size={14} />
             </button>
-          ))}
-          <button
-            type="button"
-            aria-label="사용자 지정 너비"
-            title={isCustomWidth ? `사용자 지정 너비 (${width}px)` : '사용자 지정 너비 (320–1920px)'}
-            aria-pressed={isCustomWidth || customOpen}
-            className={classNames(toolBtn(isCustomWidth || customOpen), '@max-[360px]:hidden')}
-            onClick={() => {
-              setCustomInput(String(width >= 320 && width <= 1920 ? width : 1024))
-              setCustomOpen((open) => !open)
-            }}
-          >
-            <SlidersHorizontal size={14} />
-          </button>
+          )}
+          {isSyncedViewport && (
+            <span className="px-1 text-[11px] font-medium text-muted tabular-nums">
+              {width ? `${width}px` : '맞춤'}
+            </span>
+          )}
           {scale < 0.99 && (
             <span
               className="@max-[380px]:hidden ml-1 shrink-0 rounded-xs bg-inset px-1.5 py-0.5 text-[11px] font-semibold text-muted tabular-nums"

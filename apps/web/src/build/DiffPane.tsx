@@ -1,10 +1,11 @@
 import { useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Columns2, FileCode2, List } from 'lucide-react'
-import { diffWordsWithSpace, parsePatch } from 'diff'
+import { parsePatch } from 'diff'
 import { classNames } from '../common.tsx'
-import { btn, ui } from '../ui/primitives.tsx'
+import { btn, scrollBehavior, ui } from '../ui/primitives.tsx'
+import { computeInlineDiffParts, DiffInlineText, type InlineDiffPart } from '../ui/CodeDiff.tsx'
 
-type WordPart = { text: string; highlight: boolean }
+type WordPart = InlineDiffPart
 type DiffLine = { n: number; text: string; parts?: WordPart[] }
 type SplitRow = { before?: DiffLine; after?: DiffLine; same?: boolean }
 type UnifiedRow = {
@@ -41,26 +42,8 @@ function baseName(path: string) {
 }
 
 function wordParts(before: string, after: string): { beforeParts: WordPart[]; afterParts: WordPart[] } {
-  if (before.length + after.length > 2000) {
-    return {
-      beforeParts: [{ text: before, highlight: false }],
-      afterParts: [{ text: after, highlight: false }],
-    }
-  }
-  const chunks = diffWordsWithSpace(before, after)
-  const beforeParts: WordPart[] = []
-  const afterParts: WordPart[] = []
-  for (const chunk of chunks) {
-    if (chunk.removed) {
-      beforeParts.push({ text: chunk.value, highlight: true })
-    } else if (chunk.added) {
-      afterParts.push({ text: chunk.value, highlight: true })
-    } else {
-      beforeParts.push({ text: chunk.value, highlight: false })
-      afterParts.push({ text: chunk.value, highlight: false })
-    }
-  }
-  return { beforeParts, afterParts }
+  const { left, right } = computeInlineDiffParts(before, after, 0)
+  return { beforeParts: left, afterParts: right }
 }
 
 function parseFiles(text: string): { files: FileSection[]; truncatedNotice?: string } {
@@ -177,23 +160,12 @@ function HighlightedText({
   parts?: WordPart[]
   tone: 'add' | 'del' | 'same'
 }) {
-  if (!parts || tone === 'same') return <>{text || ' '}</>
-  const markClass =
-    tone === 'add' ? 'bg-good/25 dark:bg-good/35 rounded-[2px]' : 'bg-error/25 dark:bg-error/35 rounded-[2px]'
   return (
-    <>
-      {parts.length
-        ? parts.map((part, i) =>
-            part.highlight ? (
-              <span key={i} className={markClass}>
-                {part.text}
-              </span>
-            ) : (
-              <span key={i}>{part.text}</span>
-            ),
-          )
-        : ' '}
-    </>
+    <DiffInlineText
+      text={text}
+      parts={parts}
+      tone={tone === 'add' ? 'added' : tone === 'del' ? 'removed' : 'same'}
+    />
   )
 }
 
@@ -249,7 +221,7 @@ export default function DiffPane({ text, title }: { text: string; title: string 
       return next
     })
     requestAnimationFrame(() => {
-      sectionRefs.current.get(key)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      sectionRefs.current.get(key)?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
     })
   }
 

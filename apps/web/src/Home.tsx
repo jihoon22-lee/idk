@@ -294,41 +294,55 @@ export function Home() {
         <Composer />
       </div>
       <div className="starters mx-auto mt-5 grid max-w-[300px] grid-cols-2 gap-2 min-[521px]:flex min-[521px]:max-w-none min-[521px]:flex-wrap min-[521px]:items-center min-[521px]:justify-center min-[521px]:gap-2.5">
-        {[
-          {
-            name: '아이디어 찾기',
-            prompt: '새로운 아이디어를 찾고 있어요. 해결하고 싶은 문제는 ',
-            icon: <LightbulbIcon size={15} />,
-          },
-          {
-            name: '제품 기획',
-            prompt: '다음 제품의 첫 사용 경험과 핵심 기능을 기획해 줘. ',
-            icon: <FileOutline size={15} />,
-          },
-          {
-            name: 'UI·UX 디자인',
-            prompt: '직접 조작해 볼 수 있는 화면을 디자인해 줘. ',
-            icon: <LayoutIcon size={15} />,
-          },
-          {
-            name: '글쓰기',
-            prompt: '같은 내용으로 서로 다른 분위기의 글을 써 줘. ',
-            icon: <PenOutline size={15} />,
-          },
-        ].map((item) => (
-          <button
-            type="button"
-            key={item.name}
-            className="flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-edge bg-panel px-3 py-1.5 text-xs font-medium text-body transition-colors hover:border-accent-edge hover:bg-accent-soft hover:text-link sm:px-3.5 sm:py-2 sm:text-[13px]"
-            onClick={() => {
-              app.setDraft(item.prompt + app.draft)
-              document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()
-            }}
-          >
-            {item.icon}
-            {item.name}
-          </button>
-        ))}
+        {(() => {
+          const starterItems = [
+            {
+              name: '아이디어 찾기',
+              prompt: '새로운 아이디어를 찾고 있어요. 해결하고 싶은 문제는 ',
+              icon: <LightbulbIcon size={15} />,
+            },
+            {
+              name: '제품 기획',
+              prompt: '다음 제품의 첫 사용 경험과 핵심 기능을 기획해 줘. ',
+              icon: <FileOutline size={15} />,
+            },
+            {
+              name: 'UI·UX 디자인',
+              prompt: '직접 조작해 볼 수 있는 화면을 디자인해 줘. ',
+              icon: <LayoutIcon size={15} />,
+            },
+            {
+              name: '글쓰기',
+              prompt: '같은 내용으로 서로 다른 분위기의 글을 써 줘. ',
+              icon: <PenOutline size={15} />,
+            },
+          ]
+          return starterItems.map((item) => {
+            const active = app.draft.startsWith(item.prompt)
+            return (
+              <button
+                type="button"
+                key={item.name}
+                aria-pressed={active}
+                className={classNames(
+                  'flex min-h-9 items-center justify-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors sm:px-3.5 sm:py-2 sm:text-[13px]',
+                  active
+                    ? 'border-accent bg-accent-soft text-link font-semibold'
+                    : 'border-edge bg-panel text-body hover:border-accent-edge hover:bg-accent-soft hover:text-link',
+                )}
+                onClick={() => {
+                  const matched = starterItems.find((s) => app.draft.startsWith(s.prompt))
+                  const body = matched ? app.draft.slice(matched.prompt.length) : app.draft
+                  app.setDraft(active ? body : item.prompt + body)
+                  document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()
+                }}
+              >
+                {item.icon}
+                {item.name}
+              </button>
+            )
+          })
+        })()}
         <button
           type="button"
           className="col-span-2 flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-accent-edge/60 bg-accent-soft px-3.5 py-2 text-xs font-semibold text-link transition-colors hover:border-accent-edge hover:bg-accent-soft/80 sm:text-[13px] min-[521px]:col-span-1"

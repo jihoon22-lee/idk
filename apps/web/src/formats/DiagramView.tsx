@@ -324,12 +324,7 @@ function DiagramCodeEditor({
               닫기
             </button>
             {onSave && (
-              <button
-                type="button"
-                className={btn('primary', 'sm', 'primary')}
-                disabled={!code.trim()}
-                onClick={commit}
-              >
+              <button type="button" className={btn('primary', 'sm')} disabled={!code.trim()} onClick={commit}>
                 새 버전으로 저장
               </button>
             )}

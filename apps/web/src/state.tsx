@@ -430,7 +430,10 @@ export function useWorkbench() {
   const receive = useCallback(
     (job: api.RunUpdate) => {
       if (job.projectId !== current.current?.id) return
-      if (!isActive(job)) streams.clear(job.id)
+      if (!isActive(job)) {
+        streams.clear(job.id)
+        watchedIds.current.delete(job.id)
+      }
       setJobs((list) => api.mergeUpdate(list, job))
     },
     [streams],
@@ -479,9 +482,14 @@ export function useWorkbench() {
     for (const id of activeIds) watchedIds.current.add(id)
     if (projectWatcher.current?.projectId !== projectId) {
       projectWatcher.current?.close()
-      const handle = api.watchProject(projectId, receive, (delta) => {
-        if (current.current?.id === projectId) streams.append(delta)
-      })
+      const handle = api.watchProject(
+        projectId,
+        receive,
+        (delta) => {
+          if (current.current?.id === projectId) streams.append(delta)
+        },
+        [...activeIds],
+      )
       projectWatcher.current = { projectId, ...handle }
     }
   }, [jobs, receive, signed, streams])
@@ -496,8 +504,14 @@ export function useWorkbench() {
       try {
         const w = projectWatcher.current
         const healthy = !!(w && w.projectId === current.current?.id && w.healthy())
-        if (healthy) return
-        const active = activeJobs.current.filter((j) => isActive(j))
+        const nowMs = Date.now()
+        const active = activeJobs.current.filter((j) => {
+          if (!isActive(j)) return false
+          if (!healthy) return true
+          // Even when the multiplexed SSE stream is healthy (e.g. another sibling run is streaming),
+          // poll any individual run that has not updated for >6s so a missed pre-connect completion recovers quickly.
+          return nowMs - Date.parse(j.updatedAt) > 6_000
+        })
         for (let i = 0; i < active.length; i += 2) {
           if (current.current?.id !== active[i].projectId) break
           await Promise.all(
@@ -512,7 +526,7 @@ export function useWorkbench() {
       } finally {
         pending = false
       }
-    }, 8500)
+    }, 5_000)
     return () => clearInterval(timer)
   }, [hasActiveJobs, receive])
 

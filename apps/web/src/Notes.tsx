@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Check, ArrowRight, Pin, X, Plus, Ban, Pencil, RotateCcw } from 'lucide-react'
+import { Check, ArrowRight, Pin, X, Plus, Ban, Pencil, RotateCcw, BookmarkPlus } from 'lucide-react'
 import { actions, formats, isActive, type Round } from '@idk/contracts'
 import {
   uid,
@@ -501,7 +501,7 @@ export default function Notes({
                               title="개인 선호로 저장"
                               onClick={() => remember(rawValue)}
                             >
-                              <Plus size={14} />
+                              <BookmarkPlus size={14} />
                             </button>
                           )}
                           <button

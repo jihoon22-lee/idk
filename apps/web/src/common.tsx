@@ -58,6 +58,7 @@ export function Modal({
   wide = false,
   footer,
   open = true,
+  layer = 'modal',
   contentClassName = '',
   bodyClassName = '',
   descriptionClassName = '',
@@ -69,11 +70,13 @@ export function Modal({
   wide?: boolean
   footer?: ReactNode
   open?: boolean
+  layer?: 'modal' | 'confirm'
   contentClassName?: string
   bodyClassName?: string
   descriptionClassName?: string
 }) {
   const descId = useId()
+  const layerCls = layer === 'confirm' && 'modal-layer-confirm'
   return (
     <Dialog.Root
       open={open}
@@ -82,12 +85,12 @@ export function Modal({
       }}
     >
       <Dialog.Portal forceMount>
-        {open && <Dialog.Overlay className="modal-overlay" />}
+        {open && <Dialog.Overlay className={classNames('modal-overlay', layerCls)} />}
         <Dialog.Content
           forceMount
           hidden={!open}
           style={open ? undefined : { display: 'none' }}
-          className={classNames('modal', wide && 'wide', contentClassName)}
+          className={classNames('modal', wide && 'wide', layerCls, contentClassName)}
           aria-describedby={description ? descId : undefined}
           onEscapeKeyDown={!open ? (e) => e.preventDefault() : undefined}
           onPointerDownOutside={!open ? (e) => e.preventDefault() : undefined}

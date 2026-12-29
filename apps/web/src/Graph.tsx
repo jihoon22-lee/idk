@@ -388,6 +388,19 @@ export default function Graph({
     return () => cancelAnimationFrame(frame)
   }, [target?.id, needle, index, narrowed, mode])
 
+  useEffect(() => {
+    if (!inspectedId) return
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !document.querySelector('.modal,[role=menu]')) {
+        e.preventDefault()
+        e.stopPropagation()
+        setInspectedId(null)
+      }
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [inspectedId])
+
   function branchFrom(item: GraphItem) {
     app.safe(async () => {
       if (item.r.id !== state.active) {
@@ -523,8 +536,9 @@ export default function Graph({
           onNodeDoubleClick={(_, node) => go(String(node.data.rid), node.id)}
         >
           <Background gap={18} color="var(--idk-edge-strong)" />
-          <Controls showInteractive={false} />
+          <Controls position="top-left" showInteractive={false} />
           <MiniMap
+            position="bottom-left"
             pannable
             zoomable
             nodeStrokeWidth={2}
@@ -554,7 +568,7 @@ export default function Graph({
         {inspected && (
           <aside
             aria-label="후보 상세 미리보기"
-            className="absolute top-3 right-3 bottom-3 z-10 flex w-[min(320px,calc(100%-24px))] flex-col overflow-hidden rounded-lg border border-edge bg-panel shadow-pop animate-[idk-fade_140ms_ease-out]"
+            className="absolute top-3 right-3 bottom-3 z-10 flex w-[min(320px,calc(100%-24px))] flex-col overflow-hidden rounded-lg border border-edge bg-panel shadow-pop animate-[idk-fade_140ms_ease-out] max-[640px]:inset-x-2 max-[640px]:top-auto max-[640px]:bottom-2 max-[640px]:w-auto max-[640px]:max-h-[60%]"
           >
             <div className="flex items-start justify-between gap-2 border-b border-line px-4 py-3">
               <div className="min-w-0">
@@ -682,9 +696,28 @@ export default function Graph({
               ? target.position + '차 ' + target.letter + ' · ' + target.title
               : '모든 경로 표시'}
         </span>
-        <span className="shrink-0 tabular-nums">
-          후보 {nodes.length} · 연결 {edges.length}
-        </span>
+        <div className="flex items-center gap-3 shrink-0">
+          <span
+            className="hidden sm:inline-flex items-center gap-2.5 text-[11px] text-muted"
+            aria-hidden="true"
+          >
+            <span className="inline-flex items-center gap-1">
+              <i className="h-2.5 w-2.5 rounded-full bg-solid" />
+              현재
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <i className="h-2.5 w-2.5 rounded-full bg-accent" />
+              일치
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <i className="h-2.5 w-2.5 rounded-full bg-muted opacity-65" />
+              제외
+            </span>
+          </span>
+          <span className="tabular-nums">
+            후보 {nodes.length} · 연결 {edges.length}
+          </span>
+        </div>
       </div>
       {compareCandidate && (
         <Suspense fallback={<Busy />}>

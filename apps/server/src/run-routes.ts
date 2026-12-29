@@ -421,17 +421,6 @@ class Streams {
     }
 
     res.once('close', cleanup)
-    for (const item of initialRuns) {
-      writeSnapshot(item.run, item.stamp)
-      if (streamBus && active(item.run)) {
-        streamBus.associateProject(item.run.id, projectId)
-        for (const chunk of streamBus.replay(item.run.id, 0)) {
-          writeDelta(item.run.id, chunk)
-        }
-      }
-    }
-    if (res.destroyed || res.writableEnded) return
-
     if (streamBus) {
       unsubscribe = streamBus.subscribeProject(projectId, (runId, ev) => {
         if (res.destroyed || res.writableEnded) return
@@ -443,6 +432,20 @@ class Streams {
         }
       })
     }
+    for (const item of initialRuns) {
+      writeSnapshot(item.run, item.stamp)
+      if (streamBus && active(item.run)) {
+        streamBus.associateProject(item.run.id, projectId)
+        for (const chunk of streamBus.replay(item.run.id, 0)) {
+          writeDelta(item.run.id, chunk)
+        }
+        if (streamBus.isFinished(item.run.id)) {
+          dirtyRuns.add(item.run.id)
+        }
+      }
+    }
+    if (res.destroyed || res.writableEnded) return
+    if (dirtyRuns.size > 0) void flushDirty(false)
     scheduleSafety()
   }
 }
@@ -488,12 +491,30 @@ export function runRoutes(
     )
     if (!exists.rowCount) throw notFound()
     const compact = compactView(req.query)
-    const activeQ = await svc.sql.query(
-      `SELECT id, updated_at::text AS stamp FROM idk_runs
-       WHERE user_id=$1 AND project_id=$2 AND status IN ('queued','running')
-       ORDER BY created_at ASC`,
-      [user.id, projectId],
-    )
+    const rawIds =
+      typeof (req.query as { ids?: unknown } | undefined)?.ids === 'string'
+        ? (req.query as { ids: string }).ids.split(',')
+        : []
+    const requestedIds = [
+      ...new Set(
+        rawIds
+          .map((v) => v.trim())
+          .filter((v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)),
+      ),
+    ].slice(0, 32)
+    const activeQ = requestedIds.length
+      ? await svc.sql.query(
+          `SELECT id, updated_at::text AS stamp FROM idk_runs
+           WHERE user_id=$1 AND project_id=$2 AND (status IN ('queued','running') OR id = ANY($3::uuid[]))
+           ORDER BY created_at ASC`,
+          [user.id, projectId, requestedIds],
+        )
+      : await svc.sql.query(
+          `SELECT id, updated_at::text AS stamp FROM idk_runs
+           WHERE user_id=$1 AND project_id=$2 AND status IN ('queued','running')
+           ORDER BY created_at ASC`,
+          [user.id, projectId],
+        )
     const initialRuns: Array<{ run: Update; stamp: string }> = []
     for (const row of activeQ.rows) {
       const snap = await snapshot(svc, user.id, row.id, compact)

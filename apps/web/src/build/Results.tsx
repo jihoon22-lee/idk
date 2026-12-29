@@ -732,7 +732,7 @@ export function ApplyDialog({
           </button>
           <button
             type="button"
-            className={btn('primary', 'sm', 'primary')}
+            className={btn('primary', 'sm')}
             disabled={!confirmed || busy || !selection.length}
             onClick={() => void apply()}
           >

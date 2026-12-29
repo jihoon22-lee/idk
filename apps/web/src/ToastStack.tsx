@@ -57,19 +57,10 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: (id: strin
   return (
     <div
       className={classNames(
-        'toast pointer-events-auto flex items-center gap-2.5 rounded-[14px] py-2.5 pr-2 pl-3.5 text-sm font-medium shadow-pop animate-[idk-slide-up_180ms_ease-out]',
+        'toast pointer-events-auto relative flex w-fit max-w-full min-w-[190px] items-center justify-between gap-2.5 rounded-[14px] py-2.5 pr-2 pl-3.5 text-sm font-medium shadow-pop animate-[idk-slide-up_180ms_ease-out] max-sm:text-[13px]',
         toneClasses[item.tone],
       )}
-      style={{
-        position: 'relative',
-        left: 'auto',
-        top: 'auto',
-        bottom: 'auto',
-        transform: 'none',
-        pointerEvents: 'auto',
-      }}
-      role="status"
-      aria-live={item.tone === 'error' ? 'assertive' : 'polite'}
+      role={item.tone === 'error' ? 'alert' : 'status'}
       onMouseEnter={pause}
       onMouseLeave={resume}
       onFocus={pause}
@@ -106,15 +97,23 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: (id: strin
 
 export function ToastStack() {
   const app = useApp()
-  if (!app.toasts.length) return null
+  const politeToasts = app.toasts.filter((t) => t.tone !== 'error')
+  const errorToasts = app.toasts.filter((t) => t.tone === 'error')
   return (
     <section
-      className="pointer-events-none fixed bottom-6 left-1/2 z-[155] flex w-[min(94vw,640px)] -translate-x-1/2 flex-col items-center gap-2 max-[640px]:bottom-3.5 [.workspace:has(.pair-picker)_&]:top-2 [.workspace:has(.pair-picker)_&]:bottom-auto"
+      className="pointer-events-none fixed bottom-6 left-1/2 z-[var(--z-toast)] flex w-[min(94vw,640px)] -translate-x-1/2 flex-col items-center gap-2 max-[640px]:bottom-3.5 [.workspace:has(.pair-picker)_&]:top-2 [.workspace:has(.pair-picker)_&]:bottom-auto"
       aria-label="알림 목록"
     >
-      {app.toasts.map((item) => (
-        <ToastCard key={item.id} item={item} onDismiss={app.dismissToast} />
-      ))}
+      <div aria-live="polite" aria-atomic="false" className="flex w-full flex-col items-center gap-2">
+        {politeToasts.map((item) => (
+          <ToastCard key={item.id} item={item} onDismiss={app.dismissToast} />
+        ))}
+      </div>
+      <div aria-live="assertive" aria-atomic="false" className="flex w-full flex-col items-center gap-2">
+        {errorToasts.map((item) => (
+          <ToastCard key={item.id} item={item} onDismiss={app.dismissToast} />
+        ))}
+      </div>
     </section>
   )
 }

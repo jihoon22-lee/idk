@@ -311,7 +311,7 @@ export default function SourcePicker({
         )}
         <button
           type="button"
-          className={btn('primary', 'md', 'primary')}
+          className={btn('primary', 'md')}
           disabled={busy || !info || blocked}
           onClick={() => void apply()}
         >

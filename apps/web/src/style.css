@@ -236,11 +236,11 @@
     background: var(--idk-solid-hover);
   }
   .primary.danger-fill {
-    background: var(--idk-error);
-    color: var(--idk-dark-btn-ink);
+    background: var(--idk-error-solid);
+    color: #ffffff;
   }
   .primary.danger-fill:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--idk-error) 86%, var(--idk-ink));
+    background: color-mix(in srgb, var(--idk-error-solid) 86%, black);
   }
   .dark-button {
     background: var(--idk-dark-btn);
@@ -430,28 +430,6 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .toast {
-    position: fixed;
-    left: 50%;
-    bottom: 24px;
-    transform: translateX(-50%);
-    background: var(--idk-dark-btn);
-    color: var(--idk-dark-btn-ink);
-    padding: 10px 10px 10px 18px;
-    box-shadow: var(--idk-shadow-pop);
-    font-weight: 500;
-    font-size: 14px;
-    border-radius: 14px;
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    z-index: 155;
-    min-width: 190px;
-    justify-content: space-between;
-    max-width: min(94vw, 640px);
-    overflow-wrap: anywhere;
-    animation: idk-toast-in 180ms ease-out;
-  }
   .toast .icon-btn {
     color: inherit;
     height: 32px;
@@ -460,11 +438,6 @@
   .toast .icon-btn:hover:not(:disabled) {
     background: color-mix(in srgb, currentColor 16%, transparent);
     color: inherit;
-  }
-  [data-scheme='dark'] .toast {
-    border: 1px solid var(--idk-edge-strong);
-    background: var(--idk-panel);
-    color: var(--idk-ink);
   }
 
   /* Form controls */
@@ -568,7 +541,7 @@
     width: 36px;
     height: 20px;
     border-radius: 999px;
-    background: color-mix(in srgb, var(--idk-muted) 38%, var(--idk-surface));
+    background: var(--idk-control-edge);
     position: relative;
     flex-shrink: 0;
     transition: background-color 0.16s;
@@ -628,7 +601,7 @@
     border-radius: 14px;
     padding: 5px;
     box-shadow: var(--idk-shadow-pop);
-    z-index: 100;
+    z-index: var(--z-pop);
     font-size: 14px;
     animation: idk-fade 130ms ease-out;
   }
@@ -667,13 +640,13 @@
   .modal-overlay {
     position: fixed;
     inset: 0;
-    background: color-mix(in srgb, black 34%, transparent);
+    background: var(--idk-scrim);
     backdrop-filter: blur(4px);
-    z-index: 50;
+    z-index: var(--z-modal-overlay);
     animation: idk-fade 150ms ease-out;
   }
-  [data-scheme='dark'] .modal-overlay {
-    background: color-mix(in srgb, black 58%, transparent);
+  .modal-overlay.modal-layer-confirm {
+    z-index: calc(var(--z-confirm) - 1);
   }
   .modal {
     position: fixed;
@@ -682,7 +655,7 @@
     transform: translate(-50%, -50%);
     width: min(448px, 94vw);
     max-height: 92dvh;
-    z-index: 51;
+    z-index: var(--z-modal);
     border-radius: 20px;
     border: 1px solid var(--idk-line);
     box-shadow: var(--idk-shadow-modal);
@@ -691,6 +664,9 @@
     flex-direction: column;
     outline: none;
     animation: idk-modal-in 170ms ease-out;
+  }
+  .modal.modal-layer-confirm {
+    z-index: var(--z-confirm);
   }
   .modal.wide {
     width: min(672px, 94vw);
@@ -950,7 +926,11 @@
       font-size: 12.5px;
     }
     .model-tag {
-      display: none;
+      max-width: 112px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      padding: 0 6px;
+      font-size: 11.5px;
     }
     .go {
       width: 36px;
@@ -993,11 +973,6 @@
     }
     .search-input input {
       padding: 0;
-    }
-    .toast {
-      font-size: 13px;
-      width: max-content;
-      bottom: 14px;
     }
   }
   @media (max-width: 380px) {
@@ -1051,14 +1026,25 @@
   .composer,
   .candidate,
   .primary,
+  .secondary,
+  .dark-button,
   .icon-btn,
-  .seg > button {
+  .seg > button,
+  .modal,
+  [role='dialog'],
+  [role='switch'],
+  .graph .react-flow__node-default,
+  .graph .react-flow__controls {
     border: 1px solid ButtonText;
   }
   .seg > button[aria-pressed='true'],
+  button[aria-pressed='true'],
+  [role='tab'][aria-selected='true'],
+  [role='switch'][aria-checked='true'],
   .candidate.chosen,
   .icon-btn.active {
     outline: 2px solid Highlight;
+    outline-offset: 1px;
   }
 }
 

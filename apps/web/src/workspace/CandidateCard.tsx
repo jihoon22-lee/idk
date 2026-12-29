@@ -41,7 +41,7 @@ import Preview from '../Preview.tsx'
 import { RunPlaceholder } from '../RunPanel.tsx'
 import { useStreamForRun } from '../state/streams.tsx'
 import { btn, ui } from '../ui/primitives.tsx'
-import type { CandidatePair } from './ConfirmModal.tsx'
+import type { CandidatePair } from './FinalizeCandidateModal.tsx'
 
 const ImageView = lazy(() => import('../formats/ImageView.tsx'))
 const DiagramView = lazy(() => import('../formats/DiagramView.tsx'))

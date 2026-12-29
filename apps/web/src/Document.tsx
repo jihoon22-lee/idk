@@ -626,11 +626,7 @@ export function EditDocument({
         )}
         <div className="flex items-center justify-between gap-2">
           <span className="text-[13px] text-muted">원래 버전도 남습니다.</span>
-          <button
-            type="submit"
-            className={btn('primary', 'md', 'primary')}
-            disabled={saving || !title.trim()}
-          >
+          <button type="submit" className={btn('primary', 'md')} disabled={saving || !title.trim()}>
             새 버전으로 저장
           </button>
         </div>
