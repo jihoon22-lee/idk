@@ -325,3 +325,66 @@ test('compressed .idk.zip (v2) bundle exports with PK header and round-trips los
 
   expect(posts).toEqual([])
 })
+
+test('v0.3.0 DiagramMixer, multimodal samples, Graph multi-select bar, and format exports work cleanly', async ({
+  page: p,
+}) => {
+  const posts: string[] = []
+  p.on('request', (r) => {
+    if (r.method() !== 'GET') posts.push(r.url())
+  })
+
+  // 1) Open new free diagram sample and compose via DiagramMixer with zero model calls
+  await p.goto('/#guest/arch')
+  await expect(p.locator('.candidate')).toHaveCount(3)
+  await expect(
+    p.locator('.candidate').first().frameLocator('iframe[data-testid="diagram-frame"]').locator('svg'),
+  ).toBeVisible()
+
+  await button(p, '직접 조합').click()
+  const mixer = modal(p)
+  await expect(mixer.getByRole('heading', { name: '다이어그램 조합' })).toBeVisible()
+  const blocksRegion = mixer.getByRole('region', { name: '원문 다이어그램 블록' })
+  await blocksRegion.getByRole('button', { name: /A 전체로 시작/ }).click()
+  await button(blocksRegion, 'B').click()
+  await blocksRegion.locator('button:not([aria-pressed])').nth(1).click()
+  await button(mixer, '새 다이어그램 만들기').click()
+  await expect(mixer).toHaveCount(0)
+  await expect(p.locator('.round-number')).toContainText('2차')
+  await expect(p.locator('.candidate')).toHaveCount(1)
+
+  // 2) Graph multi-select toggle buttons & floating batch action bar
+  await button(p, '탐색 지도').click()
+  const graph = p.getByRole('region', { name: '탐색 지도' })
+  await expect(graph).toBeVisible()
+  const checks = graph.locator('button[aria-label*="다중 선택"]')
+  await expect(checks).toHaveCount(4)
+  await checks.nth(0).click()
+  await checks.nth(1).click()
+  const bar = graph.getByRole('toolbar', { name: '선택한 후보 일괄 작업' })
+  await expect(bar).toContainText('2개 선택됨')
+  await expect(button(bar, '둘씩 고르기')).toBeVisible()
+  await expect(button(bar, '직접 조합')).toBeVisible()
+  await expect(button(bar, '버전 비교')).toBeVisible()
+
+  // 3) Free poster image sample supports wipe compare modal
+  await p.goto('/#guest/poster')
+  await expect(p.locator('.candidate')).toHaveCount(3)
+  await button(p, '와이프 비교').click()
+  const wipe = modal(p)
+  await expect(wipe.getByRole('heading', { name: '이미지 와이프 비교' })).toBeVisible()
+  await p.keyboard.press('Escape')
+
+  // 4) Table CSV export menu item works on guest decision sample
+  await p.goto('/#guest/select')
+  await expect(p.locator('.candidate')).toHaveCount(3)
+  await p
+    .locator('.candidate')
+    .first()
+    .getByRole('button', { name: /내보내기/ })
+    .click()
+  await expect(p.getByRole('menuitem', { name: 'CSV 표 (.csv)' })).toBeVisible()
+  await p.keyboard.press('Escape')
+
+  expect(posts).toEqual([])
+})

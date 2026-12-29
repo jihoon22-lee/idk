@@ -80,10 +80,11 @@ NODE_ENV=production pnpm start
 도메인에 TLS를 설정한 리버스 프록시 뒤에 서버를 둔다. `IDK_ORIGIN`은 브라우저에서 사용하는 정확한 주소(예시 `https://idk.example.net`)로 지정한다. 경로나 쿼리를 넣지 않는다.
 
 - `Host`와 `Origin`을 유지하고 `/api/runner/socket`의 WebSocket 업그레이드와 `Authorization`을 전달한다.
-- `/api/runs/*/events`는 PostgreSQL `LISTEN/NOTIFY` 기반 실시간 토큰·추론 델타를 전달하는 SSE다. 프록시 버퍼링과 캐시를 끄고 유휴 시간 제한을 1분 이상으로 둔다. 일반 요청은 6 MiB 파일에 multipart 헤더가 더해질 수 있다. 본문 한도를 설정한다면 이 여유분도 포함한다.
+- `/api/runs/*/events`와 `/api/projects/*/runs/events`는 PostgreSQL `LISTEN/NOTIFY` 기반 실시간 토큰·추론 델타를 전달하는 SSE다. 프록시 버퍼링과 캐시를 끄고 유휴 시간 제한을 1분 이상으로 둔다. 일반 요청은 6 MiB 파일에 multipart 헤더가 더해질 수 있다. 본문 한도를 설정한다면 이 여유분도 포함한다.
+- `/api/metrics`는 Prometheus 형식의 서버·DB 풀·`StreamBus`·작업 큐 지표를 제공한다. 공개 모드에서는 최소 16바이트의 `IDK_METRICS_TOKEN`을 설정하고 `Authorization: Bearer <token>`으로만 수집한다.
 - 외부의 임의 요청이 전달한 프록시 헤더는 신뢰하지 않는다. 실제 운영 프록시 홉 수(`1..64`) 또는 IP/CIDR 목록만 `IDK_TRUST_PROXY`에 명시하고, 프록시가 클라이언트 주소를 다시 쓰도록 설정한다. Pino 구조화 로그 수준은 `IDK_LOG_LEVEL`로, DB 연결 풀 상한은 `IDK_DB_POOL_MAX`로 조정할 수 있다. 세션 쿠키, 인증 헤더와 OAuth 콜백 쿼리를 접근 로그에 기록하지 않는다.
 - 공개판은 별도 PostgreSQL과 영속 저장소를 준비하고 `IDK_MODE=public`, HTTPS `IDK_ORIGIN`, 임의로 생성한 32바이트 이상의 `IDK_SECRET`을 설정한다. 개인용 관리자 설정은 제거한다. 운영자의 일반 모델 키와 로컬 프로젝트 디렉터리를 넣지 않는다. 사용자는 자신의 OpenRouter 연결이나 개인 실행기를 사용한다.
-- 현재 공개판 구성은 단일 서버 프로세스를 기준으로 한다. 실행기 연결과 일부 요청 제한은 프로세스에 종속된다. 이메일 소유 확인, 비밀번호 복구, 데이터 보존 정책, 계정별 운영 지원, 실서비스 부하 검증은 별도로 마련해야 한다. 이 저장소에서 공개 배포나 유료 공급자 검증을 자동 실행하지 않는다.
+- 다중 서버 인스턴스 구성에서는 PostgreSQL `LISTEN/NOTIFY`로 실시간 스트림 델타, 실행 취소·웨이크, 실행기·세션 폐기를 노드 간 동기화한다. 단, WebSocket 세션 친화성(sticky routing)과 공용 요청 제한은 앞단 프록시에서 함께 구성한다. 이메일 소유 확인, 비밀번호 복구, 데이터 보존 정책, 계정별 운영 지원, 실서비스 부하 검증은 별도로 마련해야 한다. 이 저장소에서 공개 배포나 유료 공급자 검증을 자동 실행하지 않는다.
 
 ### 공개 모드 Compose 예시
 

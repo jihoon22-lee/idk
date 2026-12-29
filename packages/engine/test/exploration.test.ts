@@ -1103,7 +1103,7 @@ test('runtime supports native web search citations, search query composition, an
       IDK_EXECUTION_DIR: join(root, 'jobs'),
       OPENAI_API_KEY: 'fixture-key',
       IDK_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
-      IDK_OPENAI_MODELS: 'gpt-4.1-mini',
+      IDK_OPENAI_MODELS: 'gpt-4.1-mini,gpt-image-1',
       IDK_COMPATIBLE_BASE_URL: 'http://127.0.0.1:1/v1',
       IDK_COMPATIBLE_MODELS: 'local-text',
     },
@@ -1198,8 +1198,9 @@ test('runtime supports native web search citations, search query composition, an
   assert.equal(searchOut.artifact?.sources[0].url, 'https://example.org/native-doc')
   assert.match(searchOut.artifact?.markdown ?? '', /https:\/\/example\.org\/native-doc/)
 
-  // 2. Image format on image-capable OpenAI invokes /images/generations and populates artifact.media
-  const imgGen = createRound(empty({ ...defaultSettings(), route: oaiRoute }), {
+  // 2. Image format on image-capable OpenAI image model invokes /images/generations and populates artifact.media
+  const oaiImageRoute: Route = { provider: 'openai', model: 'gpt-image-1', via: 'server' }
+  const imgGen = createRound(empty({ ...defaultSettings(), route: oaiImageRoute }), {
     action: 'new',
     format: 'image',
     text: '커피 브랜드 포스터 이미지 생성',

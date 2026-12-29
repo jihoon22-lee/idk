@@ -1,5 +1,6 @@
 import { RELEASE, VERSION } from '@idk/contracts'
 import { usageRoutes } from './usage.ts'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import Fastify from 'fastify'
@@ -242,7 +243,90 @@ export async function createServer(options: ServerOptions) {
         app.log.warn({ err: errorDetails(err) }, 'idk: readiness check failed')
         return reply.code(503).send({ ok: false, error: 'unavailable' })
       }
-      return { ok: true, release: RELEASE, protocol: VERSION }
+      return {
+        ok: true,
+        release: RELEASE,
+        protocol: VERSION,
+        streamBus: { listening: streamBus.isListening() },
+        db: {
+          total: pool.totalCount,
+          idle: pool.idleCount,
+          waiting: pool.waitingCount,
+        },
+      }
+    })
+    app.get('/api/metrics', async (req, reply) => {
+      let authorized = false
+      if (cfg.metricsToken) {
+        const header = typeof req.headers.authorization === 'string' ? req.headers.authorization : ''
+        const m = /^Bearer\s+(.+)$/i.exec(header.trim())
+        if (m?.[1]) {
+          const expected = createHash('sha256').update(cfg.metricsToken).digest()
+          const actual = createHash('sha256').update(m[1]).digest()
+          authorized = timingSafeEqual(expected, actual)
+        }
+      }
+      if (!authorized && cfg.mode === 'self') {
+        await auth.requireUser(req)
+        authorized = true
+      }
+      if (!authorized) {
+        return reply.code(401).send({ error: '인증이 필요합니다.', code: 'UNAUTHORIZED' })
+      }
+      const bus = streamBus.stats()
+      const mem = process.memoryUsage()
+      const counts = new Map<string, number>([
+        ['queued', 0],
+        ['running', 0],
+        ['succeeded', 0],
+        ['failed', 0],
+        ['cancelled', 0],
+      ])
+      const rows = await pool.query<{ status: string; count: string }>(
+        'SELECT status, count(*)::text AS count FROM idk_runs GROUP BY status',
+      )
+      for (const row of rows.rows) {
+        if (counts.has(row.status)) counts.set(row.status, Number(row.count) || 0)
+      }
+      const lines = [
+        '# HELP idk_up Whether the idk server process is running.',
+        '# TYPE idk_up gauge',
+        'idk_up 1',
+        '# HELP idk_draining Whether the server is draining before shutdown.',
+        '# TYPE idk_draining gauge',
+        `idk_draining ${draining ? 1 : 0}`,
+        '# HELP idk_db_pool_total Total connections in the PostgreSQL pool.',
+        '# TYPE idk_db_pool_total gauge',
+        `idk_db_pool_total ${pool.totalCount}`,
+        '# HELP idk_db_pool_idle Idle connections in the PostgreSQL pool.',
+        '# TYPE idk_db_pool_idle gauge',
+        `idk_db_pool_idle ${pool.idleCount}`,
+        '# HELP idk_db_pool_waiting Clients waiting for a PostgreSQL pool connection.',
+        '# TYPE idk_db_pool_waiting gauge',
+        `idk_db_pool_waiting ${pool.waitingCount}`,
+        '# HELP idk_stream_bus_listening Whether PostgreSQL LISTEN is active on StreamBus.',
+        '# TYPE idk_stream_bus_listening gauge',
+        `idk_stream_bus_listening ${bus.listening ? 1 : 0}`,
+        '# HELP idk_stream_bus_buffers Active in-memory run ring buffers.',
+        '# TYPE idk_stream_bus_buffers gauge',
+        `idk_stream_bus_buffers ${bus.activeBuffers}`,
+        '# HELP idk_stream_bus_subscribers Active SSE subscribers on this server instance.',
+        '# TYPE idk_stream_bus_subscribers gauge',
+        `idk_stream_bus_subscribers ${bus.runSubscribers + bus.projectSubscribers}`,
+        '# HELP idk_stream_bus_pending_notifies In-flight pg_notify queries.',
+        '# TYPE idk_stream_bus_pending_notifies gauge',
+        `idk_stream_bus_pending_notifies ${bus.pendingNotifies}`,
+        '# HELP idk_runs_status_total Total runs by status in PostgreSQL.',
+        '# TYPE idk_runs_status_total gauge',
+        ...[...counts.entries()].map(([status, n]) => `idk_runs_status_total{status="${status}"} ${n}`),
+        '# HELP idk_process_resident_memory_bytes Process RSS in bytes.',
+        '# TYPE idk_process_resident_memory_bytes gauge',
+        `idk_process_resident_memory_bytes ${mem.rss}`,
+        '# HELP idk_process_uptime_seconds Process uptime in seconds.',
+        '# TYPE idk_process_uptime_seconds gauge',
+        `idk_process_uptime_seconds ${Math.floor(process.uptime())}`,
+      ]
+      return reply.type('text/plain; version=0.0.4; charset=utf-8').send(lines.join('\n') + '\n')
     })
     await auth.routes(app, streamBus)
     usageRoutes(app, services, cfg.quotas)

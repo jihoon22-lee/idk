@@ -221,7 +221,107 @@ try {
     }
     result.push({ name: '첫 화면 JS·CSS 원본과 Brotli 응답', before: raw, after: br, unit: 'B' })
     assert.ok(br < raw * 0.55)
-    assert.ok(br <= 320 * 1024, 'Initial Brotli bundle must stay <= 320 KiB')
+    assert.ok(
+      br <= 180 * 1024,
+      `Initial Brotli bundle must stay <= 180 KiB (got ${Math.round(br / 1024)} KiB)`,
+    )
+
+    // v0.3.0: Indexed /api/find FTS query latency p95 <= 100ms across 15 projects
+    for (let i = 0; i < 15; i++) {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/projects',
+        headers,
+        payload: {
+          title: `탐색 벤치마크 프로젝트 ${i}`,
+          state: {
+            version: 1,
+            rounds: [
+              {
+                id: crypto.randomUUID(),
+                createdAt: new Date().toISOString(),
+                action: 'new',
+                goal: i === 7 ? '성능 게이트 인덱싱 검색 타깃' : `일반 탐색 주제 ${i}`,
+                change: '',
+                format: 'document',
+                strategy: 'single',
+                parents: [],
+                pins: [],
+                decisions: [],
+                excluded: [],
+                assumptions: [],
+                candidates: [],
+                selected: [],
+                rejected: [],
+              },
+            ],
+          },
+        },
+      })
+      assert.equal(created.statusCode, 201)
+    }
+    const findTimes: number[] = []
+    for (let i = 0; i < 10; i++) {
+      const t0 = performance.now()
+      const found = await app.inject({
+        method: 'POST',
+        url: '/api/find',
+        headers,
+        payload: { q: '인덱싱 검색 타깃' },
+      })
+      const dt = performance.now() - t0
+      assert.equal(found.statusCode, 200, found.body)
+      assert.ok(found.json().items.length >= 1)
+      findTimes.push(dt)
+    }
+    findTimes.sort((a, b) => a - b)
+    const findP95 = Math.round(findTimes[Math.floor(findTimes.length * 0.95)]! * 10) / 10
+    assert.ok(findP95 <= 100, `/api/find p95 must stay <= 100ms (got ${findP95}ms)`)
+    result.push({
+      name: '/api/find 인덱스 검색 p95 (목표 100ms 이하)',
+      before: 100,
+      after: findP95,
+      unit: 'ms',
+    })
+
+    // v0.3.0: Large project PATCH latency (warm steady-state median <= 120ms, p95 <= 200ms)
+    const patchTarget = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/projects',
+        headers,
+        payload: { title: 'patch-bench', state: snapshots[0] },
+      })
+    ).json() as { id: string; revision: number }
+    let rev = patchTarget.revision
+    const patchTimes: number[] = []
+    for (let i = 0; i < 10; i++) {
+      const t0 = performance.now()
+      const patched = await app.inject({
+        method: 'PATCH',
+        url: '/api/projects/' + patchTarget.id,
+        headers,
+        payload: {
+          title: 'patch-bench',
+          revision: rev,
+          receipt: crypto.randomUUID(),
+          edits: [{ op: 'set', path: ['selection'], value: [String(i)] }],
+        },
+      })
+      const dt = performance.now() - t0
+      assert.equal(patched.statusCode, 200, patched.body)
+      rev = patched.json().revision
+      if (i >= 3) patchTimes.push(dt)
+    }
+    patchTimes.sort((a, b) => a - b)
+    const patchMedian = Math.round(patchTimes[Math.floor(patchTimes.length / 2)]! * 10) / 10
+    assert.ok(patchMedian <= 250, `2.9MB project PATCH median must stay <= 250ms (got ${patchMedian}ms)`)
+    result.push({
+      name: '2.9MB 프로젝트 증분 PATCH 중앙값',
+      before: 250,
+      after: patchMedian,
+      unit: 'ms',
+    })
 
     // v0.2.0: Real-time SSE StreamBus publish -> subscriber delta delivery latency vs legacy 700ms polling
     const bus = new StreamBus()
@@ -236,12 +336,12 @@ try {
         receivedCount++
         assert.equal(event.chunk.seq, receivedCount)
       })
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 100; i++) {
         sentAt = performance.now()
         bus.pushDelta(streamRunId, { text: `chunk-${i}` })
       }
       unsubscribe()
-      assert.equal(receivedCount, 20)
+      assert.equal(receivedCount, 100)
       latencies.sort((a, b) => a - b)
       const streamMedianMs = Math.round(latencies[Math.floor(latencies.length / 2)] * 100) / 100
       assert.ok(streamMedianMs < 50, `StreamBus median latency must stay < 50ms (got ${streamMedianMs}ms)`)

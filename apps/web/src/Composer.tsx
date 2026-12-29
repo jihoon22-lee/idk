@@ -71,19 +71,21 @@ const supported =
 // closes over its original key even after navigating to another round.
 function useRoundField<T>(key: string, initial: T) {
   const [values, store] = useState(() => new Map<string, T>())
+  const initialRef = useRef(initial)
+  initialRef.current = initial
   const get = (map: Map<string, T>) => (map.has(key) ? map.get(key)! : initial)
   const set = useCallback(
     (change: T | ((previous: T) => T)) => {
       store((old) => {
-        const cur = old.has(key) ? old.get(key)! : initial
+        const cur = old.has(key) ? old.get(key)! : initialRef.current
         const next = typeof change === 'function' ? (change as (v: T) => T)(cur) : change
         const map = new Map(old)
-        if (next === initial || (Array.isArray(next) && !next.length)) map.delete(key)
+        if (next === initialRef.current || (Array.isArray(next) && !next.length)) map.delete(key)
         else map.set(key, next)
         return map
       })
     },
-    [key, initial],
+    [key],
   )
   return [get(values), set] as const
 }
@@ -169,8 +171,10 @@ export default function Composer({
       showPlan(request)
     }
   }, [request])
+  const lastPulseRef = useRef(app.homePulse)
   useEffect(() => {
-    if (!nested && app.homePulse) {
+    if (!nested && app.homePulse && app.homePulse !== lastPulseRef.current) {
+      lastPulseRef.current = app.homePulse
       area.current?.focus()
       setKind(undefined)
       for (const u of thumbUrlsRef.current) URL.revokeObjectURL(u)

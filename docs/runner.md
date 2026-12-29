@@ -5,10 +5,10 @@
 Linux x64에서 실행기 파일과 매니페스트 및 체크섬을 같은 폴더에 둔다. 설치하려는 파일의 체크섬을 확인한 뒤 비어 있는 폴더에 압축을 푼다.
 
 ```bash
-grep '  idk-runner-0.1.0-linux-x64.tar.gz$' idk-0.1.0-SHA256SUMS | sha256sum --check -
-mkdir -m 700 ./idk-0.1.0
-tar -xzf idk-runner-0.1.0-linux-x64.tar.gz -C ./idk-0.1.0
-cd ./idk-0.1.0/idk-runner
+grep '  idk-runner-0.3.0-linux-x64.tar.gz$' idk-0.3.0-SHA256SUMS | sha256sum --check -
+mkdir -m 700 ./idk-0.3.0
+tar -xzf idk-runner-0.3.0-linux-x64.tar.gz -C ./idk-0.3.0
+cd ./idk-0.3.0/idk-runner
 ```
 
 소스 저장소에서 실행할 때는 보관 파일 대신 저장소 루트에서 `pnpm install --frozen-lockfile`을 실행하고 아래의 `node --import tsx src/main.ts`를 `pnpm runner`로 바꾼다.

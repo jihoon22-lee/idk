@@ -119,6 +119,20 @@ export class StreamBus {
     return !this.closed && Boolean(this.client)
   }
 
+  stats() {
+    let runSubscribers = 0
+    for (const set of this.subscribers.values()) runSubscribers += set.size
+    let projectSubscribers = 0
+    for (const set of this.projectSubscribers.values()) projectSubscribers += set.size
+    return {
+      listening: this.isListening(),
+      activeBuffers: this.buffers.size,
+      runSubscribers,
+      projectSubscribers,
+      pendingNotifies: this.pendingNotifies.size,
+    }
+  }
+
   associateProject(runId: string, projectId: string) {
     this.runProjects.set(runId, projectId)
     const buf = this.buffers.get(runId)

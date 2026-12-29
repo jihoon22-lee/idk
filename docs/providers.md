@@ -33,7 +33,8 @@ export IDK_COMPATIBLE_MODELS=local-model
 - 호환 서버는 `/chat/completions`를 지원해야 한다. 요청은 스트리밍과 사용량 반환을 요청한다(`IDK_COMPATIBLE_STREAM_OPTIONS=0`으로 `stream_options` 비활성 가능). SSE의 완료 이벤트 또는 완결된 JSON 응답을 확인한다.
 - OpenAI, Anthropic, Gemini도 `IDK_<ID 대문자>_BASE_URL`로 직접 관리하는 API의 버전 경로까지 지정할 수 있다. 지정한 주소로 해당 키가 전송된다. OpenRouter는 공식 주소만 사용한다.
 - 기본적으로 HTTPS와 로컬 루프백의 HTTP만 허용한다. 직접 관리하는 격리망에서만 `IDK_TRUST_HTTP_BACKEND=1`로 평문 API를 허용할 수 있다. 연결 정보가 노출될 수 있다.
-- 직접 API는 실시간 토큰·추론 델타 스트리밍, 프롬프트 프리픽스 캐싱(`cachePrefix`/`cacheKey`)과 구조화 출력(`structuredOutput`)을 지원한다. `openai`, `anthropic`, `gemini`는 사용자가 검색을 켤 때 네이티브 웹 검색을 사용할 수 있으며, 지원 모델(`gpt-image-1` 등)은 `image` 포맷 이미지 생성을 지원한다.
+- 직접 API는 실시간 토큰·추론 델타 스트리밍, 프롬프트 프리픽스 캐싱(`cachePrefix`/`cacheKey`)과 구조화 출력(`structuredOutput`)을 지원한다. `openai`, `anthropic`, `gemini`는 사용자가 검색을 켤 때 네이티브 웹 검색을 사용할 수 있으며, `image` 포맷 생성은 모델별 `supportsImageModel` 지원 여부를 사전 검사한다(미지원 모델은 안내와 함께 Markdown 프롬프트 폴백 제공).
+- 설정 화면의 연결 점검 버튼(`/api/providers/probe`)은 토큰을 소비하지 않고 API 연결 설정 또는 실행기 하네스 핸드셰이크를 비과금으로 확인한다.
 - 타임아웃은 `IDK_PROVIDER_TIMEOUT_MS`(전체 상한, 기본 180000), `IDK_PROVIDER_TTFB_TIMEOUT_MS`(첫 바이트 대기, 기본 30000), `IDK_PROVIDER_IDLE_TIMEOUT_MS`(스트림 유휴, 기본 45000)로 조절한다. 작업별 시간 한도가 더 짧으면 먼저 적용한다.
 - 입력·출력 단가는 100만 토큰당 미국 달러이며 출처(`source: env | catalog | builtin`)를 구분한다. 환경변수 지정(`IDK_<ID 대문자>_PRICING`, 예: `IDK_COMPATIBLE_PRICING='{"local-model":{"input":0.5,"output":1.8}}'`)이 최우선이며, 공식 기본 주소 연결에는 내장 기준 단가(`IDK_BUILTIN_PRICING=0`으로 비활성, `1`로 강제 활성)와 5분 캐시 동적 카탈로그 조회를 활용한다. 알 수 없는 모델의 단가는 임의로 추정하지 않으며 0으로 채우지 않는다. 실제 공급자 과금에는 캐시, 부가 요청, 모델별 청구 방식 등이 반영될 수 있다.
 

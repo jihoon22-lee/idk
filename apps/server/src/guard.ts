@@ -115,7 +115,13 @@ export function guard(app: FastifyInstance, cfg: ServerConfig) {
       .header('Cache-Control', noTransform ? 'private, no-store, no-transform' : 'private, no-store')
     if (https) reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
     if (!frame) reply.header('X-Frame-Options', 'DENY').header('Content-Security-Policy', csp)
-    if (!host || (!hosts.has(host.toLowerCase()) && route !== '/api/health' && route !== '/api/ready')) {
+    if (
+      !host ||
+      (!hosts.has(host.toLowerCase()) &&
+        route !== '/api/health' &&
+        route !== '/api/ready' &&
+        !(route === '/api/metrics' && cfg.metricsToken))
+    ) {
       throw new ApiError(403, 'HOST', '서버의 IDK_ORIGIN 설정과 요청 주소가 다릅니다.')
     }
     // Machine runners use an authenticated upgrade with no web origin. Browser

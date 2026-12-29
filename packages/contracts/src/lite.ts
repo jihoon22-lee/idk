@@ -65,7 +65,7 @@ export type {
 import type { ExecutionRequest, Job, Workspace } from './index.ts'
 
 // A release can change without requiring a new runner wire protocol.
-export const RELEASE = '0.2.0'
+export const RELEASE = '0.3.0'
 export const VERSION = 1 as const
 export const WIRE_VERSION = VERSION
 export const STATE_VERSION = 1 as const

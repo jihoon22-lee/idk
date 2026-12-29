@@ -296,7 +296,10 @@ function Gallery({ all = false }: { all?: boolean }) {
             onClick={() => app.safe(() => app.openExample(s))}
             key={s.id}
           >
-            <div className="cover-box relative isolate overflow-hidden rounded-[15px] [container-type:inline-size] after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-black/5 after:ring-inset">
+            <div
+              aria-hidden="true"
+              className="cover-box relative isolate overflow-hidden rounded-[15px] [container-type:inline-size] [forced-color-adjust:none] after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-black/5 after:ring-inset"
+            >
               <Cover id={s.id} />
               <span className="absolute right-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full bg-panel px-2.5 py-1.5 text-[11px] font-semibold text-ink opacity-0 shadow-pop transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100">
                 <Play size={12} fill="currentColor" />

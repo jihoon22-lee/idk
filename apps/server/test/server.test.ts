@@ -1409,6 +1409,7 @@ test('usage is owner-only, counts daily reservations and distinguishes unknown c
       reportedCost: 2,
       input: 19,
       output: 8,
+      cachedInput: 0,
       reportedTokens: 2,
       succeeded: 2,
       failed: 0,
@@ -1588,7 +1589,13 @@ test('GET /api/ready reports release info, permits probe hosts, and returns 503 
   })
   const ok = await app.inject({ method: 'GET', url: '/api/ready', headers: { host: 'probe.internal' } })
   assert.equal(ok.statusCode, 200, ok.body)
-  assert.deepEqual(ok.json(), { ok: true, release: RELEASE, protocol: VERSION })
+  const readyBody = ok.json()
+  assert.equal(readyBody.ok, true)
+  assert.equal(readyBody.release, RELEASE)
+  assert.equal(readyBody.protocol, VERSION)
+  assert.equal(typeof readyBody.streamBus?.listening, 'boolean')
+  assert.equal(typeof readyBody.db?.total, 'number')
+  assert.equal(typeof readyBody.db?.waiting, 'number')
   const health = await app.inject({ method: 'GET', url: '/api/health', headers: { host: 'probe.internal' } })
   assert.equal(health.statusCode, 200)
   assert.deepEqual(health.json(), { ok: true, release: RELEASE, protocol: VERSION })

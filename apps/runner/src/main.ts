@@ -212,8 +212,8 @@ function connect() {
         .slice(0, 96) || 'idk'
     send({ type: 'ready', info: { ...runtime.info(), label, release: RELEASE, protocol: VERSION } })
     console.log('idk v' + RELEASE + ' 개인 실행기가 연결됐습니다. ' + url.origin)
-    // Non-blocking catalog discovery refresh (5m TTL cache) updates models & dynamic pricing when available.
-    if (process.env.IDK_DISABLE_CATALOG_DISCOVERY !== '1') {
+    // Opt-in catalog discovery refresh (5m TTL cache) avoids unsolicited outbound model API requests on startup.
+    if (process.env.IDK_CATALOG_DISCOVERY === '1') {
       void runtime
         .refreshInfo(undefined, AbortSignal.timeout(4500))
         .then((refreshed) => {
