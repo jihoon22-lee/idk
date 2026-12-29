@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import DOMPurify from 'dompurify'
 import {
   AlertTriangle,
   Code2,
@@ -16,40 +15,12 @@ import { useDark } from '../Appearance.tsx'
 import { classNames, clean, Modal, saveFile, useLeaveWarning } from '../common.tsx'
 import { askConfirm } from '../ConfirmDialog.tsx'
 import { Prose } from '../Document.tsx'
+import { buildIsolatedSvgDoc, sanitizeSvgMarkup, stripUnsafeMermaidDirectives } from '../lib/sanitize.ts'
 import { useApp } from '../state.tsx'
 import { btn, ui } from '../ui/primitives.tsx'
 
-const SVG_PURIFY_CONFIG = {
-  USE_PROFILES: { svg: true, svgFilters: true },
-  FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed'],
-  FORBID_ATTR: ['onload', 'onerror', 'onclick', 'onmouseover', 'href', 'xlink:href'],
-}
-
 export function sanitizeDiagramSvg(rawSvg: string): string {
-  const cleanSvg = String(DOMPurify.sanitize(rawSvg, SVG_PURIFY_CONFIG))
-  if (!cleanSvg.trim() || typeof DOMParser === 'undefined') return cleanSvg
-  try {
-    const doc = new DOMParser().parseFromString(cleanSvg, 'image/svg+xml')
-    const svgEl = doc.querySelector('svg')
-    if (!svgEl || doc.querySelector('parsererror')) return cleanSvg
-    const vb = svgEl.getAttribute('viewBox')
-    if (vb) {
-      const parts = vb
-        .trim()
-        .split(/[\s,]+/)
-        .map(Number)
-      if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
-        const wAttr = svgEl.getAttribute('width')?.trim() ?? ''
-        const hAttr = svgEl.getAttribute('height')?.trim() ?? ''
-        if (!wAttr || wAttr.endsWith('%')) svgEl.setAttribute('width', String(Math.ceil(parts[2])))
-        if (!hAttr || hAttr.endsWith('%')) svgEl.setAttribute('height', String(Math.ceil(parts[3])))
-        return new XMLSerializer().serializeToString(svgEl)
-      }
-    }
-  } catch {
-    /* Return sanitized markup as-is if XML normalization fails. */
-  }
-  return cleanSvg
+  return sanitizeSvgMarkup(rawSvg, { allowMermaidStyle: false })
 }
 
 let mermaidSeq = 0
@@ -57,18 +28,22 @@ let mermaidQueue: Promise<unknown> = Promise.resolve()
 
 function renderMermaidSerialized(code: string, dark: boolean): Promise<string> {
   const run = async () => {
+    const safeCode = stripUnsafeMermaidDirectives(code)
     const { default: mermaid } = await import('mermaid')
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
+      maxTextSize: 50_000,
+      maxEdges: 500,
+      secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges', 'themeCSS'],
       imageLabels: false,
       suppressErrorRendering: true,
       theme: dark ? 'dark' : 'default',
     })
     const id = `idk_mmd_${++mermaidSeq}`
     try {
-      const rendered = await mermaid.render(id, code)
-      return sanitizeDiagramSvg(rendered.svg)
+      const rendered = await mermaid.render(id, safeCode)
+      return sanitizeSvgMarkup(rendered.svg, { allowMermaidStyle: true })
     } finally {
       document.getElementById(id)?.remove()
       document.getElementById('d' + id)?.remove()
@@ -327,10 +302,13 @@ function DiagramCodeEditor({
                 </div>
               )}
               {!loading && !error && svg && (
-                <div
-                  className="flex h-full w-full items-center justify-center [&>svg]:max-h-full [&>svg]:max-w-full [&>svg]:h-auto [&>svg]:w-auto"
-                  // biome-ignore lint/security/noDangerouslySetInnerHtml: SVG sanitized via DOMPurify strict profile
-                  dangerouslySetInnerHTML={{ __html: svg }}
+                <iframe
+                  data-testid="diagram-frame"
+                  title="다이어그램 실시간 미리보기"
+                  sandbox=""
+                  referrerPolicy="no-referrer"
+                  srcDoc={buildIsolatedSvgDoc(svg, kind === 'mermaid' && dark)}
+                  className="pointer-events-none block h-[300px] w-full border-0"
                 />
               )}
             </div>
@@ -414,7 +392,7 @@ export default function DiagramView({
     if (!svg || exportingPng) return
     setExportingPng(true)
     try {
-      await exportSanitizedSvgAsPng(svg, artifact.title || 'diagram', dark)
+      await exportSanitizedSvgAsPng(svg, artifact.title || 'diagram', diagram?.kind === 'mermaid' && dark)
     } catch (e) {
       app.notify(e instanceof Error ? e.message : 'PNG로 저장하지 못했습니다.')
     } finally {
@@ -573,13 +551,20 @@ export default function DiagramView({
         ) : (
           <div
             className={classNames(
-              'flex max-h-full max-w-full items-center justify-center p-4 [&>svg]:max-h-full [&>svg]:max-w-full [&>svg]:h-auto [&>svg]:w-auto',
+              'flex h-full w-full items-center justify-center p-2',
               !dragging && 'transition-transform duration-100 ease-out',
             )}
             style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: SVG sanitized via DOMPurify strict profile
-            dangerouslySetInnerHTML={{ __html: svg }}
-          />
+          >
+            <iframe
+              data-testid="diagram-frame"
+              title="다이어그램 미리보기"
+              sandbox=""
+              referrerPolicy="no-referrer"
+              srcDoc={buildIsolatedSvgDoc(svg, diagram.kind === 'mermaid' && dark)}
+              className="pointer-events-none block h-full w-full border-0"
+            />
+          </div>
         )}
       </div>
 

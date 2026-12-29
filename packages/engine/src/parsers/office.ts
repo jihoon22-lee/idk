@@ -1,5 +1,6 @@
 import { unzipSync } from 'fflate'
 import { Parser } from 'htmlparser2'
+import { assertSafeZip } from '@idk/contracts/zip'
 
 const MAX_ENTRY_BYTES = 10_000_000
 const MAX_TOTAL_BYTES = 20_000_000
@@ -43,6 +44,13 @@ export function safeUnzip(
   const maxEntry = limits.maxEntryBytes ?? MAX_ENTRY_BYTES
   const maxTotal = limits.maxTotalBytes ?? MAX_TOTAL_BYTES
   const maxEntries = limits.maxEntries ?? 400
+  assertSafeZip(bytes, {
+    maxScanEntries: 10_000,
+    maxEntryBytes: maxEntry,
+    maxTotalBytes: maxTotal,
+    maxAcceptedEntries: maxEntries,
+    accept,
+  })
   let declaredTotal = 0
   let count = 0
   let exceeded = false
@@ -50,15 +58,18 @@ export function safeUnzip(
   const entries = unzipSync(bytes, {
     filter: (file) => {
       if (!accept(file.name)) return false
+      const effectiveSize = Math.max(file.originalSize, file.size)
       if (
+        (file.compression !== 0 && file.compression !== 8) ||
+        (file.compression === 0 && file.size !== file.originalSize) ||
         count >= maxEntries ||
-        file.originalSize > maxEntry ||
-        declaredTotal + file.originalSize > maxTotal
+        effectiveSize > maxEntry ||
+        declaredTotal + effectiveSize > maxTotal
       ) {
         exceeded = true
         return false
       }
-      declaredTotal += file.originalSize
+      declaredTotal += effectiveSize
       count++
       return true
     },

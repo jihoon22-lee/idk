@@ -8,5 +8,5 @@ services:
       IDK_MODE: public
       IDK_ORIGIN: '${IDK_ORIGIN:?Set the public HTTPS origin}'
       IDK_SECRET: '${IDK_SECRET:?Set a private, persistent master secret}'
-      IDK_TRUST_PROXY: '${IDK_TRUST_PROXY:-127.0.0.1}'
+      IDK_TRUST_PROXY: '${IDK_TRUST_PROXY:-1}'
       IDK_DISABLE_LOCAL_BUILD: '1'

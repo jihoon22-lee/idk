@@ -6,7 +6,7 @@ import { serverConfig } from './config.ts'
 import { errorDetails } from './errors.ts'
 import { makeIntegration } from './integration.ts'
 
-const SHUTDOWN_TIMEOUT_MS = 20_000
+const SHUTDOWN_TIMEOUT_MS = 35_000
 
 export async function serve() {
   const config = await serverConfig()

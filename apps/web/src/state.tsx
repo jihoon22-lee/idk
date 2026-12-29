@@ -636,12 +636,19 @@ export function useWorkbench() {
 
   const undo = useCallback(async () => {
     const p = current.current
-    if (!p || broken.current || creatingEpoch.current === version.current) return
-    const previous = undoStore.undo(p.id, { state: p.state, title: p.title })
+    if (!p || binding.current || broken.current || creatingEpoch.current === version.current) return
+    const snapshot = { state: p.state, title: p.title }
+    const previous = undoStore.undo(p.id, snapshot)
     if (!previous) return
     setHistoryTick((n) => n + 1)
     if (!p.id.startsWith('guest/')) void hydrate(visibleTickets(previous.state)).catch(() => {})
-    await update(() => previous.state, previous.title, { skipUndo: true })
+    try {
+      await update(() => previous.state, previous.title, { skipUndo: true })
+    } catch (e) {
+      undoStore.redo(p.id, { state: previous.state, title: previous.title })
+      setHistoryTick((n) => n + 1)
+      throw e
+    }
     notify(previous.label ? '실행 취소 · ' + previous.label : '직전 작업을 되돌렸습니다.', {
       tone: 'info',
       action: { label: '다시 실행', run: () => safe(() => redoRef.current()) },
@@ -650,12 +657,19 @@ export function useWorkbench() {
 
   const redo = useCallback(async () => {
     const p = current.current
-    if (!p || broken.current || creatingEpoch.current === version.current) return
-    const next = undoStore.redo(p.id, { state: p.state, title: p.title })
+    if (!p || binding.current || broken.current || creatingEpoch.current === version.current) return
+    const snapshot = { state: p.state, title: p.title }
+    const next = undoStore.redo(p.id, snapshot)
     if (!next) return
     setHistoryTick((n) => n + 1)
     if (!p.id.startsWith('guest/')) void hydrate(visibleTickets(next.state)).catch(() => {})
-    await update(() => next.state, next.title, { skipUndo: true })
+    try {
+      await update(() => next.state, next.title, { skipUndo: true })
+    } catch (e) {
+      undoStore.undo(p.id, { state: next.state, title: next.title })
+      setHistoryTick((n) => n + 1)
+      throw e
+    }
     notify(next.label ? '다시 실행 · ' + next.label : '작업을 다시 실행했습니다.', {
       tone: 'info',
       action: { label: '실행 취소', run: () => safe(() => undoRef.current()) },
@@ -842,6 +856,13 @@ export function useWorkbench() {
       if (sessionRef.current.user && sessionRef.current.user.id !== s.user?.id) clearAccount()
       api.bindAccount(s.user?.id)
       sessionSet(s)
+      if ('BroadcastChannel' in window) {
+        try {
+          const ch = new BroadcastChannel('idk-account')
+          ch.postMessage('session')
+          ch.close()
+        } catch {}
+      }
       show(undefined)
       setOnline(true)
       await userData(s)
@@ -873,6 +894,13 @@ export function useWorkbench() {
     await api.api('auth/logout', 'POST')
     api.bindAccount()
     clearAccount()
+    if ('BroadcastChannel' in window) {
+      try {
+        const ch = new BroadcastChannel('idk-account')
+        ch.postMessage('session')
+        ch.close()
+      } catch {}
+    }
     const next = await api.session()
     sessionSet(next)
     await userData(next)
@@ -949,6 +977,7 @@ export function useWorkbench() {
 
   const fileProject = useCallback(
     async (p: ProjectInfo, change: Parameters<typeof api.fileProject>[1]) => {
+      if (current.current?.id === p.id) await save.current
       const latest = await api.fileProject(p.id, change)
       rememberProject(latest)
       if (current.current?.id === p.id) {
@@ -956,7 +985,16 @@ export function useWorkbench() {
           loadProject(undefined)
           nav('projects')
         } else {
-          current.current = { ...current.current, starred: latest.starred, bucket: latest.bucket }
+          const patch = {
+            starred: latest.starred,
+            bucket: latest.bucket,
+            revision: latest.revision,
+            updatedAt: latest.updatedAt,
+          }
+          current.current = { ...current.current, ...patch }
+          if (base.current?.id === p.id) {
+            base.current = { ...base.current, ...patch }
+          }
           setProject(current.current)
         }
       }
@@ -1048,6 +1086,12 @@ export function useWorkbench() {
         const committed = { ...current.current, state, revision: p.revision + 1, updatedAt: job.createdAt }
         base.current = committed
         current.current = committed
+        undoStore.preserveExecutionBinding(
+          projectId,
+          candidateId,
+          request.kind === 'apply' ? 'appliedTicket' : 'buildTicket',
+          payload.ticket,
+        )
         setProject(committed)
         register(committed)
         receive(job)
@@ -1068,7 +1112,7 @@ export function useWorkbench() {
       save.current = barrier
       return pending
     },
-    [markFailed, receive, register],
+    [markFailed, receive, register, undoStore],
   )
 
   const submit = useCallback(

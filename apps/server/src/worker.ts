@@ -1,4 +1,10 @@
-import type { Payload, StreamDelta } from '@idk/contracts'
+import {
+  PostProviderError,
+  PreflightError,
+  UncertainOutcomeError,
+  type Payload,
+  type StreamDelta,
+} from '@idk/contracts'
 import { ApiError, errorDetails, logLine } from './errors.ts'
 import type { Jobs, Lease, Completion } from './jobs.ts'
 import type { Integration, LogSink, Services } from './ports.ts'
@@ -68,6 +74,7 @@ export class Worker {
   private svc: Services
   private integration: Integration
   private limit: number
+  private drainMs: number
   private log: LogSink
   private streamBus?: StreamBus
   private active = new Map<string, ActiveRun>()
@@ -83,11 +90,13 @@ export class Worker {
     limit: number,
     logger?: LogSink,
     streamBus?: StreamBus,
+    drainMs = DRAIN_MS,
   ) {
     this.jobs = jobs
     this.svc = svc
     this.integration = integration
     this.limit = limit
+    this.drainMs = drainMs
     this.log = logger ?? fallbackLog
     this.streamBus = streamBus
   }
@@ -129,13 +138,8 @@ export class Worker {
       const lease = await this.jobs.claim()
       if (!lease) break
       if (this.closed) {
-        await this.jobs.finish(lease, {
-          status: 'unknown',
-          logs: [],
-          error: '서버가 종료되어 작업을 시작하지 못했습니다.',
-        })
+        await this.jobs.requeue(lease)
         this.streamBus?.notifyUpdate(lease.id)
-        this.streamBus?.finish(lease.id)
         break
       }
       this.streamBus?.notifyUpdate(lease.id)
@@ -215,51 +219,90 @@ export class Worker {
     const deadline = setTimeout(() => interrupt('timeout'), lease.payload.limits.timeoutSec * 1000)
     const execute = async () => {
       let drain: NodeJS.Timeout | undefined
-      let completion: Completion
+      let completion: Completion | undefined
+      let requeued = false
+      let startedRun = false
       try {
         await beat()
-        ctrl.signal.throwIfAborted()
-        const request = this.integration.run(
-          {
-            services: this.svc,
-            userId: lease.userId,
-            projectId: lease.projectId,
-            runId: lease.id,
-            signal: ctrl.signal,
-            log,
-            onStream,
-          },
-          lease.payload,
-        )
-        // Cancellation is not completion. Give the runner time to confirm teardown.
-        const unconfirmed = Symbol('unconfirmed')
-        const drainTimeout = new Promise<typeof unconfirmed>((resolve) => {
-          const begin = () => {
-            drain = setTimeout(() => resolve(unconfirmed), DRAIN_MS)
+        if (ctrl.signal.aborted) {
+          if (reason === 'shutdown') {
+            await this.jobs.requeue(lease)
+            requeued = true
+            return
           }
-          if (ctrl.signal.aborted) begin()
-          else ctrl.signal.addEventListener('abort', begin, { once: true })
-        })
-        const result = await Promise.race([request, drainTimeout])
-        if (result === unconfirmed) {
-          completion = {
-            status: 'unknown',
-            logs,
-            error: '중단 후 실제 종료를 확인하지 못했습니다. 재실행하기 전에 확인하세요.',
+          if (reason === 'cancel') {
+            completion = { status: 'cancelled', logs, notCharged: true }
+          } else {
+            ctrl.signal.throwIfAborted()
           }
-        } else {
-          completion = complete(lease.payload, result, logs)
+        }
+        if (!completion) {
+          startedRun = true
+          const request = this.integration.run(
+            {
+              services: this.svc,
+              userId: lease.userId,
+              projectId: lease.projectId,
+              runId: lease.id,
+              signal: ctrl.signal,
+              log,
+              onStream,
+            },
+            lease.payload,
+          )
+          // Attach a rejection handler so late provider/runner rejections after drainTimeout
+          // never become fatal unhandledRejection crashes.
+          void request.catch((err) => {
+            if (finished) {
+              this.log.warn(
+                { err: errorDetails(err), runId: lease.id },
+                'idk: late rejection after run drain',
+              )
+            }
+          })
+          // Cancellation is not completion. Give the runner time to confirm teardown.
+          const unconfirmed = Symbol('unconfirmed')
+          const drainTimeout = new Promise<typeof unconfirmed>((resolve) => {
+            const begin = () => {
+              drain = setTimeout(() => resolve(unconfirmed), this.drainMs)
+            }
+            if (ctrl.signal.aborted) begin()
+            else ctrl.signal.addEventListener('abort', begin, { once: true })
+          })
+          const result = await Promise.race([request, drainTimeout])
+          if (result === unconfirmed) {
+            completion = {
+              status: 'unknown',
+              logs,
+              error: '중단 후 실제 종료를 확인하지 못했습니다. 재실행하기 전에 확인하세요.',
+            }
+          } else {
+            completion = complete(lease.payload, result, logs)
+          }
         }
       } catch (error) {
         const aborted = error instanceof Error && error.name === 'AbortError'
-        if (lease.payload.kind === 'publish' && (reason || aborted)) {
+        if (error instanceof UncertainOutcomeError) {
+          completion = {
+            status: 'unknown',
+            logs,
+            error: logLine(error.message),
+          }
+        } else if (error instanceof PostProviderError) {
+          completion = {
+            status: 'failed',
+            logs,
+            usage: error.usage,
+            error: logLine(error.message),
+          }
+        } else if (lease.payload.kind === 'publish' && (reason || aborted)) {
           completion = {
             status: 'unknown',
             logs,
             error: '게시 중 연결 또는 실행이 중단되었습니다. 대상에서 게시 여부를 확인하세요.',
           }
         } else if (reason === 'cancel' && aborted) {
-          completion = { status: 'cancelled', logs }
+          completion = { status: 'cancelled', logs, ...(!startedRun ? { notCharged: true } : {}) }
         } else if (reason) {
           completion = {
             status: 'unknown',
@@ -272,7 +315,10 @@ export class Worker {
                   : '실행기 연결이 중단되었습니다. 작업은 자동 재실행되지 않습니다.',
           }
         } else {
-          const notCharged = error instanceof ApiError && NOT_CHARGED_CODES.has(error.code)
+          const notCharged =
+            error instanceof PreflightError ||
+            (error instanceof Error && (error as Error & { notCharged?: boolean }).notCharged === true) ||
+            (error instanceof ApiError && NOT_CHARGED_CODES.has(error.code))
           completion = {
             status: 'failed',
             logs,
@@ -287,7 +333,17 @@ export class Worker {
         clearTimeout(heartbeatTimer)
         clearTimeout(logFlushTimer)
       }
-      await this.jobs.finish(lease, completion)
+      if (requeued || !completion) {
+        this.streamBus?.notifyUpdate(lease.id)
+        return
+      }
+      const stored = await this.jobs.finish(lease, completion)
+      if (!stored) {
+        this.log.error(
+          { runId: lease.id, status: completion.status },
+          'idk: run finished after lease expired; completion discarded',
+        )
+      }
       this.streamBus?.notifyUpdate(lease.id)
       this.streamBus?.finish(lease.id)
     }

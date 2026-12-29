@@ -379,7 +379,7 @@ export default function Checkpoints() {
               <button
                 type="button"
                 className="secondary small shrink-0"
-                disabled={!canWrite || running || list.length >= 32}
+                disabled={!canWrite || running}
                 onClick={() => pick({ point: item, op: 'restore' })}
               >
                 복원
@@ -437,7 +437,10 @@ export default function Checkpoints() {
           </div>
         ))}
         {list && list.length >= 32 && (
-          <p className="notice">새 저장 지점과 복원 전 사본을 만들려면 기존 지점을 하나 정리하세요.</p>
+          <p className="notice">
+            저장 지점이 최대 개수(32개)에 도달했습니다. 복원 시에는 오래된 자동 사본을 정리하거나 복원 전 자동
+            사본을 보존하며, 새 수동 지점을 추가하려면 기존 지점을 정리하세요.
+          </p>
         )}
       </div>
     </Modal>

@@ -122,13 +122,16 @@ export function guard(app: FastifyInstance, cfg: ServerConfig) {
     ) {
       throw new ApiError(403, 'BAD_ORIGIN', '허용되지 않은 요청입니다.')
     }
+    const ip = rateLimitIp(req.ip)
     if (cfg.mode === 'public') {
-      const ip = rateLimitIp(req.ip)
       if (req.url.startsWith('/api/')) allow(`api:${ip}`, 600, 60_000)
       if (route === '/api/auth/register') allow(`register:${ip}`, 10, 60 * 60_000)
       if (route === '/api/uploads' && mutating) allow(`upload:${ip}`, 40, 60_000)
       if (route === '/api/oauth/openrouter') allow(`openrouter:${ip}`, 20, 60_000)
       if (upgrade) allow(`upgrade:${ip}`, 40, 60_000)
+    } else {
+      if (upgrade) allow(`upgrade:${ip}`, 40, 60_000)
+      if (mutating && route?.startsWith('/api/auth/')) allow(`auth:${ip}`, 60, 60_000)
     }
   })
   app.addHook('onSend', async (req, reply, payload) => {

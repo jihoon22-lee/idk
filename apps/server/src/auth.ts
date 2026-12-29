@@ -71,6 +71,7 @@ export class Auth {
       if (!result.rowCount) {
         throw new ApiError(409, 'EMAIL_TAKEN', '이미 사용 중인 이메일 주소입니다.')
       }
+      await db.query('INSERT INTO idk_user_usage(user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', [id])
       return { id, email: input.email }
     })
   }
@@ -142,14 +143,21 @@ export class Auth {
     }
   }
 
+  private async resetThrottle(key: string) {
+    const bucket = createHmac('sha256', this.cfg.secret).update(key).digest('hex')
+    await this.db.query('DELETE FROM idk_auth_attempts WHERE bucket=$1', [bucket])
+  }
+
   private async signIn(req: FastifyRequest, reply: FastifyReply, register: boolean) {
     await this.throttle(`ip:${req.ip}`, 120)
     const input = account.parse(req.body)
-    await this.throttle(`account:${input.email}`, 15)
+    await this.throttle(`ip_account:${req.ip}:${input.email}`, 15)
+    await this.throttle(`account:${input.email}`, 60)
     if (register && !(await this.canRegister())) {
       throw new ApiError(403, 'REGISTRATION_CLOSED', '이 서버에서는 가입할 수 없습니다.')
     }
     const user = register ? await this.register(input) : await this.login(input)
+    await this.resetThrottle(`ip_account:${req.ip}:${input.email}`).catch(() => {})
     const token = randomBytes(32).toString('base64url')
     await transaction(this.db, async (db) => {
       const old = sessionHash(req)

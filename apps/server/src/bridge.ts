@@ -1,7 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import type { WebSocket } from 'ws'
-import { VERSION, type RunnerInfo, type RunInput, type Outcome, type StreamDelta } from '@idk/contracts'
+import {
+  VERSION,
+  UncertainOutcomeError,
+  type RunnerInfo,
+  type RunInput,
+  type Outcome,
+  type StreamDelta,
+} from '@idk/contracts'
 import { z } from 'zod'
 import type { Services } from './ports.ts'
 import { ApiError } from './errors.ts'
@@ -101,7 +108,12 @@ export class Bridge {
           if (this.sockets.get(user) === connection) this.sockets.delete(user)
           for (const p of this.pending.values())
             if (p.ws === ws)
-              p.complete(new Error('실행기 연결이 끊겼습니다. 미확인 작업은 자동 재시도하지 않습니다.'))
+              p.complete(
+                new UncertainOutcomeError(
+                  'RUNNER_CONNECTION_LOST',
+                  '실행기 연결이 끊겼습니다. 미확인 작업은 자동 재시도하지 않습니다.',
+                ),
+              )
         })
         ws.on('message', (data) => {
           try {
@@ -138,6 +150,13 @@ export class Bridge {
               return
             }
             if (msg.type === 'cancelled') req.complete(new DOMException('실행 취소', 'AbortError'))
+            if (msg.type === 'unknown')
+              req.complete(
+                new UncertainOutcomeError(
+                  'RUNNER_UNCERTAIN',
+                  String(msg.error || '실행기 종료 중 작업 완료 여부를 확인할 수 없습니다.').slice(0, 500),
+                ),
+              )
             if (msg.type === 'done') req.complete(undefined, msg.result)
             if (msg.type === 'failed') req.complete(new Error(String(msg.error).slice(0, 500)))
           } catch {
@@ -183,7 +202,13 @@ export class Bridge {
           complete(unavailable())
           return
         }
-        timer = setTimeout(() => complete(new Error('실행기의 종료를 확인할 수 없습니다.')), 6000)
+        timer = setTimeout(
+          () =>
+            complete(
+              new UncertainOutcomeError('RUNNER_CANCEL_TIMEOUT', '실행기의 종료를 확인할 수 없습니다.'),
+            ),
+          6000,
+        )
         ws.send(JSON.stringify({ type: 'cancel', id }), (err) => {
           if (err) complete(unavailable())
         })

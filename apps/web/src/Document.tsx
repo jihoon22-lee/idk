@@ -34,6 +34,7 @@ import type { Artifact, Chart, Constraint, Workspace } from '@idk/contracts'
 import { handoff, markdownFor } from '@idk/engine'
 import { classNames, Menu, Modal, clean, saveFile, useLeaveWarning } from './common.tsx'
 import { askConfirm } from './ConfirmDialog.tsx'
+import { isSafeHttpsUrl } from './lib/sanitize.ts'
 import { useApp } from './state.tsx'
 import { btn, ui } from './ui/primitives.tsx'
 
@@ -691,14 +692,18 @@ export default function DocumentView({
             <h3>참고한 자료</h3>
             {a.sources.map((s, i) => (
               <div key={i} className="my-2">
-                <a
-                  href={s.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1"
-                >
-                  {s.title} <ExternalLink size={12} className="inline-block" />
-                </a>
+                {isSafeHttpsUrl(s.url) ? (
+                  <a
+                    href={s.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1"
+                  >
+                    {s.title} <ExternalLink size={12} className="inline-block" />
+                  </a>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-muted">{s.title}</span>
+                )}
                 {s.quote && <p className="text-[13px] text-muted mt-1">{s.quote}</p>}
               </div>
             ))}

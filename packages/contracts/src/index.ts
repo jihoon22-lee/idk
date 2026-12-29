@@ -1,5 +1,8 @@
 export type { UsageReport } from './usage.ts'
 export { applyEdits, editsBetween, allowedKey, type Edit } from './delta.ts'
+export { assertSafeZip, ZipValidationError, type ZipBounds } from './zip.ts'
+export { redactSensitive, type RedactOptions } from './redact.ts'
+export { PreflightError, PostProviderError, UncertainOutcomeError } from './errors.ts'
 import { z } from 'zod'
 
 // A release can change without requiring a new runner wire protocol.

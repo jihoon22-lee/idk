@@ -32,7 +32,18 @@ function toUsage(row: Record<string, unknown>): UserUsage {
   }
 }
 
-export async function reconcileUserUsage(db: Pool | PoolClient, user: string): Promise<UserUsage> {
+export async function reconcileUserUsage(
+  db: Pool | PoolClient,
+  user: string,
+  overwrite = true,
+): Promise<UserUsage> {
+  const onConflict = overwrite
+    ? `ON CONFLICT (user_id) DO UPDATE SET
+       projects_bytes = excluded.projects_bytes,
+       checkpoints_bytes = excluded.checkpoints_bytes,
+       runs_bytes = excluded.runs_bytes,
+       updated_at = now()`
+    : 'ON CONFLICT (user_id) DO NOTHING'
   const result = await db.query(
     `INSERT INTO idk_user_usage (user_id, projects_bytes, checkpoints_bytes, runs_bytes, updated_at)
      VALUES (
@@ -49,15 +60,16 @@ export async function reconcileUserUsage(db: Pool | PoolClient, user: string): P
           FROM idk_runs WHERE user_id = $1),
        now()
      )
-     ON CONFLICT (user_id) DO UPDATE SET
-       projects_bytes = excluded.projects_bytes,
-       checkpoints_bytes = excluded.checkpoints_bytes,
-       runs_bytes = excluded.runs_bytes,
-       updated_at = now()
+     ${onConflict}
      RETURNING projects_bytes, checkpoints_bytes, runs_bytes`,
     [user],
   )
-  return toUsage(result.rows[0])
+  if (result.rowCount) return toUsage(result.rows[0])
+  const current = await db.query(
+    'SELECT projects_bytes, checkpoints_bytes, runs_bytes FROM idk_user_usage WHERE user_id = $1',
+    [user],
+  )
+  return current.rowCount ? toUsage(current.rows[0]) : { projectsBytes: 0, checkpointsBytes: 0, runsBytes: 0 }
 }
 
 export async function recordHistoryDelta(
@@ -175,7 +187,7 @@ export async function historyUsage(db: Pool | PoolClient, user: string, activeRu
     'SELECT projects_bytes, checkpoints_bytes, runs_bytes FROM idk_user_usage WHERE user_id = $1',
     [user],
   )
-  const usage = existing.rowCount ? toUsage(existing.rows[0]) : await reconcileUserUsage(db, user)
+  const usage = existing.rowCount ? toUsage(existing.rows[0]) : await reconcileUserUsage(db, user, false)
   const active =
     activeRuns ??
     Number(

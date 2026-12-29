@@ -105,15 +105,47 @@ const instrument = String.raw`<style>html[data-picking] *{cursor:crosshair!impor
  document.addEventListener('submit',e=>e.preventDefault(),true)
 })();
 </script>`
+const innerPolicy = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline' data: blob:",
+  "style-src 'unsafe-inline' data:",
+  'img-src data: blob:',
+  'media-src data: blob:',
+  'font-src data:',
+  "frame-src 'none'",
+  "child-src 'none'",
+  "object-src 'none'",
+  "worker-src 'none'",
+  "base-uri 'none'",
+  "connect-src 'none'",
+  "form-action 'none'",
+].join('; ')
+const innerMetaCsp = `<meta http-equiv="Content-Security-Policy" content="${innerPolicy}">`
+const headSearchPattern = JSON.stringify(
+  String.raw`<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?</script>|<head(\s[^>]*|)>`,
+).replaceAll('</script>', '<\\/script>')
+const escapedHook = JSON.stringify(innerMetaCsp + instrument).replaceAll('</script>', '<\\/script>')
 const shell = `<!doctype html><meta charset=utf-8><title>idk preview</title>
 <style>body,iframe{width:100%;height:100vh;margin:0;border:0;display:block;overflow:hidden}</style>
 <iframe sandbox="allow-scripts allow-forms" title="결과물" referrerpolicy="no-referrer"></iframe>
 <script>
  const frame=document.querySelector('iframe')
  let picking=false,specific=false,stage='default',loaded=false
+ let errTotal=0,errWindowStart=0,errWindowCount=0
  function configure(){
   frame.contentWindow.postMessage({type:'idk:pick',active:picking,specific},'*')
   frame.contentWindow.postMessage({type:'idk:state',state:stage},'*')
+ }
+ function injectHook(html,hook){
+  const re=new RegExp(${headSearchPattern},'gi')
+  let match
+  while((match=re.exec(html))){
+   if(/^<head/i.test(match[0])){
+    const end=match.index+match[0].length
+    return html.slice(0,end)+hook+html.slice(end)
+   }
+  }
+  return hook+html
  }
  frame.onload=()=>{if(loaded)configure()}
  window.onmessage=({source,data})=>{
@@ -121,17 +153,33 @@ const shell = `<!doctype html><meta charset=utf-8><title>idk preview</title>
   if(source===parent&&parent!==window){
    if(data.type==='idk:load'&&typeof data.html==='string'){
     loaded=true
-    const hook=${JSON.stringify(instrument).replaceAll('</script>', '<\\/script>')};
-    const hasHead=/<head(\\s[^>]*|)>/i.test(data.html)
-    frame.srcdoc=hasHead?data.html.replace(/<head(\\s[^>]*|)>/i,m=>m+hook):hook+data.html
+    errTotal=0;errWindowStart=0;errWindowCount=0
+    const hook=${escapedHook}
+    frame.srcdoc=injectHook(data.html,hook)
    }
    if(data.type==='idk:pick'){picking=!!data.active;specific=!!data.specific;configure()}
    if(data.type==='idk:state'){stage=data.state;configure()}
   }
   if(source===frame.contentWindow){
-   if(data.type==='idk:element'&&picking)parent.postMessage(data,'*')
+   if(data.type==='idk:element'&&picking&&typeof data.selector==='string'&&typeof data.html==='string'){
+    picking=false
+    parent.postMessage({
+     type:'idk:element',
+     selector:data.selector.slice(0,1200),
+     html:data.html.slice(0,15000),
+     text:typeof data.text==='string'?data.text.slice(0,240):''
+    },'*')
+    configure()
+   }
    if(data.type==='idk:hover'&&picking&&typeof data.tag==='string'&&typeof data.selector==='string')parent.postMessage({type:'idk:hover',tag:data.tag.slice(0,40),selector:data.selector.slice(0,1200),text:typeof data.text==='string'?data.text.slice(0,120):''},'*')
-   if(data.type==='idk:error'&&typeof data.message==='string')parent.postMessage({type:'idk:error',message:data.message.slice(0,400)},'*')
+   if(data.type==='idk:error'&&typeof data.message==='string'){
+    const now=Date.now()
+    if(now-errWindowStart>=1000){errWindowStart=now;errWindowCount=0}
+    if(errTotal<50&&errWindowCount<20){
+     errTotal++;errWindowCount++
+     parent.postMessage({type:'idk:error',message:data.message.slice(0,400)},'*')
+    }
+   }
   }
  }
  parent.postMessage({type:'idk:ready'},'*')

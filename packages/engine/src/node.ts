@@ -1,4 +1,4 @@
-import { jobSchema } from '@idk/contracts'
+import { PostProviderError, PreflightError, jobSchema } from '@idk/contracts'
 import type { Artifact, Citation, Generation, Outcome, RunInput, StreamDelta } from '@idk/contracts'
 import { configFromEnv as providerConfig, generate, listProviders } from '@idk/providers'
 import {
@@ -154,28 +154,40 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       const { paths, digest, truncated } = await executor.inspectSource({ owner, source: p.source }, ex)
       return { inspect: { paths, digest, truncated } }
     }
-    validateIsolation(p)
+    try {
+      validateIsolation(p)
+    } catch (err) {
+      throw new PreflightError(err instanceof Error ? err.message : '요청 격리 조건을 위반했습니다.')
+    }
     const provider = enabled(options.openRouterKey).find((v) => v.id === p.route.provider && v.available)
     if (!provider || !provider.models.includes(p.route.model))
-      throw new Error('선택한 모델에 연결할 수 없습니다. 연결 설정을 확인하세요.')
+      throw new PreflightError('선택한 모델에 연결할 수 없습니다. 연결 설정을 확인하세요.')
     if (p.route.provider === 'openrouter' && p.via === 'server' && p.route.auth !== provider.auth)
-      throw new Error('OpenRouter 결제 계정 연결이 바뀌었습니다. 실행 설정에서 계정을 다시 선택하세요.')
+      throw new PreflightError(
+        'OpenRouter 결제 계정 연결이 바뀌었습니다. 실행 설정에서 계정을 다시 선택하세요.',
+      )
     if (p.route.reasoning && !provider.capabilities.reasoning)
-      throw new Error('선택한 실행기에서 추론 강도를 설정할 수 없습니다.')
+      throw new PreflightError('선택한 실행기에서 추론 강도를 설정할 수 없습니다.')
     if ((p.limits.maxTokens || p.limits.maxCostUsd) && !provider.capabilities.tokenLimit)
-      throw new Error(
+      throw new PreflightError(
         '이 실행기는 요청한 비용·토큰 상한을 보장하지 않습니다. 한도를 지원하는 모델을 선택하세요.',
       )
-    if (uploads.length !== p.uploads.length) throw new Error('첨부 파일이 누락됐습니다.')
+    if (uploads.length !== p.uploads.length) throw new PreflightError('첨부 파일이 누락됐습니다.')
     const images: { data: string; mimeType: string }[] = []
     const documents: Record<string, string>[] = []
     const warnings: string[] = []
     for (const f of uploads) {
       if (/^image\//.test(f.mimeType)) {
-        if (!provider.capabilities.images) throw new Error('선택한 모델은 이미지 입력을 지원하지 않습니다.')
+        if (!provider.capabilities.images)
+          throw new PreflightError('선택한 모델은 이미지 입력을 지원하지 않습니다.')
         images.push({ mimeType: f.mimeType, data: f.data })
       } else {
-        const doc = await readAttachment(f)
+        let doc: Awaited<ReturnType<typeof readAttachment>>
+        try {
+          doc = await readAttachment(f)
+        } catch (err) {
+          throw new PreflightError(err instanceof Error ? err.message : '첨부 문서를 읽을 수 없습니다.')
+        }
         documents.push({
           name: doc.name,
           text: doc.text,
@@ -194,17 +206,22 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
     if (p.projectFiles) {
       const ctx = p.projectFiles
       if (!local && ctx.source.kind === 'local')
-        throw new Error('개인 실행기로만 로컬 폴더를 읽을 수 있습니다.')
-      const snap = await executor.inspectSource({ owner, source: ctx.source, paths: ctx.paths }, ex)
-      if (ctx.digest !== snap.digest) throw new Error('원본이 변경됐습니다. 다시 확인해 주세요.')
+        throw new PreflightError('개인 실행기로만 로컬 폴더를 읽을 수 있습니다.')
+      let snap: Awaited<ReturnType<typeof executor.inspectSource>>
+      try {
+        snap = await executor.inspectSource({ owner, source: ctx.source, paths: ctx.paths }, ex)
+      } catch (err) {
+        throw new PreflightError(err instanceof Error ? err.message : '원본 파일을 읽을 수 없습니다.')
+      }
+      if (ctx.digest !== snap.digest) throw new PreflightError('원본이 변경됐습니다. 다시 확인해 주세요.')
       for (const path of ctx.paths) {
         if (!Object.hasOwn(snap.files, path))
-          throw new Error('선택한 파일을 안전하게 읽을 수 없습니다. 입력 범위를 다시 선택하세요.')
+          throw new PreflightError('선택한 파일을 안전하게 읽을 수 없습니다. 입력 범위를 다시 선택하세요.')
         projectFiles[path] = snap.files[path]
       }
     }
     const pricing = provider.pricing?.[p.route.model]
-    if (p.limits.maxCostUsd && !pricing) throw new Error('연결의 단가를 확인할 수 없습니다.')
+    if (p.limits.maxCostUsd && !pricing) throw new PreflightError('연결의 단가를 확인할 수 없습니다.')
     const material = prepareMaterial(p, projectFiles)
     const imageTokens = estimateImageTokens(images)
     const defaultOutput = defaultOutputTokens(p.format)
@@ -216,7 +233,8 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       })
       const inputBytes =
         Buffer.byteLength(system) + Buffer.byteLength(cachePrefix) + Buffer.byteLength(prompt) + 512
-      if (inputBytes > 900_000) throw new Error('요청이 너무 큽니다. 참조할 내용이나 파일을 줄여 주세요.')
+      if (inputBytes > 900_000)
+        throw new PreflightError('요청이 너무 큽니다. 참조할 내용이나 파일을 줄여 주세요.')
       // Calibrated token estimate across text and images, plus framing margin.
       const inputTokens =
         estimateTextTokens(system) +
@@ -228,7 +246,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         MAX_OUTPUT_TOKENS,
         p.limits.maxTokens ? p.limits.maxTokens - inputTokens : defaultOutput,
       )
-      if (output < 256) throw new Error('입력을 포함한 토큰 예산이 부족합니다.')
+      if (output < 256) throw new PreflightError('입력을 포함한 토큰 예산이 부족합니다.')
       if (p.limits.maxCostUsd && pricing) {
         if (pricing.output > 0)
           output = Math.min(
@@ -236,7 +254,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
             Math.floor((p.limits.maxCostUsd * 1e6 - pricing.input * inputTokens) / pricing.output),
           )
         if (output < 256 || quoteEstimate(inputTokens, output, pricing)! > p.limits.maxCostUsd)
-          throw new Error('입력과 최소 출력을 합친 비용이 상한을 초과합니다.')
+          throw new PreflightError('입력과 최소 출력을 합친 비용이 상한을 초과합니다.')
       }
       return { system, cachePrefix, prompt, output }
     }
@@ -244,7 +262,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
     const useBraveSearch = p.search && !!searchKey
     const useNativeSearch = p.search && !!provider.capabilities.webSearch
     if (p.search && !useBraveSearch && !useNativeSearch)
-      throw new Error('이 실행기에 검색 키가 설정되지 않았습니다.')
+      throw new PreflightError('이 실행기에 검색 키가 설정되지 않았습니다.')
     if (p.urls.length || p.search) prepare([])
     const sources: Citation[] = []
     for (const url of p.urls) {
@@ -273,7 +291,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       warnings.push('검색 결과 요약을 참고했습니다. 원문에서 다시 확인하세요.')
     }
     if ((useBraveSearch || p.urls.length) && !sources.length && !useNativeSearch)
-      throw new Error('요청한 출처를 확인하지 못해 모델 호출을 보류했습니다.')
+      throw new PreflightError('요청한 출처를 확인하지 못해 모델 호출을 보류했습니다.')
     // A selected research artifact can carry forward its verified reference list.
     const verified = [...sources]
     for (const parent of p.parents)
@@ -285,6 +303,11 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
 
     if (p.format === 'image' && p.action !== 'discuss' && p.action !== 'propose') {
       if (provider.capabilities.imageGeneration) {
+        // Conservative per-image cost guard so image generation cannot bypass tight USD caps.
+        const MIN_IMAGE_UNIT_COST_USD = 0.04
+        if (p.limits.maxCostUsd !== undefined && p.limits.maxCostUsd < MIN_IMAGE_UNIT_COST_USD) {
+          throw new PreflightError('이미지 생성 예상 비용이 설정한 비용 상한을 초과합니다.')
+        }
         log('선택한 실행기로 이미지 생성 요청 전송')
         const mg = material.generation
         const imagePrompt = [
@@ -335,21 +358,28 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
           media,
           assumption: '구도·스타일·색감이 의도에 맞는지 확인하세요.',
         }
-        const restored = material.restore(rawArtifact)
-        const checked = ensurePins(p, restored)
-        const duplicate = repeatedDirection(p, checked.artifact)
-        if (duplicate)
-          throw new Error(
-            '이전에 제외한 방향과 같은 결과입니다. 이번 결과는 제외하고 관점을 바꾸어 다시 탐색하세요.',
+        try {
+          const restored = material.restore(rawArtifact)
+          const checked = ensurePins(p, restored)
+          const duplicate = repeatedDirection(p, checked.artifact)
+          if (duplicate)
+            throw new Error(
+              '이전에 제외한 방향과 같은 결과입니다. 이번 결과는 제외하고 관점을 바꾸어 다시 탐색하세요.',
+            )
+          log('이미지 생성 완료')
+          return {
+            artifact: checked.artifact,
+            model: imageRes.model ?? p.route.model,
+            usage: imageRes.usage,
+            warnings: [...warnings, ...checked.warnings],
+            pinStatuses: checked.pinStatuses,
+            sourceDigest: p.projectFiles?.digest,
+          }
+        } catch (err) {
+          throw new PostProviderError(
+            err instanceof Error ? err.message : '이미지 결과를 검증하지 못했습니다.',
+            imageRes.usage,
           )
-        log('이미지 생성 완료')
-        return {
-          artifact: checked.artifact,
-          model: imageRes.model ?? p.route.model,
-          usage: imageRes.usage,
-          warnings: [...warnings, ...checked.warnings],
-          pinStatuses: checked.pinStatuses,
-          sourceDigest: p.projectFiles?.digest,
         }
       }
       warnings.push(
@@ -444,35 +474,42 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         if (!allVerified.some((s) => s.url === cit.url)) allVerified.push(cit)
       }
     }
-    const parsed = readOutput(response.text, p.format, allVerified, p.action)
-    if (response.citations?.length) {
-      const mergedSources = [...parsed.artifact.sources]
-      for (const cit of response.citations) {
-        if (mergedSources.length >= 60) break
-        if (!mergedSources.some((s) => s.url === cit.url)) mergedSources.push(cit)
+    try {
+      const parsed = readOutput(response.text, p.format, allVerified, p.action)
+      if (response.citations?.length) {
+        const mergedSources = [...parsed.artifact.sources]
+        for (const cit of response.citations) {
+          if (mergedSources.length >= 60) break
+          if (!mergedSources.some((s) => s.url === cit.url)) mergedSources.push(cit)
+        }
+        parsed.artifact.sources = mergedSources
       }
-      parsed.artifact.sources = mergedSources
-    }
-    parsed.artifact = material.restore(parsed.artifact)
-    if (p.format === 'code' && p.parents.some((parent) => Object.keys(parent.files).length > 0))
-      parsed.artifact.files = mergeParentCodeFiles(p.parents, parsed.artifact.files, parsed.deletePaths)
-    const checked =
-      p.action === 'discuss' || p.action === 'propose'
-        ? { artifact: { ...parsed.artifact, files: {} }, warnings: [], pinStatuses: [] }
-        : ensurePins(p, parsed.artifact)
-    const duplicate = p.action !== 'discuss' && repeatedDirection(p, checked.artifact)
-    if (duplicate)
-      throw new Error(
-        '이전에 제외한 방향과 같은 결과입니다. 이번 결과는 제외하고 관점을 바꾸어 다시 탐색하세요.',
+      parsed.artifact = material.restore(parsed.artifact)
+      if (p.format === 'code' && p.parents.some((parent) => Object.keys(parent.files).length > 0))
+        parsed.artifact.files = mergeParentCodeFiles(p.parents, parsed.artifact.files, parsed.deletePaths)
+      const checked =
+        p.action === 'discuss' || p.action === 'propose'
+          ? { artifact: { ...parsed.artifact, files: {} }, warnings: [], pinStatuses: [] }
+          : ensurePins(p, parsed.artifact)
+      const duplicate = p.action !== 'discuss' && repeatedDirection(p, checked.artifact)
+      if (duplicate)
+        throw new Error(
+          '이전에 제외한 방향과 같은 결과입니다. 이번 결과는 제외하고 관점을 바꾸어 다시 탐색하세요.',
+        )
+      log('결과 형식 확인 완료')
+      return {
+        artifact: checked.artifact,
+        model: response.model ?? p.route.model,
+        usage: response.usage,
+        warnings: [...warnings, ...parsed.warnings, ...checked.warnings],
+        pinStatuses: checked.pinStatuses,
+        sourceDigest: p.projectFiles?.digest,
+      }
+    } catch (err) {
+      throw new PostProviderError(
+        err instanceof Error ? err.message : '모델 응답을 처리하지 못했습니다.',
+        response.usage,
       )
-    log('결과 형식 확인 완료')
-    return {
-      artifact: checked.artifact,
-      model: response.model ?? p.route.model,
-      usage: response.usage,
-      warnings: [...warnings, ...parsed.warnings, ...checked.warnings],
-      pinStatuses: checked.pinStatuses,
-      sourceDigest: p.projectFiles?.digest,
     }
   }
   async function archive(user: string, project: string, buildId: string, signal: AbortSignal) {

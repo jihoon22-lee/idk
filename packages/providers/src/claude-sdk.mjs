@@ -23,7 +23,9 @@ try {
     XDG_CACHE_HOME: join(home, 'cache'),
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   })
-  const init = JSON.parse((await input.next()).value)
+  const initLine = await input.next()
+  if (initLine.done || typeof initLine.value !== 'string') throw Error()
+  const init = JSON.parse(initLine.value)
   const pkg = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
   if (
     pkg.name !== '@anthropic-ai/claude-agent-sdk' ||

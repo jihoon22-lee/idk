@@ -2,7 +2,7 @@ import { WebSocket } from 'ws'
 import { hostname } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
-import { RELEASE, VERSION, jobSchema, type RunInput, type StreamDelta } from '@idk/contracts'
+import { RELEASE, VERSION, jobSchema, redactSensitive, type RunInput, type StreamDelta } from '@idk/contracts'
 import { createRuntime } from '@idk/engine/node'
 import { z } from 'zod'
 
@@ -40,6 +40,9 @@ type Active = {
   controller: AbortController
   ws: WebSocket
   ticket?: string
+  kind?: RunInput['payload']['kind']
+  started?: boolean
+  shuttingDown?: boolean
   done?: Promise<void>
   cancelNotified?: boolean
 }
@@ -72,11 +75,7 @@ let retry: NodeJS.Timeout | undefined
 let promptQueue = Promise.resolve()
 
 function safeText(text: string) {
-  return text
-    .replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ')
-    .replace(/idkr_[a-f0-9]{64}/gi, '[redacted]')
-    .replace(/(bearer\s+|sk-|gh[pousr]_|github_pat_|AIza)[^\s"',&;]+/gi, '$1[redacted]')
-    .replace(/(https?:\/\/)[^/ \t]*@/gi, '$1[redacted]@')
+  return redactSensitive(text, { maxInputLength: 16_384, stripControls: true })
 }
 
 const describe = (i: RunInput) => {
@@ -135,28 +134,44 @@ async function consent(
     allowed.has(action) &&
     !(p?.kind === 'generate' && p.projectFiles && !allowed.has('source')) &&
     !(p?.kind === 'generate' && p.search && !allowed.has('search')) &&
+    !(p?.kind === 'generate' && p.urls.length > 0 && !allowed.has('urls') && !allowed.has('search')) &&
+    !(p?.kind === 'build' && p.source?.kind === 'local' && !allowed.has('source')) &&
     !(p?.kind === 'build' && p.location === 'cloud' && !allowed.has('cloud'))
   )
     return
   if (!stdin.isTTY) throw new Error('실행기 터미널에서 직접 승인이 필요합니다.')
   let accepted = false
-  promptQueue = promptQueue
-    .catch(() => {})
-    .then(async () => {
-      signal.throwIfAborted()
-      const line = createInterface({ input: stdin, output: stdout })
-      try {
-        const description = publication?.summary ?? (i ? describe(i) : '빌드 압축 파일 전송 · ' + archiveId)
-        const code = publication ? 'publish ' + publication.buildId.slice(0, 8) : 'yes'
-        const answer = await line.question(safeText(description) + ' · 허용하려면 ' + code + ' 입력 > ', {
-          signal,
-        })
-        accepted = answer.trim() === code
-      } finally {
-        line.close()
-      }
+  const prev = promptQueue.catch(() => {})
+  let release!: () => void
+  const myTurn = new Promise<void>((r) => {
+    release = r
+  })
+  promptQueue = prev.then(() => myTurn)
+  try {
+    signal.throwIfAborted()
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+      signal.addEventListener('abort', onAbort, { once: true })
+      void prev.then(() => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      })
     })
-  await promptQueue
+    signal.throwIfAborted()
+    const line = createInterface({ input: stdin, output: stdout })
+    try {
+      const description = publication?.summary ?? (i ? describe(i) : '빌드 압축 파일 전송 · ' + archiveId)
+      const code = publication ? 'publish ' + publication.buildId.slice(0, 8) : 'yes'
+      const answer = await line.question(safeText(description) + ' · 허용하려면 ' + code + ' 입력 > ', {
+        signal,
+      })
+      accepted = answer.trim() === code
+    } finally {
+      line.close()
+    }
+  } finally {
+    release()
+  }
   if (!accepted) throw new Error('개인 실행기에서 거절했습니다.')
 }
 
@@ -330,6 +345,7 @@ function connect() {
           if (recentTickets.has(key) || [...jobs.values()].some((j) => j !== job && j.ticket === key))
             throw new Error('이미 처리한 작업입니다. 현재 실행 상태를 확인하세요.')
           job.ticket = key
+          job.kind = input.payload.kind
         }
         const download = input ? undefined : archive.parse(msg)
         const signal = AbortSignal.any([
@@ -341,6 +357,7 @@ function connect() {
         // Publications ask for a build-specific phrase after validating the local archive and destination.
         if (input?.payload.kind !== 'publish') await consent(input, signal, download?.buildId)
         signal.throwIfAborted()
+        job.started = true
         const result = input
           ? await runtime.run(input, {
               signal,
@@ -355,9 +372,17 @@ function connect() {
         if (!job.cancelNotified) send({ id, type: 'done', result })
       } catch (e) {
         if (job.cancelNotified) return
-        if (controller.signal.aborted && e instanceof Error && e.name === 'AbortError')
+        if (job.shuttingDown && job.started) {
+          job.cancelNotified = true
+          send({
+            id,
+            type: 'unknown',
+            error: '개인 실행기가 종료되어 작업 완료 여부를 확인할 수 없습니다.',
+          })
+        } else if (controller.signal.aborted && e instanceof Error && e.name === 'AbortError') {
+          job.cancelNotified = true
           send({ id, type: 'cancelled' })
-        else
+        } else {
           send({
             id,
             type: 'failed',
@@ -366,6 +391,7 @@ function connect() {
                 ? safeText(e.message).slice(0, 320)
                 : '실행할 수 없는 요청입니다.',
           })
+        }
       } finally {
         clearTimeout(deltaTimer)
         deltaTimer = undefined
@@ -412,13 +438,8 @@ async function shutdown(code = 0) {
   if (code) process.exitCode = code
   clearTimeout(retry)
   const active = [...jobs.entries()]
-  for (const [id, job] of active) {
-    if (job.ws.readyState === WebSocket.OPEN) {
-      job.cancelNotified = true
-      try {
-        job.ws.send(JSON.stringify({ id, type: 'cancelled' }))
-      } catch {}
-    }
+  for (const [, job] of active) {
+    job.shuttingDown = true
     job.controller.abort()
   }
   const activeJobPromises = active.map(([, job]) => job.done).filter((p): p is Promise<void> => !!p)
@@ -432,6 +453,24 @@ async function shutdown(code = 0) {
       }),
     ])
     clearTimeout(timer)
+  }
+  for (const [id, job] of active) {
+    if (!job.cancelNotified && job.ws.readyState === WebSocket.OPEN) {
+      job.cancelNotified = true
+      try {
+        job.ws.send(
+          JSON.stringify(
+            job.started
+              ? {
+                  id,
+                  type: 'unknown',
+                  error: '개인 실행기가 종료되어 작업 완료 여부를 확인할 수 없습니다.',
+                }
+              : { id, type: 'cancelled' },
+          ),
+        )
+      } catch {}
+    }
   }
   const ws = current
   if (ws) {

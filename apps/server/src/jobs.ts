@@ -72,6 +72,9 @@ function measuredTokens(usage?: Usage) {
 // The project row is locked by enqueue. Binding a build or an apply in this same
 // transaction keeps an acknowledged run reachable even if the browser disappears.
 async function bindCandidate(db: PoolClient, user: string, project: string, payload: ExecutionRequest) {
+  if (payload.kind === 'apply' && !payload.binding) {
+    throw new ApiError(400, 'MISSING_BINDING', '원본 반영은 검증된 후보에 연결해야 합니다.')
+  }
   if (!payload.binding) return
   const { revision, candidateId } = payload.binding
   const row = await db.query(
@@ -85,6 +88,9 @@ async function bindCandidate(db: PoolClient, user: string, project: string, payl
   const next = bindExecution(state, payload)
   if (!next) throw conflict()
   const c = state.rounds.find((r) => r.id === state.active)!.candidates.find((c) => c.id === candidateId)!
+  if (payload.kind === 'apply' && !c.buildTicket) {
+    throw new ApiError(409, 'STALE_BUILD', '빌드와 반영 상태를 먼저 확인하세요.')
+  }
   if (c.buildTicket || c.appliedTicket) {
     const previous = await db.query(
       `SELECT status,payload->>'ticket' AS ticket,
@@ -108,6 +114,24 @@ async function bindCandidate(db: PoolClient, user: string, project: string, payl
         ))
     )
       throw new ApiError(409, 'STALE_BUILD', '빌드와 반영 상태를 먼저 확인하세요.')
+  }
+  if (payload.kind === 'apply') {
+    const dupApply = await db.query(
+      `SELECT 1 FROM idk_runs
+       WHERE user_id=$1 AND project_id=$2
+         AND payload->>'kind'='apply'
+         AND payload->>'buildId'=$3
+         AND status IN ('queued','running','succeeded','unknown')
+       LIMIT 1`,
+      [user, project, payload.buildId],
+    )
+    if (dupApply.rowCount) {
+      throw new ApiError(
+        409,
+        'STALE_BUILD',
+        '이미 반영되었거나 진행 중인 빌드입니다. 상태를 먼저 확인하세요.',
+      )
+    }
   }
   const encoded = JSON.stringify(next)
   if (Buffer.byteLength(encoded) > MAX_FILE_BYTES) throw tooLarge()
@@ -265,6 +289,25 @@ export class Jobs {
       }
       if (payload.kind === 'build' || payload.kind === 'apply')
         await bindCandidate(db, user, project, payload)
+      if (payload.kind === 'publish') {
+        const dupPublish = await db.query(
+          `SELECT 1 FROM idk_runs
+           WHERE user_id=$1 AND project_id=$2
+             AND payload->>'kind'='publish'
+             AND payload->>'buildId'=$3
+             AND payload->>'channel'=$4
+             AND status IN ('queued','running','succeeded','unknown')
+           LIMIT 1`,
+          [user, project, payload.buildId, payload.channel],
+        )
+        if (dupPublish.rowCount) {
+          throw new ApiError(
+            409,
+            'DUPLICATE_PUBLISH',
+            '이 빌드는 이미 해당 대상에 게시되었거나 진행 중입니다. 상태를 먼저 확인하세요.',
+          )
+        }
+      }
       if (payload.limits.timeoutSec > this.quotas.maxRunSeconds) {
         throw overQuota(`실행 시간은 최대 ${this.quotas.maxRunSeconds}초입니다.`)
       }
@@ -336,6 +379,15 @@ export class Jobs {
       if (!q.rowCount) return undefined
       const row = q.rows[0]
       if (row.status === 'cancelled') {
+        const payload = row.payload as Payload | undefined
+        if (payload?.kind === 'build' && payload.location === 'cloud' && payload.via === 'server') {
+          await db.query(
+            `UPDATE idk_cloud_usage
+             SET seconds_reserved = greatest(0, seconds_reserved - $2::bigint)
+             WHERE day = ($1::timestamptz AT TIME ZONE 'UTC')::date`,
+            [row.created_at, this.quotas.sandboxSeconds],
+          )
+        }
         await recordHistoryDelta(db, user, { runs: Number(row.terminal_extra ?? 0) })
       }
       return asRun(row)
@@ -399,10 +451,20 @@ export class Jobs {
     return q.rowCount ? (q.rows[0].cancel_requested ? 'cancel' : 'continue') : 'lost'
   }
 
+  async requeue(lease: Lease) {
+    const q = await this.db.query(
+      `UPDATE idk_runs
+       SET status='queued', claimed_by=NULL, lease_until=NULL, started_at=NULL, updated_at=clock_timestamp()
+       WHERE id=$1 AND status='running' AND claimed_by=$2`,
+      [lease.id, lease.claim],
+    )
+    return Boolean(q.rowCount)
+  }
+
   async finish(lease: Lease, completion: Completion) {
     const { status, logs, error, usage, result, notCharged } = completion
-    // Only release reservations when failure occurred strictly before contacting an external provider.
-    const release = Boolean(notCharged && status === 'failed')
+    // Only release reservations when failure/cancellation occurred strictly before contacting an external provider.
+    const release = Boolean(notCharged && (status === 'failed' || status === 'cancelled'))
     const tokens = release ? 0 : measuredTokens(usage)
     const cost = release ? 0 : validUsage(usage?.costUsd) ? usage.costUsd : null
     return transaction(this.db, async (db) => {

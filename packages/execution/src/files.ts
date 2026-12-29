@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { unzipSync, zipSync, type Zippable } from 'fflate'
+import { assertSafeZip } from '@idk/contracts/zip'
 import type { BuildRequest, ExecutionConfig, InputFiles, InspectResult, Source } from './types.ts'
 
 export type Tree = Map<string, Buffer>
@@ -148,6 +149,16 @@ export function archive(tree: Tree): Buffer {
 
 export function extract(archive: Uint8Array, stripDirectory = false): Tree {
   if (archive.length > maxInputBytes + MiB * 4) throw new Error('Archive is too large')
+  assertSafeZip(archive, {
+    maxScanEntries: 10_000,
+    maxEntryBytes: fileLimit,
+    maxTotalBytes: maxInputBytes,
+    maxAcceptedEntries: pathLimit,
+    accept(name) {
+      const path = stripDirectory ? name.split('/').slice(1).join('/') : name
+      return safeName(path) && safeName(name)
+    },
+  })
   let bytes = 0,
     count = 0
   const accepted = new Set<string>()
@@ -156,14 +167,18 @@ export function extract(archive: Uint8Array, stripDirectory = false): Tree {
       const name = entry.name
       const path = stripDirectory ? name.split('/').slice(1).join('/') : name
       if (!safeName(path) || !safeName(name)) return false
-      limits(++count, (bytes += entry.originalSize), entry.originalSize)
+      const effectiveSize = Math.max(entry.originalSize, entry.size)
+      limits(++count, (bytes += effectiveSize), effectiveSize)
       if (accepted.has(path)) throw new Error('Duplicate file in archive')
       accepted.add(path)
       return true
     },
   })
   const tree: Tree = new Map()
+  let actualTotal = 0
+  let actualCount = 0
   for (const [name, data] of Object.entries(zip)) {
+    limits(++actualCount, (actualTotal += data.byteLength), data.byteLength)
     const path = stripDirectory ? name.split('/').slice(1).join('/') : name
     const value = Buffer.from(data)
     if (!sensitive(value)) tree.set(path, value)

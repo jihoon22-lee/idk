@@ -3,13 +3,16 @@ import { z } from 'zod'
 import {
   PORTABLE_V2,
   PORTABLE_VERSION,
+  ZipValidationError,
   actions,
+  assertSafeZip,
   citationSchema,
   constraintSchema,
   diagramSchema,
   formats,
   mediaAssetSchema,
   proposalSchema,
+  redactSensitive,
   safePathSchema,
   safeTextSchema,
   slideSchema,
@@ -465,18 +468,11 @@ function expandAssets(rounds: PortableRound[], assets?: Record<string, string>):
 }
 
 function sanitizeEvidenceText(value: string): string {
-  return value
-    .replace(
-      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gi,
-      '[redacted]',
-    )
-    .replace(/idkr_[a-f0-9]{64}/gi, '[redacted]')
-    .replace(/(?:bearer\s+|sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|AIza)[^\s"',&;]+/gi, '[redacted]')
-    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[redacted]')
-    .replace(
-      /(?:\/(?:home|Users|tmp|var|etc|opt|root|private)\/[^\s"'<>]+|[A-Za-z]:\\[^\s"'<>]+)/g,
-      '[redacted]',
-    )
+  return redactSensitive(value, {
+    maxInputLength: 64_000,
+    stripControls: false,
+    redactEmailsAndPaths: true,
+  })
 }
 
 function buildEvidence(
@@ -749,17 +745,29 @@ export function readProjectBundle(input: string | Uint8Array): Pick<Project, 'ti
     let seenProjectJson = false
     let unpacked: Record<string, Uint8Array>
     try {
+      assertSafeZip(input, {
+        maxScanEntries: 1024,
+        maxEntryBytes: fileLimit,
+        maxTotalBytes: fileLimit,
+        maxAcceptedEntries: 1,
+        accept: (name) => name === 'project.json',
+      })
       unpacked = unzipSync(input, {
         filter(entry) {
           if (entry.name !== 'project.json') return false
           if (seenProjectJson) throw new Error('duplicate')
-          if (entry.originalSize > fileLimit) throw new Error('oversized')
+          const effectiveSize = Math.max(entry.originalSize, entry.size)
+          if (effectiveSize > fileLimit) throw new Error('oversized')
           seenProjectJson = true
           return true
         },
       })
     } catch (err) {
-      if (err instanceof Error && err.message === 'oversized') oversized()
+      if (
+        (err instanceof ZipValidationError && err.reason === 'oversized') ||
+        (err instanceof Error && err.message === 'oversized')
+      )
+        oversized()
       throw new Error('압축된 idk 프로젝트 파일을 열 수 없습니다. 파일 형식을 확인하세요.')
     }
     const content = unpacked['project.json']

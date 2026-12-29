@@ -97,8 +97,10 @@ test('diagram format renders sanitized Mermaid SVGs, blocks script execution, an
   await button(modal(p), '비교 시작').click()
 
   await expect(p.locator('.candidate')).toHaveCount(2)
-  const firstSvg = p.locator('.candidate').nth(0).locator('[style*="scale("] svg')
-  const secondSvg = p.locator('.candidate').nth(1).locator('[style*="scale("] svg')
+  const firstFrame = p.locator('.candidate').nth(0).frameLocator('iframe[data-testid="diagram-frame"]')
+  const secondFrame = p.locator('.candidate').nth(1).frameLocator('iframe[data-testid="diagram-frame"]')
+  const firstSvg = firstFrame.locator('svg')
+  const secondSvg = secondFrame.locator('svg')
   await expect(firstSvg).toBeVisible()
   await expect(secondSvg).toBeVisible()
   await expect(firstSvg).toHaveAttribute('aria-roledescription', /flowchart/)
@@ -107,13 +109,10 @@ test('diagram format renders sanitized Mermaid SVGs, blocks script execution, an
   await expect(secondSvg).toContainText('안전 출력')
 
   // Strict sanitization: zero script / foreignObject / inline event handlers and zero alerts
-  await expect(p.locator('[style*="scale("] svg script')).toHaveCount(0)
-  await expect(p.locator('[style*="scale("] svg foreignObject')).toHaveCount(0)
-  await expect(
-    p.locator(
-      '[style*="scale("] svg [onload], [style*="scale("] svg [onerror], [style*="scale("] svg [onclick]',
-    ),
-  ).toHaveCount(0)
+  await expect(firstFrame.locator('svg script, svg foreignObject')).toHaveCount(0)
+  await expect(secondFrame.locator('svg script, svg foreignObject')).toHaveCount(0)
+  await expect(firstFrame.locator('svg [onload], svg [onerror], svg [onclick]')).toHaveCount(0)
+  await expect(secondFrame.locator('svg [onload], svg [onerror], svg [onclick]')).toHaveCount(0)
   expect(dialogs).toEqual([])
 
   // Edit Mermaid code and save a new revision
@@ -125,15 +124,67 @@ test('diagram format renders sanitized Mermaid SVGs, blocks script execution, an
     .fill(
       'flowchart TD\n  Start[요청 수신] --> Verify{검증}\n  Verify --> Done[응답 반환]\n  Done --> Audit[감사 기록]',
     )
-  await expect(editor.locator('svg').filter({ hasText: '감사 기록' })).toBeVisible()
+  await expect(
+    editor
+      .frameLocator('iframe[data-testid="diagram-frame"]')
+      .locator('svg')
+      .filter({ hasText: '감사 기록' }),
+  ).toBeVisible()
   await button(editor, '새 버전으로 저장').click()
 
   await expect(editor).toHaveCount(0)
   await expect(p.locator('.round-number')).toContainText('2차')
   await expect(p.locator('.candidate')).toHaveCount(1)
-  await expect(p.locator('.candidate').first().locator('[style*="scale("] svg')).toContainText('감사 기록')
+  await expect(
+    p.locator('.candidate').first().frameLocator('iframe[data-testid="diagram-frame"]').locator('svg'),
+  ).toContainText('감사 기록')
   expect(dialogs).toEqual([])
   expect(posts).toEqual([])
+})
+
+test('DiagramView isolates SVG style tags and Mermaid themeCSS inside an opaque sandboxed iframe', async ({
+  page: p,
+}) => {
+  await openDirect(p)
+  await button(modal(p), '다이어그램').click()
+  await modal(p).getByLabel('비교할 주제').fill('CSS 격리 검증')
+  await modal(p).getByLabel('A 이름').fill('원시 SVG 스타일 주입')
+  await modal(p)
+    .getByLabel('A 내용')
+    .fill(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><style>body{display:none!important;background:rgb(255,0,0)!important}</style><rect width="100" height="40" fill="#2563eb"/></svg>',
+    )
+  await modal(p).getByLabel('B 이름').fill('Mermaid themeCSS 주입')
+  await modal(p)
+    .getByLabel('B 내용')
+    .fill(
+      '%%{init: {"themeCSS": "body{background:rgb(255,0,0)!important;display:none!important}"}}%%\nflowchart LR\n  SafeA[안전 노드] --> SafeB[격리 완료]',
+    )
+  await button(modal(p), '비교 시작').click()
+
+  await expect(p.locator('.candidate')).toHaveCount(2)
+  const frameA = p.locator('.candidate').nth(0).locator('iframe[data-testid="diagram-frame"]')
+  const frameB = p.locator('.candidate').nth(1).locator('iframe[data-testid="diagram-frame"]')
+  await expect(frameA).toBeVisible()
+  await expect(frameB).toBeVisible()
+  await expect(frameA).toHaveAttribute('sandbox', '')
+  await expect(frameB).toHaveAttribute('sandbox', '')
+
+  // Authenticated parent document must remain completely unaffected.
+  const bodyStyles = await p.evaluate(() => {
+    const cs = getComputedStyle(document.body)
+    return { display: cs.display, bg: cs.backgroundColor }
+  })
+  expect(bodyStyles.display).not.toBe('none')
+  expect(bodyStyles.bg).not.toBe('rgb(255, 0, 0)')
+
+  // Raw SVG must have <style> stripped completely; Mermaid must render safely inside the frame.
+  await expect(
+    p.locator('.candidate').nth(0).frameLocator('iframe[data-testid="diagram-frame"]').locator('svg style'),
+  ).toHaveCount(0)
+  await expect(
+    p.locator('.candidate').nth(1).frameLocator('iframe[data-testid="diagram-frame"]').locator('svg'),
+  ).toContainText('격리 완료')
 })
 
 test('slide format synchronizes navigation across cards and composes decks in SlideMixer with zero calls', async ({

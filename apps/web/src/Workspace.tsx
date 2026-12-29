@@ -102,9 +102,7 @@ type AllMixCandidate = {
 }
 type WipeSide = { label: string; title: string; src: string }
 
-const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp|svg\+xml)(?:;[a-z0-9=+-]+)*,/i
-const isSafeDataImage = (src: string | undefined): src is string =>
-  typeof src === 'string' && SAFE_DATA_IMAGE_RE.test(src.trim())
+import { isSafeRasterDataImage as isSafeDataImage } from './lib/sanitize.ts'
 
 function mixKindOf(
   a: Artifact,

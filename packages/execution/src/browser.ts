@@ -52,16 +52,20 @@ function mergeViolation(map: Map<string, A11yViolationSummary>, item: A11yViolat
   if (!existing.help && help) existing.help = help
 }
 
-let axeScriptPromise: Promise<string | null> | undefined
-function loadLocalAxe(): Promise<string | null> {
+let axeScriptPromise: Promise<{ source: string | null; error?: string }> | undefined
+function loadLocalAxe(): Promise<{ source: string | null; error?: string }> {
   if (!axeScriptPromise) {
     axeScriptPromise = (async () => {
       try {
         const entry = new URL(import.meta.resolve('axe-core'))
         const minPath = new URL('./axe.min.js', entry)
-        return await readFile(minPath, 'utf8').catch(() => readFile(entry, 'utf8'))
-      } catch {
-        return null
+        const source = await readFile(minPath, 'utf8').catch(() => readFile(entry, 'utf8'))
+        return { source }
+      } catch (err) {
+        return {
+          source: null,
+          error: err instanceof Error ? err.message : 'axe-core module could not be resolved',
+        }
       }
     })()
   }
@@ -264,9 +268,12 @@ async function runDomA11yAudit(frame: Frame): Promise<A11yViolationSummary[]> {
   return frame.evaluate(DOM_A11Y_AUDIT_SCRIPT) as Promise<A11yViolationSummary[]>
 }
 
-async function runOptionalAxe(frame: Frame): Promise<A11yViolationSummary[]> {
-  const source = await loadLocalAxe()
-  if (!source) return []
+async function runOptionalAxe(frame: Frame, log?: (line: string) => void): Promise<A11yViolationSummary[]> {
+  const { source, error } = await loadLocalAxe()
+  if (!source) {
+    log?.('axe-core 접근성 엔진을 불러오지 못했습니다: ' + cleanText(error || 'unknown', 160))
+    return []
+  }
   try {
     await frame.addScriptTag({ content: source })
     return await frame.evaluate(async () => {
@@ -291,7 +298,10 @@ async function runOptionalAxe(frame: Frame): Promise<A11yViolationSummary[]> {
         count: v.nodes.length,
       }))
     })
-  } catch {
+  } catch (err) {
+    log?.(
+      'axe-core 접근성 검사 실행 오류: ' + cleanText(err instanceof Error ? err.message : String(err), 160),
+    )
     return []
   }
 }
@@ -517,7 +527,7 @@ export async function browserAudit(
           mergeViolation(viewportA11yMap, v)
           mergeViolation(a11yMap, v)
         }
-        const axeViolations = await runOptionalAxe(frame)
+        const axeViolations = await runOptionalAxe(frame, opts.onLog)
         for (const v of axeViolations) {
           mergeViolation(viewportA11yMap, v)
           mergeViolation(a11yMap, v)
