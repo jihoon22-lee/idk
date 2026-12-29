@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { RELEASE, VERSION, type Settings, type Connection, type Attachment } from '@idk/contracts'
 import { Brand, Modal, Pill, IconButton, Empty, selectDefault, failText } from './common.tsx'
+import { askConfirm, askPrompt } from './ConfirmDialog.tsx'
 import { useApp } from './state.tsx'
 import * as api from './api.ts'
 import { locationLabel, ModelForm } from './ModelForm.tsx'
@@ -61,15 +62,36 @@ export default function SettingsModal() {
   const [tab, setTab] = useState<'연결' | '실행' | '내 선호' | '파일' | '사용량'>(
     app.overlay === 'preferences' ? '내 선호' : app.overlay === 'uploads' ? '파일' : '연결',
   )
-  const [local, setLocal] = useState(isProject ? app.project!.state.settings : app.settings)
+  const initialSettings = isProject ? app.project!.state.settings : app.settings
+  const [baseline, setBaseline] = useState<Settings>(initialSettings)
+  const [local, setLocal] = useState<Settings>(initialSettings)
   const [pair, setPair] = useState<{ token: string; origin: string }>()
   const [pref, setPref] = useState('')
   const [files, setFiles] = useState<Attachment[]>([])
   const [waiting, setWaiting] = useState(false)
   const active = app.options.providers.filter((p) => p.available)
-  function close() {
+
+  const settingsDirty = JSON.stringify(local) !== JSON.stringify(baseline)
+  const prefDirty = !!pref.trim()
+  const hasUnsaved = settingsDirty || prefDirty
+
+  function closeNow() {
     app.show(undefined)
   }
+
+  async function requestClose() {
+    if (hasUnsaved) {
+      const ok = await askConfirm({
+        title: '저장하지 않은 설정',
+        message: '저장하지 않은 변경 사항이 있습니다. 저장하지 않고 설정을 닫을까요?',
+        confirmLabel: '저장하지 않고 닫기',
+        danger: true,
+      })
+      if (!ok) return
+    }
+    closeNow()
+  }
+
   useEffect(() => {
     if (tab !== '파일') return
     app.safe(async () => setFiles((await api.api<{ uploads: Attachment[] }>('uploads')).uploads))
@@ -88,10 +110,11 @@ export default function SettingsModal() {
         throw new Error('소스를 사용할 실행기에서 파일 범위를 다시 확인해 주세요.')
       await app.update({ settings: local, context: local.autoPersonalize ? app.preferences : [] })
     } else app.setSettings({ ...local, source: undefined })
-    close()
+    setBaseline(local)
+    closeNow()
   }
   return (
-    <Modal title="설정" close={close} wide>
+    <Modal title="설정" close={() => void requestClose()} wide>
       <div
         role="group"
         aria-label="설정 섹션"
@@ -106,6 +129,13 @@ export default function SettingsModal() {
             className={t === tab ? 'active' : ''}
           >
             {t}
+            {t === '실행' && settingsDirty && (
+              <span
+                aria-hidden="true"
+                className="inline-block h-1.5 w-1.5 rounded-full bg-accent"
+                title="저장되지 않은 변경"
+              />
+            )}
           </button>
         ))}
       </div>
@@ -122,7 +152,9 @@ export default function SettingsModal() {
                   setWaiting(true)
                   try {
                     const opts = await app.connections()
-                    setLocal(selectDefault(local, opts))
+                    const refreshed = selectDefault(local, opts)
+                    setLocal(refreshed)
+                    if (!settingsDirty) setBaseline(refreshed)
                     app.notify('연결 정보를 새로고침했습니다.')
                   } finally {
                     setWaiting(false)
@@ -300,11 +332,18 @@ export default function SettingsModal() {
       )}
       {tab === '실행' && (
         <div className="form-stack">
-          <p className="sub">
-            {isProject
-              ? '현재 프로젝트의 설정을 저장합니다.'
-              : '이 페이지에서 다음으로 시작할 탐색에 적용됩니다.'}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="sub">
+              {isProject
+                ? '현재 프로젝트의 설정을 저장합니다.'
+                : '이 페이지에서 다음으로 시작할 탐색에 적용됩니다.'}
+            </p>
+            {settingsDirty && (
+              <span className="shrink-0 rounded-full bg-caution-bg px-2.5 py-0.5 text-xs font-semibold text-caution">
+                저장되지 않은 변경
+              </span>
+            )}
+          </div>
           <ModelForm settings={local} change={setLocal} />
           <label className="field">
             코드 실행 위치
@@ -346,18 +385,28 @@ export default function SettingsModal() {
           <p className="muted">
             내가 직접 승인한 조건만 저장합니다. 실행 설정에서 이 목록을 사용할지 선택할 수 있습니다.
           </p>
-          {app.preferences.map((pref, i) => (
+          {app.preferences.map((prefItem, i) => (
             <div className="row border-b border-line pb-3 text-sm break-words" key={i}>
-              <span>{pref}</span>
+              <span>{prefItem}</span>
               <div className="inline">
                 <button
                   type="button"
                   className="ghost small"
-                  onClick={() => {
-                    const updated = window.prompt('선호 수정', pref)
-                    if (updated?.trim())
-                      app.safe(() => savePrefs(app.preferences.map((t, k) => (k === i ? updated.trim() : t))))
-                  }}
+                  onClick={() =>
+                    void (async () => {
+                      const updated = await askPrompt({
+                        title: '선호 수정',
+                        label: '선호 내용',
+                        defaultValue: prefItem,
+                        maxLength: 500,
+                        confirmLabel: '저장',
+                      })
+                      if (updated?.trim())
+                        app.safe(() =>
+                          savePrefs(app.preferences.map((t, k) => (k === i ? updated.trim() : t))),
+                        )
+                    })()
+                  }
                 >
                   수정
                 </button>
@@ -413,13 +462,21 @@ export default function SettingsModal() {
               </a>
               <IconButton
                 label="파일 삭제"
-                onClick={() => {
-                  if (confirm('이 파일을 삭제할까요? 이전 요청에 포함된 파일은 재사용할 수 없습니다.'))
+                onClick={() =>
+                  void (async () => {
+                    const ok = await askConfirm({
+                      title: '파일 삭제',
+                      message: '이 파일을 삭제할까요? 이전 요청에 포함된 파일은 재사용할 수 없습니다.',
+                      confirmLabel: '삭제',
+                      danger: true,
+                    })
+                    if (!ok) return
                     app.safe(async () => {
                       await api.api('uploads/' + f.id, 'DELETE')
-                      setFiles(files.filter((v) => v.id !== f.id))
+                      setFiles((prev) => prev.filter((v) => v.id !== f.id))
                     })
-                }}
+                  })()
+                }
               >
                 <Trash2 size={15} />
               </IconButton>

@@ -28,6 +28,14 @@ export type Check = {
   status: 'passed' | 'failed' | 'skipped' | 'unknown'
   detail?: string
 }
+export type A11yViolationSummary = { id: string; impact: string; help: string; count: number }
+export type BrowserAuditResult = {
+  checks: Check[]
+  screenshots?: { desktop?: string; mobile?: string }
+  consoleErrors?: string[]
+  brokenImages?: string[]
+  a11yViolations?: A11yViolationSummary[]
+}
 export type Destination = { name: string; seal: string }
 export type Publication = {
   git?: Destination & { paths: string[] }
@@ -48,6 +56,10 @@ export type BuildResult = {
   sourceDigest?: string
   previewTruncated?: boolean
   error?: string
+  screenshots?: { desktop?: string; mobile?: string }
+  consoleErrors?: string[]
+  brokenImages?: string[]
+  a11yViolations?: A11yViolationSummary[]
 }
 export type BuildReference = { owner: string; buildId: string }
 export type ApplyRequest = BuildReference & { paths?: string[] }

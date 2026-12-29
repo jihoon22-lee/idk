@@ -1,13 +1,22 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Ban,
+  CheckSquare,
   ChevronDown,
   ChevronLeft,
   CodeXml,
   FolderGit2,
   Layers,
+  Link2,
+  Maximize2,
   MessageCircle,
+  Monitor,
   Pencil,
+  Smartphone,
+  Square,
+  Tablet,
+  Unlink2,
   X,
 } from 'lucide-react'
 import {
@@ -85,9 +94,13 @@ export default function WorkspacePage() {
   const round = activeRound(state)
   const list = round?.candidates ?? []
   const guest = project.id.startsWith('guest/')
-  const [view, switchView] = useState<View>('compare')
+  const view = app.workspaceView
+  const switchView = app.setWorkspaceView
   const [focus, focusId] = useState('')
   const [single, full] = useState(false)
+  const [stageSync, setStageSync] = useState(true)
+  const [sharedWidth, setSharedWidth] = useState(0)
+  const [sharedStage, setSharedStage] = useState('default')
   const [aside, right] = useState(!round || window.innerWidth >= 1536)
   const [history, left] = useState(false)
   const [log, bottom] = useState(false)
@@ -121,6 +134,21 @@ export default function WorkspacePage() {
     () => list.filter((c) => !c.rejected && contentOf(c, app.jobs)).length >= 2,
     [list, app.jobs],
   )
+  const activeCandidates = useMemo(
+    () => list.filter((c) => !c.rejected && !!contentOf(c, app.jobs)),
+    [list, app.jobs],
+  )
+  const selectedInRound = useMemo(
+    () => activeCandidates.filter((c) => state.selection.includes(c.id)),
+    [activeCandidates, state.selection],
+  )
+  const htmlCandidateCount = useMemo(
+    () =>
+      round && ['prototype', 'code'].includes(round.format)
+        ? activeCandidates.filter((c) => !!contentOf(c, app.jobs)?.files['index.html']).length
+        : 0,
+    [round, activeCandidates, app.jobs],
+  )
   const allRejected = list.length > 0 && list.every((c) => c.rejected)
 
   // Refs synced on render so memoized child callbacks stay stable across state changes.
@@ -139,14 +167,17 @@ export default function WorkspacePage() {
   const mobileRef = useRef(mobile)
   mobileRef.current = mobile
 
-  const show = useCallback((v: View) => {
-    switchView(v)
-    if (v === 'pairs') bottom(false)
-    if (mobileRef.current || v === 'pairs') {
-      right(false)
-      left(false)
-    }
-  }, [])
+  const show = useCallback(
+    (v: View) => {
+      switchView(v)
+      if (v === 'pairs') bottom(false)
+      if (mobileRef.current || v === 'pairs') {
+        right(false)
+        left(false)
+      }
+    },
+    [switchView],
+  )
 
   useEffect(() => {
     app.toggle(false)
@@ -157,6 +188,7 @@ export default function WorkspacePage() {
 
   useEffect(() => {
     reveal(false)
+    setSharedStage('default')
     if (stage.current) stage.current.scrollLeft = 0
   }, [round?.id])
 
@@ -186,7 +218,7 @@ export default function WorkspacePage() {
             const target = setFocus(s, roundId)
             await app.hydrate(visibleTickets(target))
             if (sequence !== jump.current || app.current.current?.id !== project.id) return
-            await app.update((prev) => setFocus(prev, roundId))
+            await app.update((prev) => setFocus(prev, roundId), undefined, { skipUndo: true })
           } finally {
             if (sequence === jump.current) setWaiting('')
           }
@@ -307,17 +339,69 @@ export default function WorkspacePage() {
   const rejectOne = useCallback(
     (c: Candidate) => {
       app.safe(async () => {
-        await app.update((s) =>
-          c.rejected
-            ? patchWorkspace(mark(s, c.id, { rejected: false, reason: undefined }), {
-                excluded: s.excluded.filter((v) => v !== c.reason),
-              })
-            : reject(s, c.id, jobsRef.current),
+        await app.update(
+          (s) =>
+            c.rejected
+              ? patchWorkspace(mark(s, c.id, { rejected: false, reason: undefined }), {
+                  excluded: s.excluded.filter((v) => v !== c.reason),
+                })
+              : reject(s, c.id, jobsRef.current),
+          undefined,
+          { undoLabel: c.rejected ? '제외를 취소했습니다.' : '후보를 제외했습니다.' },
         )
       })
     },
     [app.safe, app.update],
   )
+
+  const selectAllInRound = useCallback(() => {
+    const ids = activeCandidates.slice(0, 6).map((c) => c.id)
+    if (!ids.length) return
+    app.safe(() =>
+      app.update(
+        (s) => ({
+          ...s,
+          selection: Array.from(new Set([...s.selection.filter((id) => !ids.includes(id)), ...ids])).slice(
+            -6,
+          ),
+        }),
+        undefined,
+        { undoLabel: `후보 ${ids.length}개를 모두 선택했습니다.`, silentUndo: true },
+      ),
+    )
+  }, [activeCandidates, app.safe, app.update])
+
+  const clearSelectionInRound = useCallback(() => {
+    const roundIds = new Set(listRef.current.map((c) => c.id))
+    app.safe(() =>
+      app.update(
+        (s) => ({
+          ...s,
+          selection: s.selection.filter((id) => !roundIds.has(id)),
+        }),
+        undefined,
+        { undoLabel: '선택을 해제했습니다.', silentUndo: true },
+      ),
+    )
+  }, [app.safe, app.update])
+
+  const rejectUnselectedInRound = useCallback(() => {
+    const targets = activeCandidates.filter((c) => !stateRef.current.selection.includes(c.id))
+    if (!targets.length) return
+    app.safe(() =>
+      app.update((s) => targets.reduce((acc, c) => reject(acc, c.id, jobsRef.current), s), undefined, {
+        undoLabel: `미선택 후보 ${targets.length}개를 제외했습니다.`,
+      }),
+    )
+  }, [activeCandidates, app.safe, app.update])
+
+  const handleUndo = useCallback(() => {
+    app.safe(app.undo)
+  }, [app.safe, app.undo])
+
+  const handleRedo = useCallback(() => {
+    app.safe(app.redo)
+  }, [app.safe, app.redo])
 
   const rejectWithReason = useCallback(
     (c: Candidate, why: string) => {
@@ -524,6 +608,10 @@ export default function WorkspacePage() {
         allRejected={allRejected}
         pinnedCount={pinned.size}
         pinCount={state.pins.length}
+        canUndo={app.canUndo}
+        canRedo={app.canRedo}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         onToggleHistory={handleToggleHistory}
         onSelectView={handleSelectView}
         onReveal={handleReveal}
@@ -693,6 +781,120 @@ export default function WorkspacePage() {
                   </div>
                 )}
               </div>
+              {!display && (activeCandidates.length >= 2 || htmlCandidateCount >= 2) && (
+                <div className="stage-controls flex flex-wrap items-center justify-between gap-2 px-5 pb-2 max-[780px]:px-3 min-w-0">
+                  {activeCandidates.length >= 2 && (
+                    <div
+                      className="flex flex-wrap items-center gap-1 min-w-0"
+                      role="group"
+                      aria-label="일괄 후보 작업"
+                    >
+                      <button
+                        type="button"
+                        className={btn('ghost', 'sm', 'min-h-7 px-2 text-xs text-muted hover:text-ink')}
+                        disabled={selectedInRound.length >= Math.min(activeCandidates.length, 6)}
+                        onClick={selectAllInRound}
+                      >
+                        <CheckSquare size={13} />
+                        전체 선택
+                      </button>
+                      <button
+                        type="button"
+                        className={btn('ghost', 'sm', 'min-h-7 px-2 text-xs text-muted hover:text-ink')}
+                        disabled={selectedInRound.length === 0}
+                        onClick={clearSelectionInRound}
+                      >
+                        <Square size={13} />
+                        선택 해제
+                      </button>
+                      <button
+                        type="button"
+                        className={btn(
+                          'ghost',
+                          'sm',
+                          'min-h-7 px-2 text-xs text-muted hover:text-error hover:bg-error-bg',
+                        )}
+                        disabled={
+                          selectedInRound.length === 0 || selectedInRound.length >= activeCandidates.length
+                        }
+                        onClick={rejectUnselectedInRound}
+                      >
+                        <Ban size={13} />
+                        미선택 제외
+                      </button>
+                    </div>
+                  )}
+                  {htmlCandidateCount >= 2 && (
+                    <div
+                      className="flex flex-wrap items-center gap-1.5 rounded-sm border border-line bg-surface px-2 py-1 text-xs min-w-0"
+                      role="group"
+                      aria-label="비교 화면 동기화"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={stageSync}
+                        title={stageSync ? '모든 카드 뷰포트·상태 동기화 켜짐' : '카드별 개별 제어'}
+                        className={classNames(
+                          'inline-flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-semibold transition-colors',
+                          stageSync
+                            ? 'bg-accent-soft text-link'
+                            : 'text-muted hover:bg-surface-hover hover:text-ink',
+                        )}
+                        onClick={() => setStageSync((on) => !on)}
+                      >
+                        {stageSync ? <Link2 size={13} /> : <Unlink2 size={13} />}
+                        동기화
+                      </button>
+                      <div className="flex items-center gap-0.5">
+                        {(
+                          [
+                            [0, Maximize2, '맞춤', '동기화 맞춤'],
+                            [1440, Monitor, '1440', '동기화 1440'],
+                            [768, Tablet, '768', '동기화 768'],
+                            [390, Smartphone, '390', '동기화 390'],
+                          ] as const
+                        ).map(([w, Icon, text, label]) => (
+                          <button
+                            key={w}
+                            type="button"
+                            aria-label={label}
+                            title={label}
+                            aria-pressed={stageSync && sharedWidth === w}
+                            className={classNames(
+                              'inline-flex items-center gap-1 rounded-xs px-1.5 py-1 text-[11px] font-medium transition-colors',
+                              stageSync && sharedWidth === w
+                                ? 'bg-accent-soft text-link font-semibold'
+                                : 'text-muted hover:bg-surface-hover hover:text-ink',
+                            )}
+                            onClick={() => {
+                              setSharedWidth(w)
+                              if (!stageSync) setStageSync(true)
+                            }}
+                          >
+                            <Icon size={12} />
+                            <span className="max-[480px]:hidden">{text}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <select
+                        className="rounded-xs border border-line bg-panel px-1.5 py-0.5 text-[11px] text-body cursor-pointer hover:border-edge-strong focus:border-accent"
+                        aria-label="동기화 미리보기 상태"
+                        value={sharedStage}
+                        onChange={(e) => {
+                          setSharedStage(e.target.value)
+                          if (!stageSync) setStageSync(true)
+                        }}
+                      >
+                        <option value="default">기본</option>
+                        <option value="loading">로딩</option>
+                        <option value="empty">빈 상태</option>
+                        <option value="error">오류</option>
+                        <option value="long">긴 글</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
               {round.review && (
                 <div
                   className="mx-4.5 mb-2.5 max-[780px]:mx-3 flex items-center gap-2.5 shrink-0 rounded-md border border-caution/25 bg-caution-bg px-3 py-1.5 text-[13px] text-caution"
@@ -770,6 +972,14 @@ export default function WorkspacePage() {
                       listLength={list.length}
                       dependsCount={dependsCount}
                       evaluationExists={evaluationExists}
+                      syncWidth={stageSync && htmlCandidateCount >= 2 && !display ? sharedWidth : undefined}
+                      onSyncWidth={
+                        stageSync && htmlCandidateCount >= 2 && !display ? setSharedWidth : undefined
+                      }
+                      syncStage={stageSync && htmlCandidateCount >= 2 && !display ? sharedStage : undefined}
+                      onSyncStage={
+                        stageSync && htmlCandidateCount >= 2 && !display ? setSharedStage : undefined
+                      }
                       onFocus={focusId}
                       onToggleEnlarge={toggleEnlarge}
                       onOpenInsight={openInsight}

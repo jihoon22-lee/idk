@@ -73,6 +73,26 @@ function mapMaterial(g: Generation, files: Files, transform: (value: string) => 
               })),
             }
           : {}),
+        ...(p.media
+          ? {
+              media: p.media.map((m) => ({
+                ...m,
+                src: transform(m.src),
+                alt: transform(m.alt),
+              })),
+            }
+          : {}),
+        ...(p.slides
+          ? {
+              slides: p.slides.map((s) => ({
+                ...s,
+                title: transform(s.title),
+                body: transform(s.body),
+                ...(s.notes !== undefined ? { notes: transform(s.notes) } : {}),
+                ...(s.visual !== undefined ? { visual: transform(s.visual) } : {}),
+              })),
+            }
+          : {}),
       })),
     },
     files: mapFiles(files, transform),
@@ -140,8 +160,10 @@ export function prepareMaterial(
     }
     return {
       ...a,
+      title: recover(a.title, maxMarkdown),
       summary: recover(a.summary, maxMarkdown),
       markdown: recover(a.markdown, maxMarkdown),
+      ...(a.assumption !== undefined ? { assumption: recover(a.assumption, maxMarkdown) } : {}),
       parts: a.parts.map((part) => ({
         ...part,
         label: recover(part.label, maxMarkdown),
@@ -154,6 +176,26 @@ export function prepareMaterial(
               columns: a.table.columns.map((col) => recover(col, maxMarkdown)),
               rows: a.table.rows.map((row) => row.map((cell) => recover(cell, maxMarkdown))),
             },
+          }
+        : {}),
+      ...(a.media
+        ? {
+            media: a.media.map((m) => ({
+              ...m,
+              src: recover(m.src, maxFile),
+              alt: recover(m.alt, maxMarkdown),
+            })),
+          }
+        : {}),
+      ...(a.slides
+        ? {
+            slides: a.slides.map((s) => ({
+              ...s,
+              title: recover(s.title, maxMarkdown),
+              body: recover(s.body, maxMarkdown),
+              ...(s.notes !== undefined ? { notes: recover(s.notes, maxMarkdown) } : {}),
+              ...(s.visual !== undefined ? { visual: recover(s.visual, maxFile) } : {}),
+            })),
           }
         : {}),
       files: mapFiles(a.files, (v) => recover(v, maxFile)),
@@ -402,6 +444,107 @@ function dynamicOnly(nodes: Tag[]) {
   )
 }
 
+const MAX_RUNTIME_CHECKS = 24
+const MAX_CHECK_SELECTOR = 500
+const MAX_CHECK_TEXT = 200
+const INLINE_HTML_TAGS = new Set([
+  'a',
+  'abbr',
+  'b',
+  'bdi',
+  'bdo',
+  'cite',
+  'code',
+  'data',
+  'del',
+  'dfn',
+  'em',
+  'i',
+  'ins',
+  'kbd',
+  'mark',
+  'q',
+  's',
+  'samp',
+  'small',
+  'span',
+  'strong',
+  'sub',
+  'sup',
+  'time',
+  'u',
+  'var',
+])
+const SKIP_TEXT_TAGS = new Set(['script', 'style', 'noscript', 'template', 'textarea', 'object', 'iframe'])
+
+function cleanCheckPrefix(raw: string, max: number): string {
+  const compact = raw.replace(/\0/g, '').replace(/\s+/g, ' ').trim()
+  const clipped = compact.length > max ? compact.slice(0, max).trimEnd() : compact
+  return clipped.toWellFormed()
+}
+
+function visibleTextFromPinHtml(html: string): string {
+  const root = parseDocument(html, { recognizeSelfClosing: true })
+  const chunks: string[] = []
+  const walk = (nodes: Node[]) => {
+    for (const node of nodes) {
+      if (isText(node)) {
+        if (node.data) chunks.push(node.data)
+      } else if (isTag(node) && !SKIP_TEXT_TAGS.has(node.name)) {
+        walk(node.children)
+        if (!INLINE_HTML_TAGS.has(node.name)) chunks.push(' ')
+      }
+    }
+  }
+  walk(root.children)
+  return cleanCheckPrefix(chunks.join(''), MAX_CHECK_TEXT)
+}
+
+/** Convert pinned UI elements into bounded Chromium BrowserCheck assertions for runtime DOM verification. */
+export function elementPinsToChecks(
+  elements: readonly ElementPin[],
+  existing: readonly { selector: string; text?: string }[] = [],
+): { selector: string; text?: string }[] {
+  const out: { selector: string; text?: string }[] = []
+  const seen = new Set<string>()
+  const push = (selector: string, text?: string) => {
+    if (out.length >= MAX_RUNTIME_CHECKS) return
+    const cleanSel = selector.replace(/\0/g, '').trim().toWellFormed()
+    if (!cleanSel || cleanSel.length > MAX_CHECK_SELECTOR) return
+    const cleanTxt = text ? cleanCheckPrefix(text, MAX_CHECK_TEXT) : undefined
+    const key = cleanSel + '\0' + (cleanTxt ?? '')
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push(cleanTxt ? { selector: cleanSel, text: cleanTxt } : { selector: cleanSel })
+  }
+  for (const check of existing) push(check.selector, check.text)
+  for (const el of elements) {
+    const selector = el.selector.replace(/\0/g, '').trim().toWellFormed()
+    if (!selector || selector.length > MAX_CHECK_SELECTOR) continue
+    const text = visibleTextFromPinHtml(el.html)
+    push(selector, text || undefined)
+  }
+  return out
+}
+
+function stripTaskMarkers(markdown: string): string {
+  let fence: string | null = null
+  return markdown
+    .split('\n')
+    .map((line) => {
+      const m = /^(\s*)(`{3,}|~{3,})/.exec(line)
+      if (m) {
+        const marker = m[2][0]
+        if (!fence) fence = marker
+        else if (fence === marker && new RegExp(`^\\s*${marker}{3,}\\s*$`).test(line)) fence = null
+        return line
+      }
+      if (fence) return line
+      return line.replace(/^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+)\[[ xX]\]\s+/, '$1')
+    })
+    .join('\n')
+}
+
 function sentenceCheck(g: Generation, a: Artifact) {
   const cache = new Map<string, string>()
   function plain(text: string) {
@@ -409,16 +552,28 @@ function sentenceCheck(g: Generation, a: Artifact) {
     if (!cache.has(text)) cache.set(text, visibleText(text))
     return cache.get(text)!
   }
+  function hasSentence(text: string, phrase: string) {
+    if (plain(text).includes(phrase)) return true
+    if (text.includes('[')) return plain(stripTaskMarkers(text)).includes(phrase)
+    return false
+  }
   return (value: string, owner?: string) => {
     const phrase = normalizeWhitespace(value)
     if (!phrase) hold('고정할 문장을 다시 선택하세요.')
-    if (plain(a.markdown).includes(phrase)) return true
+    if (hasSentence(a.markdown, phrase)) return true
     const parent =
       g.parents.find((p) => p.id === owner) ?? (!owner && g.parents.length === 1 ? g.parents[0] : undefined)
-    if (parent && plain(parent.markdown).includes(phrase)) return false
-    return [a.title, a.summary, ...(a.table?.columns ?? []), ...(a.table?.rows.flat() ?? [])].some((s) =>
-      normalizeWhitespace(s).includes(phrase),
+    if (parent && hasSentence(parent.markdown, phrase)) return false
+    if (
+      [a.title, a.summary, ...(a.table?.columns ?? []), ...(a.table?.rows.flat() ?? [])].some(
+        (s) => normalizeWhitespace(s).includes(phrase) || plain(s).includes(phrase),
+      )
     )
+      return true
+    if (a.parts.some((part) => hasSentence(part.value, phrase))) return true
+    if (a.slides?.some((slide) => hasSentence(slide.title, phrase) || hasSentence(slide.body, phrase)))
+      return true
+    return false
   }
 }
 
@@ -431,6 +586,7 @@ export function ensurePins(
   const files = mapFiles(a.files, (v) => v)
   const sentence = sentenceCheck(g, a)
   const warnings = new Set<string>()
+  const runtimePins: ElementPin[] = []
   const pinStatuses: PinStatus[] = g.pins.map((p) => ({
     id: p.id,
     label: p.label,
@@ -470,6 +626,7 @@ export function ensurePins(
         status: 'unverified',
         detail: '출력 형식이 달라 고정한 화면 요소의 HTML을 확인할 수 없습니다.',
       }
+      if (g.format === 'code' && /\.html?$/i.test(file)) runtimePins.push(p.element)
       continue
     }
     if (!Object.hasOwn(files, file)) hold('고정한 요소가 있는 HTML 파일을 찾을 수 없습니다.')
@@ -497,6 +654,7 @@ export function ensurePins(
           status: 'unverified',
           detail: '스크립트가 만드는 화면에서 고정한 요소를 확인할 수 없습니다.',
         }
+        runtimePins.push(entry.element)
         continue
       }
       if (!live) hold('고정한 화면 요소를 찾을 수 없습니다. 선택자를 확인하거나 고정을 해제하세요.')
@@ -552,5 +710,10 @@ export function ensurePins(
       file + '에서 변경된 고정 요소의 원래 문구 또는 마크업을 복원했습니다. 실행 화면에서 동작도 확인하세요.',
     )
   }
-  return { artifact: { ...a, files }, warnings: [...warnings], pinStatuses }
+  const mergedChecks = runtimePins.length ? elementPinsToChecks(runtimePins, a.checks ?? []) : undefined
+  return {
+    artifact: mergedChecks?.length ? { ...a, files, checks: mergedChecks } : { ...a, files },
+    warnings: [...warnings],
+    pinStatuses,
+  }
 }

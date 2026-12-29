@@ -37,6 +37,7 @@ import { reapOrphanContainers, registryFetch } from '../src/docker.ts'
 import { validateExecution } from '../src/run.ts'
 import { executionFailure } from '../src/executor.ts'
 import { prepareDependencies, installCommands } from '../src/dependencies.ts'
+import { browserAudit, browserChecks, browserCommand } from '../src/browser.ts'
 
 test('cleanup, install and a skipped test cannot authorize source application', () => {
   const checks = [
@@ -768,3 +769,192 @@ test('toPreview inlines CSS as <style> without double-base64, supports extended 
   assert.ok(out.preview.includes('data:video/mp4;base64,'))
   assert.ok(out.preview.includes('"@idk/preview-1"'), 'static-literal dynamic import should be mapped')
 })
+
+const hasChromium = !!browserCommand()
+const VALID_PIXEL_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+test(
+  'browserAudit captures desktop & mobile JPEG screenshots on a clean accessible page and preserves browserChecks compatibility',
+  { skip: !hasChromium },
+  async (t) => {
+    const doc =
+      '<!doctype html><html lang="ko"><head><title>Clean Page</title></head>' +
+      `<body><main><h1 data-idk="hero">안녕하세요</h1><img src="${VALID_PIXEL_PNG}" alt="pixel"></main></body></html>`
+    const audit = await browserAudit(doc, [{ selector: '[data-idk="hero"]', text: '안녕하세요' }], {
+      signal: AbortSignal.timeout(40_000),
+    })
+    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.equal(audit.checks.length, 2)
+    assert.ok(audit.checks.every((c) => c.status === 'passed'))
+    assert.match(audit.screenshots?.desktop ?? '', /^data:image\/jpeg;base64,/)
+    assert.match(audit.screenshots?.mobile ?? '', /^data:image\/jpeg;base64,/)
+    assert.equal(audit.consoleErrors, undefined)
+    assert.equal(audit.brokenImages, undefined)
+    assert.equal(audit.a11yViolations, undefined)
+
+    const legacyChecks = await browserChecks(doc, [{ selector: '[data-idk="hero"]', text: '안녕하세요' }], {
+      signal: AbortSignal.timeout(40_000),
+    })
+    assert.equal(legacyChecks.length, 2)
+    assert.ok(legacyChecks.every((c) => c.status === 'passed'))
+  },
+)
+
+test(
+  'browserAudit captures console.error and fails on uncaught pageerror with actionable diagnostics',
+  { skip: !hasChromium },
+  async (t) => {
+    const consoleOnlyDoc =
+      '<!doctype html><html lang="en"><head><title>Console Only</title></head>' +
+      '<body><h1>Loaded</h1><script>console.error("console-diag-123")</script></body></html>'
+    const consoleAudit = await browserAudit(consoleOnlyDoc, [], { signal: AbortSignal.timeout(40_000) })
+    if (consoleAudit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.ok(consoleAudit.checks.every((c) => c.status === 'passed'))
+    assert.deepEqual(consoleAudit.consoleErrors, ['console-diag-123'])
+    assert.match(consoleAudit.checks[0].detail ?? '', /console errors \(1\): console-diag-123/)
+
+    const crashDoc =
+      '<!doctype html><html lang="en"><head><title>Page Error</title></head>' +
+      '<body><h1>Visible</h1><script>console.error("secondary-err")</script><script>throw new Error("boom-runtime-42")</script></body></html>'
+    const crashAudit = await browserAudit(crashDoc, [], { signal: AbortSignal.timeout(40_000) })
+    assert.ok(crashAudit.checks.every((c) => c.status === 'failed'))
+    assert.match(crashAudit.checks[0].detail ?? '', /boom-runtime-42/)
+    assert.ok(crashAudit.consoleErrors?.some((e) => e.includes('boom-runtime-42')))
+    assert.ok(crashAudit.consoleErrors?.includes('secondary-err'))
+    assert.match(crashAudit.screenshots?.desktop ?? '', /^data:image\/jpeg;base64,/)
+  },
+)
+
+test(
+  'browserAudit detects broken images (naturalWidth === 0) while allowing valid images',
+  { skip: !hasChromium },
+  async (t) => {
+    const doc =
+      '<!doctype html><html lang="en"><head><title>Images</title></head><body>' +
+      `<img src="${VALID_PIXEL_PNG}" alt="good-img">` +
+      '<img src="data:image/png;base64,bm90LWEtcG5n" alt="corrupt-img">' +
+      '<img src="" alt="empty-img">' +
+      '</body></html>'
+    const audit = await browserAudit(doc, [], { signal: AbortSignal.timeout(40_000) })
+    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.ok(audit.checks.every((c) => c.status === 'failed'))
+    assert.match(audit.checks[0].detail ?? '', /Broken images \(2\)/)
+    assert.equal(audit.brokenImages?.length, 2)
+    assert.ok(audit.brokenImages?.some((item) => item.includes('corrupt-img')))
+    assert.ok(audit.brokenImages?.some((item) => item.includes('empty-img')))
+    assert.ok(!audit.brokenImages?.some((item) => item.includes('good-img')))
+  },
+)
+
+test(
+  'browserAudit runs built-in WCAG accessibility audit and aggregates unique violation counts',
+  { skip: !hasChromium },
+  async (t) => {
+    const doc =
+      '<!doctype html><html><head></head><body>' +
+      `<img src="${VALID_PIXEL_PNG}">` +
+      '<button></button>' +
+      '<a href="#section"></a>' +
+      '<input type="text">' +
+      '<h1>Title</h1><h3>Skipped Heading</h3>' +
+      '<div id="dup">One</div><div id="dup">Two</div>' +
+      '</body></html>'
+    const audit = await browserAudit(doc, [], { signal: AbortSignal.timeout(40_000) })
+    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.ok(audit.checks.every((c) => c.status === 'passed'))
+    const byId = new Map((audit.a11yViolations ?? []).map((v) => [v.id, v]))
+    for (const expectedId of [
+      'image-alt',
+      'button-name',
+      'link-name',
+      'label',
+      'document-title',
+      'html-has-lang',
+      'heading-order',
+      'duplicate-id',
+    ]) {
+      const entry = byId.get(expectedId)
+      assert.ok(entry, 'missing a11y violation: ' + expectedId)
+      assert.equal(entry.count, 1, 'count should not double across desktop & mobile for ' + expectedId)
+      assert.ok(entry.impact.length > 0)
+      assert.ok(entry.help.length > 0)
+    }
+    assert.match(audit.checks[0].detail ?? '', /a11y issues/)
+  },
+)
+
+test(
+  'browserAudit reports exact failing selector and missing vs text mismatch in Check.detail',
+  { skip: !hasChromium },
+  async (t) => {
+    const doc =
+      '<!doctype html><html lang="en"><head><title>Selectors</title></head>' +
+      '<body><h1 data-idk="hero">Actual Headline</h1></body></html>'
+    const audit = await browserAudit(
+      doc,
+      [
+        { selector: '[data-idk="missing-cta"]' },
+        { selector: '[data-idk="hero"]', text: 'Expected Headline' },
+      ],
+      { signal: AbortSignal.timeout(40_000) },
+    )
+    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.ok(audit.checks.every((c) => c.status === 'failed'))
+    for (const check of audit.checks) {
+      assert.match(check.detail ?? '', /Missing element: \[data-idk="missing-cta"\]/)
+      assert.match(
+        check.detail ?? '',
+        /Text mismatch at \[data-idk="hero"\]: expected "Expected Headline" \(got "Actual Headline"\)/,
+      )
+    }
+    assert.match(audit.screenshots?.desktop ?? '', /^data:image\/jpeg;base64,/)
+    assert.match(audit.screenshots?.mobile ?? '', /^data:image\/jpeg;base64,/)
+  },
+)
+
+test(
+  'executor.build attaches browser screenshots, consoleErrors and a11yViolations onto BuildResult',
+  { skip: !hasChromium },
+  async (t) => {
+    const { run } = await setup(t)
+    const built = await run.build(
+      {
+        owner,
+        location: 'local',
+        files: {
+          'index.html':
+            '<!doctype html><html lang="ko"><head><title>Build Audit</title></head>' +
+            '<body><h1 id="title">빌드 확인</h1><button></button><script>console.error("build-diag")</script></body></html>',
+        },
+        checks: [{ selector: '#title', text: '빌드 확인' }],
+      },
+      { signal: AbortSignal.timeout(45_000) },
+    )
+    if (built.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.equal(built.checks.filter((c) => c.name.startsWith('browser ') && c.status === 'passed').length, 2)
+    assert.match(built.screenshots?.desktop ?? '', /^data:image\/jpeg;base64,/)
+    assert.match(built.screenshots?.mobile ?? '', /^data:image\/jpeg;base64,/)
+    assert.deepEqual(built.consoleErrors, ['build-diag'])
+    assert.equal(built.brokenImages, undefined)
+    assert.ok(built.a11yViolations?.some((v) => v.id === 'button-name'))
+  },
+)

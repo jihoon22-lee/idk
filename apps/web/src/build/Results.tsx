@@ -1,20 +1,28 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import {
+  AlertTriangle,
   ArrowRight,
+  Camera,
   Check,
   ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleHelp,
   CircleMinus,
+  Copy,
+  ImageOff,
   LoaderCircle,
+  Monitor,
   Play,
+  Search,
+  ShieldAlert,
+  Smartphone,
   Terminal,
 } from 'lucide-react'
 import { isActive, type Build, type Check as Stage, type Job, type Payload } from '@idk/contracts'
 import { baseJob, uid } from '@idk/engine'
 import { cancel } from '../api.ts'
-import { failText, Modal } from '../common.tsx'
+import { classNames, failText, Modal } from '../common.tsx'
 import { btn, ui } from '../ui/primitives.tsx'
 import type { BuildProps } from '../buildProps.ts'
 import { messages, sourceOf } from './shared.ts'
@@ -43,6 +51,136 @@ const statusTone: Record<Stage['status'], string> = {
   unknown: 'bld-unknown text-caution',
 }
 
+type AnsiSegment = { text: string; className?: string }
+type AnsiState = {
+  bold: boolean
+  dim: boolean
+  italic: boolean
+  underline: boolean
+  fg: string
+  bg: string
+}
+
+const ANSI_FG: Record<number, string> = {
+  30: 'text-ink',
+  31: 'text-error',
+  32: 'text-good',
+  33: 'text-caution',
+  34: 'text-blue-700 dark:text-blue-400',
+  35: 'text-link',
+  36: 'text-mint',
+  37: 'text-body',
+  90: 'text-muted',
+  91: 'text-error',
+  92: 'text-good',
+  93: 'text-caution',
+  94: 'text-blue-600 dark:text-blue-300',
+  95: 'text-accent',
+  96: 'text-teal-600 dark:text-teal-300',
+  97: 'text-ink',
+}
+
+const ANSI_BG: Record<number, string> = {
+  40: 'bg-inset',
+  41: 'bg-error-bg',
+  42: 'bg-good-bg',
+  43: 'bg-caution-bg',
+  44: 'bg-blue-500/15',
+  45: 'bg-accent-soft',
+  46: 'bg-mint-soft',
+  47: 'bg-soft',
+  100: 'bg-inset',
+  101: 'bg-error-bg',
+  102: 'bg-good-bg',
+  103: 'bg-caution-bg',
+  104: 'bg-blue-500/20',
+  105: 'bg-accent-soft',
+  106: 'bg-mint-soft',
+  107: 'bg-panel',
+}
+
+// Match valid SGR sequences (\x1b[...m) in group 1 and strip all other OSC/CSI/ESC sequences safely.
+const ANSI_TOKEN = /\x1b(?:\[([0-9;]*)m|\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~]|[@-Z\\-_])|\x1b/g
+
+function stripAnsi(input: string) {
+  return input.replace(ANSI_TOKEN, '').replace(/\r/g, '')
+}
+
+function ansiClass(state: AnsiState): string {
+  const parts: string[] = []
+  if (state.bold) parts.push('font-semibold')
+  if (state.dim) parts.push('opacity-70')
+  if (state.italic) parts.push('italic')
+  if (state.underline) parts.push('underline')
+  if (state.fg) parts.push(state.fg)
+  if (state.bg) parts.push(state.bg, 'rounded-[2px] px-0.5')
+  return parts.join(' ')
+}
+
+function parseAnsiLine(line: string, state: AnsiState): AnsiSegment[] {
+  const normalized = line.replace(/\r/g, '')
+  const segments: AnsiSegment[] = []
+  let lastIndex = 0
+  ANSI_TOKEN.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = ANSI_TOKEN.exec(normalized)) !== null) {
+    if (match.index > lastIndex) {
+      const text = normalized.slice(lastIndex, match.index)
+      const cls = ansiClass(state)
+      segments.push(cls ? { text, className: cls } : { text })
+    }
+    if (match[1] !== undefined) {
+      const rawCodes = match[1] ? match[1].split(';').map((n) => Number.parseInt(n, 10)) : [0]
+      for (let i = 0; i < rawCodes.length; i++) {
+        const code = Number.isFinite(rawCodes[i]) ? rawCodes[i] : 0
+        if (code === 0) {
+          state.bold = false
+          state.dim = false
+          state.italic = false
+          state.underline = false
+          state.fg = ''
+          state.bg = ''
+        } else if (code === 1) state.bold = true
+        else if (code === 2) state.dim = true
+        else if (code === 3) state.italic = true
+        else if (code === 4) state.underline = true
+        else if (code === 22) {
+          state.bold = false
+          state.dim = false
+        } else if (code === 23) state.italic = false
+        else if (code === 24) state.underline = false
+        else if (code === 39) state.fg = ''
+        else if (code === 49) state.bg = ''
+        else if (code === 38 || code === 48) {
+          // Safely consume extended 256-color (5;n) or truecolor (2;r;g;b) parameters.
+          if (rawCodes[i + 1] === 5) i += 2
+          else if (rawCodes[i + 1] === 2) i += 4
+        } else if (ANSI_FG[code]) state.fg = ANSI_FG[code]
+        else if (ANSI_BG[code]) state.bg = ANSI_BG[code]
+      }
+    }
+    lastIndex = match.index + match[0].length
+  }
+  if (lastIndex < normalized.length) {
+    const text = normalized.slice(lastIndex)
+    const cls = ansiClass(state)
+    segments.push(cls ? { text, className: cls } : { text })
+  }
+  return segments
+}
+
+function safeScreenshot(src?: string) {
+  if (!src) return undefined
+  return /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/.test(src) ? src : undefined
+}
+
+function impactTone(impact: string) {
+  const low = impact.toLowerCase()
+  if (low === 'critical' || low === 'serious') return ui.pillError
+  if (low === 'moderate') return ui.pillCaution
+  return ui.pillNeutral
+}
+
 export function Results({
   job,
   openRun,
@@ -61,6 +199,27 @@ export function Results({
   viewDiff: () => void
 }) {
   const [stopping, setStopping] = useState(false)
+  const [logQuery, setLogQuery] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [shotTab, setShotTab] = useState<'desktop' | 'mobile'>('desktop')
+
+  const rawLogs = job ? job.logs.join('\n') : ''
+  const parsedLogLines = useMemo(() => {
+    if (!rawLogs) return []
+    const state: AnsiState = { bold: false, dim: false, italic: false, underline: false, fg: '', bg: '' }
+    return rawLogs.split('\n').map((line) => ({
+      plain: stripAnsi(line),
+      segments: parseAnsiLine(line, state),
+    }))
+  }, [rawLogs])
+
+  const logNeedle = logQuery.trim().toLowerCase()
+  const visibleLogLines = useMemo(
+    () =>
+      logNeedle ? parsedLogLines.filter((l) => l.plain.toLowerCase().includes(logNeedle)) : parsedLogLines,
+    [parsedLogLines, logNeedle],
+  )
+
   if (!job)
     return (
       <div className="flex flex-col items-center justify-center h-full gap-2 p-5 text-center text-muted">
@@ -73,21 +232,56 @@ export function Results({
         </button>
       </div>
     )
+
   const build = job.result?.build
   const problem =
     build?.error ||
     job.error ||
     (job.status === 'unknown' || job.status === 'failed' ? '실행 결과를 확인할 수 없습니다.' : '')
   const failed = (build?.checks ?? []).filter((s) => s.status === 'failed' || s.status === 'unknown')
-  const logs = job.logs.join('\n')
+  const consoleErrors = build?.consoleErrors ?? []
+  const brokenImages = build?.brokenImages ?? []
+  const a11yViolations = build?.a11yViolations ?? []
+  const hasDiagnostics = consoleErrors.length > 0 || brokenImages.length > 0 || a11yViolations.length > 0
+
+  const desktopShot = safeScreenshot(build?.screenshots?.desktop)
+  const mobileShot = safeScreenshot(build?.screenshots?.mobile)
+  const activeShotTab =
+    shotTab === 'desktop' ? (desktopShot ? 'desktop' : 'mobile') : mobileShot ? 'mobile' : 'desktop'
+  const activeShotSrc = activeShotTab === 'desktop' ? desktopShot : mobileShot
+
+  const diagnosticParts: string[] = []
+  if (failed.length) {
+    diagnosticParts.push('[실패한 검사]', ...failed.map((s) => `- ${s.name}: ${s.detail ?? s.status}`))
+  }
+  if (consoleErrors.length) {
+    diagnosticParts.push(
+      `[브라우저 콘솔 오류 (${consoleErrors.length}건)]`,
+      ...consoleErrors.slice(0, 10).map((e) => `- ${e}`),
+    )
+  }
+  if (brokenImages.length) {
+    diagnosticParts.push(
+      `[깨진 이미지 (${brokenImages.length}건)]`,
+      ...brokenImages.slice(0, 10).map((src) => `- ${src}`),
+    )
+  }
+  if (a11yViolations.length) {
+    diagnosticParts.push(
+      `[접근성 위반 (${a11yViolations.length}종)]`,
+      ...a11yViolations.slice(0, 12).map((v) => `- [${v.impact}] ${v.id} (${v.count}건): ${v.help}`),
+    )
+  }
+
   const retryNote = [
-    '다음 빌드 결과를 참고해 구현을 수정해 주세요.',
+    '다음 빌드 및 브라우저 검증 결과를 참고해 구현을 수정해 주세요.',
     problem,
-    ...failed.map((s) => s.name + ' · ' + (s.detail ?? s.status)),
+    ...diagnosticParts,
   ]
     .filter(Boolean)
     .join('\n')
-    .slice(0, 3000)
+    .slice(0, 4000)
+
   async function stop(id: string) {
     setStopping(true)
     try {
@@ -98,6 +292,18 @@ export function Results({
       setStopping(false)
     }
   }
+
+  async function copyLogs() {
+    const plainText = visibleLogLines.map((l) => l.plain).join('\n')
+    try {
+      await navigator.clipboard.writeText(plainText)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      onError('로그를 클립보드에 복사할 수 없습니다.')
+    }
+  }
+
   return (
     <div className="flex flex-col flex-1 min-h-0 gap-4 overflow-auto overscroll-contain p-4.5 @max-[500px]:p-3">
       <div className="flex items-center justify-between gap-2.5 min-w-0" role="status">
@@ -125,6 +331,7 @@ export function Results({
           </span>
         )}
       </div>
+
       {problem && (
         <div className="flex flex-col gap-2 min-w-0">
           <p className={ui.noticeError} role="alert">
@@ -142,6 +349,7 @@ export function Results({
           </div>
         </div>
       )}
+
       {build && (
         <div className="bld-steps divide-y divide-line">
           {build.checks.map((check, i) => {
@@ -163,8 +371,177 @@ export function Results({
           })}
         </div>
       )}
+
+      {/* Structured browser diagnostics */}
+      {hasDiagnostics && (
+        <div className="rounded-md border border-line bg-panel divide-y divide-line overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-soft">
+            <strong className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink">
+              <AlertTriangle size={14} className="text-caution shrink-0" />
+              브라우저 진단
+            </strong>
+            {!problem && (
+              <button
+                type="button"
+                className={btn('ghost', 'sm', 'text-link hover:text-link px-2 min-h-7 text-xs')}
+                onClick={() => repair(retryNote)}
+              >
+                오류 수정 요청 작성
+                <ArrowRight size={14} />
+              </button>
+            )}
+          </div>
+
+          {consoleErrors.length > 0 && (
+            <div className="px-3.5 py-3 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-error">
+                  <CircleAlert size={14} />
+                  콘솔 오류
+                </span>
+                <span className={ui.pillBase + ' ' + ui.pillError}>{consoleErrors.length}건</span>
+              </div>
+              <ul className="m-0 p-0 list-none flex flex-col gap-1 max-h-40 overflow-auto">
+                {consoleErrors.map((err, i) => (
+                  <li
+                    key={i}
+                    className="rounded-xs bg-error-bg/70 px-2.5 py-1.5 font-mono text-xs text-error whitespace-pre-wrap [overflow-wrap:anywhere]"
+                  >
+                    {err}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {brokenImages.length > 0 && (
+            <div className="px-3.5 py-3 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-caution">
+                  <ImageOff size={14} />
+                  깨진 이미지
+                </span>
+                <span className={ui.pillBase + ' ' + ui.pillCaution}>{brokenImages.length}건</span>
+              </div>
+              <ul className="m-0 p-0 list-none flex flex-col gap-1 max-h-36 overflow-auto">
+                {brokenImages.map((src, i) => (
+                  <li
+                    key={i}
+                    className="rounded-xs bg-caution-bg/70 px-2.5 py-1.5 font-mono text-xs text-caution [overflow-wrap:anywhere]"
+                  >
+                    {src}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {a11yViolations.length > 0 && (
+            <div className="px-3.5 py-3 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                  <ShieldAlert size={14} className="text-caution" />
+                  접근성 위반
+                </span>
+                <span className={ui.pillBase + ' ' + ui.pillCaution}>{a11yViolations.length}종</span>
+              </div>
+              <ul className="m-0 p-0 list-none flex flex-col gap-1.5 max-h-48 overflow-auto">
+                {a11yViolations.map((v, i) => (
+                  <li
+                    key={v.id + ':' + i}
+                    className="flex items-start justify-between gap-2 rounded-xs border border-line bg-soft px-2.5 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center flex-wrap gap-1.5">
+                        <span
+                          className={ui.pillBase + ' ' + impactTone(v.impact) + ' text-[11px] py-0 px-1.5'}
+                        >
+                          {v.impact}
+                        </span>
+                        <code className="font-mono font-semibold text-ink">{v.id}</code>
+                      </div>
+                      <p className="m-0 mt-1 text-body break-keep">{v.help}</p>
+                    </div>
+                    <span className="shrink-0 font-semibold text-muted tabular-nums">{v.count}건</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Visual verification screenshots */}
+      {(desktopShot || mobileShot) && (
+        <details open className="rounded-md border border-line bg-panel overflow-hidden">
+          <summary className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-soft cursor-pointer font-semibold text-[13px] text-ink list-none">
+            <span className="inline-flex items-center gap-1.5">
+              <Camera size={14} className="text-muted shrink-0" />
+              브라우저 캡처
+            </span>
+            <span className="text-xs font-normal text-muted">
+              {desktopShot && mobileShot
+                ? '1440×900 · 390×844'
+                : desktopShot
+                  ? '1440×900 데스크톱'
+                  : '390×844 모바일'}
+            </span>
+          </summary>
+          <div className="p-3 flex flex-col gap-3 border-t border-line">
+            {desktopShot && mobileShot && (
+              <div className={ui.segTrack + ' self-start'} role="group" aria-label="브라우저 캡처 화면 선택">
+                <button
+                  type="button"
+                  className={ui.segItem + ' min-h-7 px-2.5 text-xs'}
+                  aria-pressed={activeShotTab === 'desktop'}
+                  onClick={() => setShotTab('desktop')}
+                >
+                  <Monitor size={13} />
+                  데스크톱 1440×900
+                </button>
+                <button
+                  type="button"
+                  className={ui.segItem + ' min-h-7 px-2.5 text-xs'}
+                  aria-pressed={activeShotTab === 'mobile'}
+                  onClick={() => setShotTab('mobile')}
+                >
+                  <Smartphone size={13} />
+                  모바일 390×844
+                </button>
+              </div>
+            )}
+            {activeShotSrc && (
+              <div className="rounded-sm border border-line bg-soft p-2 flex items-center justify-center overflow-hidden">
+                <img
+                  src={activeShotSrc}
+                  alt={
+                    activeShotTab === 'desktop'
+                      ? '브라우저 캡처 · 데스크톱 1440×900'
+                      : '브라우저 캡처 · 모바일 390×844'
+                  }
+                  className={classNames(
+                    'block max-h-[380px] rounded-xs border border-line bg-white object-contain',
+                    activeShotTab === 'mobile' ? 'max-w-[260px]' : 'max-w-full',
+                  )}
+                />
+              </div>
+            )}
+          </div>
+        </details>
+      )}
+
       {build && (
         <div className="flex items-center justify-end flex-wrap gap-2">
+          {!problem && !hasDiagnostics && failed.length > 0 && (
+            <button
+              type="button"
+              className={btn('ghost', 'sm', 'text-link hover:text-link px-2 mr-auto')}
+              onClick={() => repair(retryNote)}
+            >
+              오류 수정 요청 작성
+              <ArrowRight size={15} />
+            </button>
+          )}
           <button
             type="button"
             className={btn('ghost', 'sm', 'text-link hover:text-link px-2')}
@@ -179,15 +556,63 @@ export function Results({
           )}
         </div>
       )}
+
       {publication}
-      {logs && (
-        <div>
-          <p className="m-0 font-semibold text-[13px] text-ink">실행 로그</p>
+
+      {rawLogs && (
+        <div className="flex flex-col gap-2 min-w-0">
+          <div className="flex items-center justify-between flex-wrap gap-2 min-w-0">
+            <p className="m-0 font-semibold text-[13px] text-ink">실행 로그</p>
+            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+              <label className="flex items-center gap-1.5 rounded-xs border border-edge bg-panel px-2 py-1 focus-within:border-accent min-w-[140px]">
+                <Search size={13} className="text-muted shrink-0" />
+                <input
+                  type="search"
+                  value={logQuery}
+                  aria-label="실행 로그 검색"
+                  placeholder="로그 검색…"
+                  onChange={(e) => setLogQuery(e.target.value)}
+                  className="flex-1 min-w-0 bg-transparent text-xs text-ink placeholder:text-muted/80"
+                />
+              </label>
+              {logNeedle && (
+                <span className="text-xs text-muted tabular-nums">
+                  {visibleLogLines.length}/{parsedLogLines.length}줄
+                </span>
+              )}
+              <button
+                type="button"
+                className={btn('secondary', 'sm', 'min-h-7 px-2 text-xs')}
+                onClick={() => void copyLogs()}
+              >
+                {copied ? <Check size={13} className="text-good" /> : <Copy size={13} />}
+                {copied ? '복사됨' : '로그 복사'}
+              </button>
+            </div>
+          </div>
           <pre
-            className="mt-2 max-h-60 overflow-auto rounded-md border border-line bg-soft px-4 py-3 font-mono text-xs leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere]"
+            className="m-0 max-h-64 overflow-auto rounded-md border border-line bg-soft px-4 py-3 font-mono text-xs leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere]"
             tabIndex={0}
           >
-            {logs}
+            {visibleLogLines.length ? (
+              visibleLogLines.map((line, lineIdx) => (
+                <div key={lineIdx}>
+                  {line.segments.length
+                    ? line.segments.map((seg, segIdx) =>
+                        seg.className ? (
+                          <span key={segIdx} className={seg.className}>
+                            {seg.text}
+                          </span>
+                        ) : (
+                          <span key={segIdx}>{seg.text}</span>
+                        ),
+                      )
+                    : ' '}
+                </div>
+              ))
+            ) : (
+              <span className="font-sans text-muted">일치하는 로그가 없습니다.</span>
+            )}
           </pre>
         </div>
       )}

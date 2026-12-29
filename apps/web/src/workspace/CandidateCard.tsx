@@ -33,6 +33,7 @@ import {
   type Workspace,
 } from '@idk/contracts'
 import { classNames, clean, Empty, Menu, routeName } from '../common.tsx'
+import { askPrompt } from '../ConfirmDialog.tsx'
 import type { Request } from '../Composer.tsx'
 import DocumentView, { ExportMenu } from '../Document.tsx'
 import { letter } from '../Notes.tsx'
@@ -61,6 +62,10 @@ type Props = {
   listLength: number
   dependsCount: number
   evaluationExists: boolean
+  syncWidth?: number
+  onSyncWidth?: (w: number) => void
+  syncStage?: string
+  onSyncStage?: (s: string) => void
   onFocus: (candidateId: string) => void
   onToggleEnlarge: (candidateId: string) => void
   onOpenInsight: () => void
@@ -95,6 +100,10 @@ export const CandidateCard = memo(function CandidateCard({
   listLength,
   dependsCount,
   evaluationExists,
+  syncWidth,
+  onSyncWidth,
+  syncStage,
+  onSyncStage,
   onFocus,
   onToggleEnlarge,
   onOpenInsight,
@@ -264,11 +273,18 @@ export const CandidateCard = memo(function CandidateCard({
               type="button"
               className={btn('ghost', 'sm')}
               onClick={() => {
-                const why = window.prompt(
-                  '다음 탐색에서 피하고 싶은 점을 적어주세요. 입력하지 않아도 됩니다.',
-                  c.notes ?? '',
-                )
-                if (why !== null) onRejectReason(c, why)
+                void askPrompt({
+                  title: c.notes ? '제외 이유 수정' : '제외 이유 추가',
+                  message: '다음 탐색에서 피하고 싶은 점을 적어주세요. 입력하지 않아도 됩니다.',
+                  label: '피하고 싶은 점',
+                  defaultValue: c.notes ?? '',
+                  placeholder: '예: 구성이 복잡하거나 톤이 맞지 않음',
+                  confirmLabel: '저장',
+                  maxLength: 2000,
+                  multiline: true,
+                }).then((why) => {
+                  if (why !== null) onRejectReason(c, why)
+                })
               }}
             >
               {c.notes ? '이유 수정' : '이유 추가'}
@@ -282,6 +298,10 @@ export const CandidateCard = memo(function CandidateCard({
           {html ? (
             <Preview
               html={html}
+              syncWidth={syncWidth}
+              onSyncWidth={onSyncWidth}
+              syncStage={syncStage}
+              onSyncStage={onSyncStage}
               onEdit={(target) => onSelectPortion({ c, a, target })}
               onSelect={(el) => onKeep(c, { element: el, label: '화면 요소', value: el.selector })}
             />
@@ -362,6 +382,45 @@ export const CandidateCard = memo(function CandidateCard({
               <Ban size={16} />
             </button>
             <span className="grow" />
+            {!display && (
+              <button
+                type="button"
+                title={c.selected ? '확정됨 · 평가 보기' : '이 결과로 확정'}
+                className={btn(
+                  c.selected ? 'secondary' : 'ghost',
+                  'sm',
+                  classNames(
+                    '@max-[439px]:hidden px-2',
+                    c.selected
+                      ? 'border-accent-edge bg-accent-soft text-link hover:bg-accent-soft'
+                      : 'text-body hover:text-link',
+                  ),
+                )}
+                onClick={() => (c.selected ? onEvaluate(c) : onAccept({ c, a }))}
+              >
+                {c.selected ? <CheckCircle2 size={14} /> : <ClipboardCheck size={14} />}
+                {c.selected ? '확정됨' : '확정'}
+              </button>
+            )}
+            <button
+              type="button"
+              title="여기에서 분기"
+              className={btn('ghost', 'sm', '@max-[519px]:hidden px-2')}
+              onClick={() => onGenerate({ action: 'branch', parentIds: [c.id] })}
+            >
+              <GitBranch size={14} />
+              분기
+            </button>
+            <button
+              type="button"
+              aria-label="버전 비교"
+              title="버전 비교"
+              className={btn('ghost', 'sm', '@max-[589px]:hidden px-2 @max-[649px]:px-1.5')}
+              onClick={() => onCompare(c)}
+            >
+              <Columns2 size={14} />
+              <span className="@max-[649px]:hidden">버전 비교</span>
+            </button>
             {display && (
               <button
                 type="button"

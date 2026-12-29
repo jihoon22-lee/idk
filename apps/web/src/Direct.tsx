@@ -13,6 +13,7 @@ import {
 import { empty, now, uid } from '@idk/engine'
 import type { Artifact, Workspace } from '@idk/contracts'
 import { Modal, IconButton, failText, useLeaveWarning, classNames } from './common.tsx'
+import { askConfirm } from './ConfirmDialog.tsx'
 import { useApp } from './state.tsx'
 
 const modes = [
@@ -229,13 +230,28 @@ export default function Direct() {
       .some((v) => v.value || v.name)
   useLeaveWarning(dirty)
   function close() {
-    if (!dirty || window.confirm('입력한 초안을 지우고 닫을까요?')) app.show(undefined)
+    if (!dirty) {
+      app.show(undefined)
+      return
+    }
+    void askConfirm({
+      title: '초안 닫기',
+      message: '입력한 초안을 지우고 닫을까요?',
+      confirmLabel: '지우고 닫기',
+      danger: true,
+    }).then((ok) => {
+      if (ok) app.show(undefined)
+    })
   }
   const ready = fields.filter((f) => f.value.trim())
-  function start() {
+  async function start() {
     if (
       modes.some(([id]) => id !== mode && groups[id].some((f) => f.name || f.value)) &&
-      !window.confirm('다른 형식에 입력한 초안을 지우고 현재 형식으로 비교할까요?')
+      !(await askConfirm({
+        title: '현재 형식으로 비교',
+        message: '다른 형식에 입력한 초안을 지우고 현재 형식으로 비교할까요?',
+        confirmLabel: '비교 시작',
+      }))
     )
       return
     const heading = title.trim() || '직접 비교 · ' + modes.find(([m]) => m === mode)![1]
@@ -280,7 +296,7 @@ export default function Direct() {
               type="button"
               className="primary max-[660px]:px-3 max-[660px]:text-sm"
               disabled={ready.length < 2 || busy}
-              onClick={start}
+              onClick={() => void start()}
             >
               {busy ? '읽는 중…' : '비교 시작'}
               <ArrowRight size={16} />

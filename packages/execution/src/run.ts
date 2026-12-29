@@ -12,7 +12,7 @@ import type { Tree } from './files.ts'
 import type { Box, Output } from './boxes.ts'
 import { CloudBox } from './cloud.ts'
 import { DockerBox } from './docker.ts'
-import { browserChecks } from './browser.ts'
+import { browserAudit } from './browser.ts'
 import { decodeCapture, toPreview } from './preview.ts'
 import { prepareDependencies } from './dependencies.ts'
 
@@ -132,6 +132,8 @@ async function runSteps(box: Box, tree: Tree, plan: Plan, checks: Check[], opts:
   return decodeCapture(snapshot.stdout)
 }
 
+const MAX_PREVIEW_WITH_SCREENSHOTS_BYTES = 8 * 1024 * 1024
+
 async function verify(
   tree: Tree,
   clipped: boolean,
@@ -159,7 +161,25 @@ async function verify(
       : 'Standalone HTML available',
   })
   opts.onLog?.('Checking the preview at desktop and mobile widths')
-  job.checks.push(...(await browserChecks(capture.preview, assertions, opts, cfg.browserBin)))
+  const audit = await browserAudit(capture.preview, assertions, opts, cfg.browserBin)
+  job.checks.push(...audit.checks)
+  if (audit.screenshots) {
+    let used = Buffer.byteLength(job.preview)
+    const bounded: { desktop?: string; mobile?: string } = {}
+    for (const key of ['desktop', 'mobile'] as const) {
+      const shot = audit.screenshots[key]
+      if (!shot) continue
+      const size = Buffer.byteLength(shot)
+      if (used + size <= MAX_PREVIEW_WITH_SCREENSHOTS_BYTES) {
+        bounded[key] = shot
+        used += size
+      }
+    }
+    if (bounded.desktop || bounded.mobile) job.screenshots = bounded
+  }
+  if (audit.consoleErrors?.length) job.consoleErrors = audit.consoleErrors
+  if (audit.brokenImages?.length) job.brokenImages = audit.brokenImages
+  if (audit.a11yViolations?.length) job.a11yViolations = audit.a11yViolations
 }
 
 /** No host shell. A static local input can be checked directly in the same

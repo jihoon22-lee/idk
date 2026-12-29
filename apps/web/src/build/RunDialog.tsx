@@ -1,8 +1,8 @@
-import { useState } from 'react'
-import { Cloud, Laptop, Play, LoaderCircle, SlidersHorizontal, Plus, Trash2 } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Cloud, Laptop, Play, LoaderCircle, SlidersHorizontal, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { baseJob, uid } from '@idk/engine'
 import type { BuildPayload, Job, Location, Via } from '@idk/contracts'
-import type { BuildProps } from '../buildProps.ts'
+import { buildBrowserChecks, type BuildProps } from '../buildProps.ts'
 import { failText, Modal } from '../common.tsx'
 import { btn, ui } from '../ui/primitives.tsx'
 import { channel, checkedPath, commandText, runCommands, sameSource, sizeLabel, sizeOf } from './shared.ts'
@@ -10,10 +10,19 @@ import { channel, checkedPath, commandText, runCommands, sameSource, sizeLabel, 
 type Props = {
   context: BuildProps
   previous?: Job
+  deletedPaths?: string[]
+  onRestoreDeleted?: (path: string) => void
   close: () => void
   onRun: (request: BuildPayload) => Promise<void>
 }
-export default function RunDialog({ context, previous, close, onRun }: Props) {
+export default function RunDialog({
+  context,
+  previous,
+  deletedPaths,
+  onRestoreDeleted,
+  close,
+  onRun,
+}: Props) {
   const { state, artifact, options, openSettings } = context
   const { settings, sourceContext } = state
   const source = settings.source
@@ -24,7 +33,11 @@ export default function RunDialog({ context, previous, close, onRun }: Props) {
   const [test, setTest] = useState(commandText(cached?.commands?.test))
   const [dev, setDev] = useState(commandText(cached?.commands?.dev))
   const [port, setPort] = useState(cached?.commands?.port?.toString() ?? '')
-  const [deletions, setDeletions] = useState('')
+  const [deletions, setDeletions] = useState(() =>
+    [...new Set([...(deletedPaths ?? []), ...(cached?.deletePaths ?? [])])]
+      .filter((p) => !Object.hasOwn(artifact.files, p))
+      .join('\n'),
+  )
   const [cloudConsent, confirmCloud] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -33,21 +46,40 @@ export default function RunDialog({ context, previous, close, onRun }: Props) {
   const unavailable = moved || !target?.[location] || (source?.kind === 'local' && !target?.local)
   const sourceDigest = source && sameSource(source, sourceContext?.source) ? sourceContext?.digest : undefined
   const fileCount = Object.keys(artifact.files).length
-  const [previewChecks, setPreviewChecks] = useState(cached?.checks ?? artifact.checks ?? [])
+  const [previewChecks, setPreviewChecks] = useState(() =>
+    buildBrowserChecks(artifact, state.pins, cached?.checks),
+  )
+
+  const scheduledDeletes = useMemo(
+    () => [
+      ...new Set(
+        deletions
+          .split('\n')
+          .map((x) => x.trim())
+          .filter(Boolean),
+      ),
+    ],
+    [deletions],
+  )
+
+  function restoreDelete(targetPath: string) {
+    setDeletions((prev) =>
+      prev
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line && line !== targetPath)
+        .join('\n'),
+    )
+    onRestoreDeleted?.(targetPath)
+  }
+
   async function submit() {
     if (busy || unavailable || (location === 'cloud' && !cloudConsent)) return
     setError('')
     setBusy(true)
     try {
       const commands = runCommands(build, test, dev, port)
-      const deletePaths = [
-        ...new Set(
-          deletions
-            .split('\n')
-            .map((x) => x.trim())
-            .filter(Boolean),
-        ),
-      ]
+      const deletePaths = scheduledDeletes
       if (deletePaths.length > 180) throw new Error('한 번에 삭제할 수 있는 파일은 최대 180개입니다.')
       if (deletePaths.some((name) => !checkedPath(name) || Object.hasOwn(artifact.files, name)))
         throw new Error('수정 파일과 겹치지 않는 삭제 경로를 입력해 주세요.')
@@ -91,6 +123,39 @@ export default function RunDialog({ context, previous, close, onRun }: Props) {
             {sizeLabel(sizeOf(artifact.files))}
           </span>
         </div>
+        {scheduledDeletes.length > 0 && (
+          <div className="flex flex-col gap-2 rounded-md border border-error/25 bg-error-bg/50 px-3.5 py-3">
+            <div className="flex items-center justify-between gap-2">
+              <strong className="inline-flex items-center gap-1.5 text-xs font-semibold text-error">
+                <Trash2 size={14} />
+                삭제 예정 파일 · {scheduledDeletes.length}개
+              </strong>
+              <span className="text-[11px] text-muted">실행 전 복원 가능</span>
+            </div>
+            <ul className="m-0 p-0 list-none flex flex-col gap-1 max-h-36 overflow-auto">
+              {scheduledDeletes.map((p) => (
+                <li
+                  key={p}
+                  className="flex items-center justify-between gap-2 rounded-xs bg-panel/80 border border-line px-2.5 py-1.5"
+                >
+                  <span className="min-w-0 flex-1 font-mono text-xs text-ink truncate" title={p}>
+                    {p}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className={btn('secondary', 'sm', 'min-h-7 px-2 text-xs shrink-0')}
+                    title={p + ' 복원'}
+                    onClick={() => restoreDelete(p)}
+                  >
+                    <RotateCcw size={12} />
+                    복원
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div className="flex flex-col gap-2 min-w-0">
           <div className="flex items-center justify-between gap-2 min-w-0">
             <strong className="text-sm font-semibold text-ink">실행 위치</strong>

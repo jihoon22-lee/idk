@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  LoaderCircle,
   NotebookPen,
   Plus,
   Printer,
@@ -16,9 +17,11 @@ import { notebook, recordFollowUp } from '@idk/engine/notebook'
 import { actions, formats, type FollowUp, type Round } from '@idk/contracts'
 import { useApp } from './state.tsx'
 import { clean, classNames, IconButton, Modal, saveFile, StatusBadge, useLeaveWarning } from './common.tsx'
+import { askConfirm } from './ConfirmDialog.tsx'
 import { Prose } from './Document.tsx'
 
 const MemoProse = memo(Prose)
+const AUTOSAVE_KEY = 'idk-notebook-autosave'
 
 const empty = (): FollowUp => ({ note: '', items: [] })
 function next(r: Round) {
@@ -37,11 +40,17 @@ export default function Notebook() {
   const [pending, task] = useState('')
   const [printing, setPrinting] = useState(false)
   const [idleMarkdown, setIdleMarkdown] = useState<string | null>(null)
+  const [autoSave, setAutoSave] = useState(() => {
+    try {
+      return localStorage.getItem(AUTOSAVE_KEY) !== 'false'
+    } catch {
+      return true
+    }
+  })
+  const [autoSavedAt, setAutoSavedAt] = useState<number | null>(null)
   const input = useRef<HTMLInputElement>(null)
-  const changed = useMemo(
-    () => JSON.stringify(draft) !== JSON.stringify(next(r)) || !!pending.trim(),
-    [draft, r, pending],
-  )
+  const draftChanged = useMemo(() => JSON.stringify(draft) !== JSON.stringify(next(r)), [draft, r])
+  const changed = draftChanged || !!pending.trim()
   const snapshot = useMemo(
     () =>
       pending.trim() && draft.items.length < 30
@@ -107,12 +116,55 @@ export default function Notebook() {
     }
   }, [r.id])
   useLeaveWarning(changed)
-  const discard = () => !busy && (!changed || window.confirm('저장하지 않은 노트 변경을 버릴까요?'))
-  function choose(round: Round) {
-    if (!discard()) return
+
+  // Debounced auto-save after 2 seconds of idle typing when enabled.
+  useEffect(() => {
+    if (!autoSave || !draftChanged || busy) return
+    const targetRoundId = r.id
+    const currentDraft = draft
+    const timer = window.setTimeout(() => {
+      wait(true)
+      void app
+        .update((prev) => recordFollowUp(prev, targetRoundId, currentDraft))
+        .then(() => {
+          setAutoSavedAt(Date.now())
+        })
+        .catch((e) => {
+          app.problem(e)
+        })
+        .finally(() => {
+          wait(false)
+        })
+    }, 2000)
+    return () => window.clearTimeout(timer)
+  }, [autoSave, draftChanged, busy, draft, r.id])
+
+  function toggleAutoSave() {
+    setAutoSave((prev) => {
+      const val = !prev
+      try {
+        localStorage.setItem(AUTOSAVE_KEY, String(val))
+      } catch {}
+      return val
+    })
+  }
+
+  async function confirmDiscard() {
+    if (busy) return false
+    if (!changed) return true
+    return askConfirm({
+      title: '저장하지 않은 변경',
+      message: '저장하지 않은 노트 변경을 버릴까요?',
+      confirmLabel: '변경 버리기',
+      danger: true,
+    })
+  }
+  async function choose(round: Round) {
+    if (!(await confirmDiscard())) return
     select(round.id)
     type(next(round))
     task('')
+    setAutoSavedAt(null)
   }
   function withPending() {
     if (!pending.trim()) return draft
@@ -138,13 +190,14 @@ export default function Notebook() {
       await app.update((prev) => recordFollowUp(prev, r.id, fresh))
       type(result)
       task('')
+      setAutoSavedAt(Date.now())
       app.notify(project.id.startsWith('guest/') ? '이 탭에 노트를 남겼습니다.' : '작업 노트를 저장했습니다.')
     } finally {
       wait(false)
     }
   }
-  function go(candidateId: string) {
-    if (!discard()) return
+  async function go(candidateId: string) {
+    if (!(await confirmDiscard())) return
     app.show(undefined)
     app.focusResult({
       id: project.id,
@@ -158,14 +211,16 @@ export default function Notebook() {
   return (
     <Modal
       title="작업 노트"
-      close={() => {
-        if (discard()) app.show(undefined)
-      }}
+      close={() =>
+        void (async () => {
+          if (await confirmDiscard()) app.show(undefined)
+        })()
+      }
       wide
       contentClassName="w-[min(710px,94vw)]"
       footer={
-        <div className="notebook-footer flex items-center justify-between gap-2.5 border-t border-line px-3.5 py-2.5 min-[781px]:px-6 min-[781px]:py-3.5">
-          <div className="inline">
+        <div className="notebook-footer flex flex-wrap items-center justify-between gap-2.5 border-t border-line px-3.5 py-2.5 min-[781px]:px-6 min-[781px]:py-3.5">
+          <div className="inline flex-wrap gap-1.5">
             <IconButton
               label="노트 복사"
               onClick={() =>
@@ -194,16 +249,50 @@ export default function Notebook() {
             >
               <Printer />
             </IconButton>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoSave}
+              onClick={toggleAutoSave}
+              className="ml-1 inline-flex items-center gap-1.5 rounded-sm border border-line bg-soft px-2 py-1 text-xs font-medium text-body transition-colors hover:border-edge-strong hover:text-ink"
+            >
+              <span
+                className={classNames(
+                  'inline-block h-2 w-2 rounded-full',
+                  autoSave ? 'bg-good' : 'bg-muted/50',
+                )}
+              />
+              자동 저장
+            </button>
           </div>
-          <button
-            type="button"
-            className="primary small"
-            disabled={busy || !changed}
-            onClick={() => app.safe(save)}
-          >
-            <Check size={15} />
-            {busy ? '저장 중…' : '노트 저장'}
-          </button>
+          <div className="inline gap-2">
+            <span aria-live="polite" className="text-xs font-medium">
+              {busy ? (
+                <span className="inline-flex items-center gap-1 text-muted">
+                  <LoaderCircle size={12} className="spin" />
+                  저장 중…
+                </span>
+              ) : changed ? (
+                <span className="rounded-full bg-caution-bg px-2 py-0.5 text-caution">
+                  저장되지 않은 변경
+                </span>
+              ) : autoSavedAt ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-good-bg px-2 py-0.5 text-good">
+                  <Check size={12} />
+                  자동 저장됨
+                </span>
+              ) : null}
+            </span>
+            <button
+              type="button"
+              className="primary small"
+              disabled={busy || !changed}
+              onClick={() => app.safe(save)}
+            >
+              <Check size={15} />
+              {busy ? '저장 중…' : '노트 저장'}
+            </button>
+          </div>
         </div>
       }
     >
@@ -214,7 +303,7 @@ export default function Notebook() {
             className="min-w-0 max-w-[65%] flex-1 truncate rounded-[10px] border border-edge bg-panel px-2.5 py-1.5 text-base font-semibold text-ink transition-colors hover:border-edge-strong focus:border-accent sm:text-sm"
             value={r.id}
             disabled={busy}
-            onChange={(e) => choose(s.rounds.find((v) => v.id === e.target.value)!)}
+            onChange={(e) => void choose(s.rounds.find((v) => v.id === e.target.value)!)}
           >
             {s.rounds
               .map((v, i) => (
@@ -330,7 +419,7 @@ export default function Notebook() {
                   key={id}
                   disabled={busy}
                   className="flex min-w-0 items-center gap-2.5 rounded-[13px] border border-edge bg-panel p-3.5 text-left transition-colors hover:border-accent-edge hover:bg-surface-hover"
-                  onClick={() => go(id)}
+                  onClick={() => void go(id)}
                 >
                   <i className="grid h-6.5 w-6.5 flex-none place-items-center rounded-sm bg-accent-soft text-[13px] font-bold not-italic text-link">
                     {key}

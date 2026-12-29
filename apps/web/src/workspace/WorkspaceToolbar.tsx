@@ -9,17 +9,20 @@ import {
   Merge,
   MessageCircle,
   Pin,
+  Redo2,
   RotateCcw,
   Scale,
   Shuffle,
+  Undo2,
   Workflow,
 } from 'lucide-react'
 import { classNames, Menu } from '../common.tsx'
 import type { Request } from '../Composer.tsx'
+import type { WorkspaceView } from '../state/types.ts'
 import { btn, ui } from '../ui/primitives.tsx'
 
 export const viewNames = { compare: '비교', pairs: '둘씩 고르기', map: '탐색 지도', build: '개발' }
-export type View = keyof typeof viewNames
+export type View = WorkspaceView
 
 const viewItems = [
   ['compare', Columns2],
@@ -116,6 +119,10 @@ type Props = {
   allRejected: boolean
   pinnedCount: number
   pinCount: number
+  canUndo?: boolean
+  canRedo?: boolean
+  onUndo?: () => void
+  onRedo?: () => void
   onToggleHistory: () => void
   onSelectView: (v: View) => void
   onReveal: () => void
@@ -134,6 +141,10 @@ export const WorkspaceToolbar = memo(function WorkspaceToolbar({
   allRejected,
   pinnedCount,
   pinCount,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
   onToggleHistory,
   onSelectView,
   onReveal,
@@ -141,8 +152,8 @@ export const WorkspaceToolbar = memo(function WorkspaceToolbar({
   onGenerate,
 }: Props) {
   return (
-    <div className="studio-tools flex items-center justify-between flex-none min-w-0 gap-2 px-3 lg:px-4.5 py-2 max-[780px]:px-2.5 max-[780px]:py-1.5 bg-surface border-b border-line">
-      <div className="flex items-center gap-2 max-[780px]:gap-1.5 min-w-0">
+    <div className="studio-tools flex items-center justify-between flex-none min-w-0 gap-2 max-[420px]:gap-1 px-3 lg:px-4.5 py-2 max-[780px]:px-2 max-[780px]:py-1.5 bg-surface border-b border-line">
+      <div className="flex items-center gap-2 max-[780px]:gap-1 min-w-0">
         <button
           type="button"
           aria-label="탐색 이력"
@@ -160,7 +171,7 @@ export const WorkspaceToolbar = memo(function WorkspaceToolbar({
               type="button"
               className={classNames(
                 ui.segItem,
-                'px-2 lg:px-2.5 text-xs lg:text-[13px] max-[520px]:px-2.5 max-[360px]:px-1.5',
+                'px-2 lg:px-2.5 text-xs lg:text-[13px] max-[520px]:px-2 max-[420px]:px-1.5',
               )}
               aria-label={viewNames[v]}
               aria-pressed={v === view}
@@ -169,14 +180,42 @@ export const WorkspaceToolbar = memo(function WorkspaceToolbar({
               onClick={() => onSelectView(v)}
             >
               <Icon size={15} className="shrink-0" />
-              <span className={classNames(v !== view && 'max-[520px]:hidden', 'max-[360px]:hidden')}>
+              <span className={classNames(v !== view && 'max-[520px]:hidden', 'max-[420px]:hidden')}>
                 {viewNames[v]}
               </span>
             </button>
           ))}
         </div>
       </div>
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1.5 max-[420px]:gap-1 min-w-0">
+        {(canUndo || canRedo) && (
+          <div
+            className="flex items-center gap-0.5 shrink-0"
+            role="group"
+            aria-label="실행 취소 및 다시 실행"
+          >
+            <button
+              type="button"
+              aria-label="실행 취소"
+              title="실행 취소"
+              disabled={!canUndo}
+              className={ui.iconBtnSm + ' max-[420px]:min-w-7 max-[420px]:w-7'}
+              onClick={onUndo}
+            >
+              <Undo2 size={15} />
+            </button>
+            <button
+              type="button"
+              aria-label="다시 실행"
+              title="다시 실행"
+              disabled={!canRedo}
+              className={ui.iconBtnSm + ' max-[420px]:min-w-7 max-[420px]:w-7'}
+              onClick={onRedo}
+            >
+              <Redo2 size={15} />
+            </button>
+          </div>
+        )}
         {!mobile && view !== 'pairs' && (
           <DiscoveryActions
             hasRound={hasRound}

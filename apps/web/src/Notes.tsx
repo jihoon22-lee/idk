@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Check, ArrowRight, Pin, X, Plus, Ban } from 'lucide-react'
+import { Check, ArrowRight, Pin, X, Plus, Ban, Pencil, RotateCcw } from 'lucide-react'
 import { actions, formats, isActive, type Round } from '@idk/contracts'
 import {
   uid,
@@ -13,13 +13,15 @@ import {
   patchWorkspace,
 } from '@idk/engine'
 import { useApp } from './state.tsx'
-import { Busy, StatusBadge } from './common.tsx'
+import { Busy, classNames, StatusBadge } from './common.tsx'
 import { type Request } from './Composer.tsx'
 import { Prose } from './Document.tsx'
 import { btn, ui } from './ui/primitives.tsx'
 
 export const letter = (i: number) => String.fromCharCode(65 + i)
 type Choose = (request: Request) => void
+type NoteKey = 'decisions' | 'excluded' | 'context' | 'pins'
+
 export default function Notes({
   tab,
   go,
@@ -36,6 +38,8 @@ export default function Notes({
   const r = activeRound(s)
   const [text, change] = useState('')
   const [adding, add] = useState<'decisions' | 'pins' | 'excluded'>('pins')
+  const [allRounds, setAllRounds] = useState(false)
+  const [editing, setEditing] = useState<{ key: NoteKey; index: number; value: string } | null>(null)
   const selected = availableSelections(s, app.jobs)
   const suggestions = [
     ...new Set([
@@ -43,65 +47,174 @@ export default function Notes({
       ...(r?.candidates ?? []).filter((c) => !c.rejected).map((c) => contentOf(c, app.jobs)?.assumption),
     ]),
   ].filter(Boolean) as string[]
-  function remove(key: 'decisions' | 'excluded' | 'context' | 'pins', i: number) {
+
+  function remove(key: NoteKey, i: number) {
+    setEditing((cur) => (cur && cur.key === key && cur.index === i ? null : cur))
     app.safe(() =>
-      app.update((s) => {
-        let updated = s
-        if (key === 'excluded')
-          for (const c of activeRound(s)?.candidates ?? [])
-            if (c.reason === s.excluded[i])
-              updated = mark(updated, c.id, { rejected: false, reason: undefined })
-        if (key === 'context')
-          return patchWorkspace(updated, { context: [], settings: { ...s.settings, autoPersonalize: false } })
-        if (key === 'decisions') {
-          for (const c of activeRound(s)?.candidates ?? [])
-            if (c.decision === s.decisions[i])
-              updated = mark({ ...updated, completed: undefined }, c.id, {
-                selected: false,
-                decision: undefined,
-              })
-        }
-        return patchWorkspace(updated, { [key]: s[key].filter((_, j) => j !== i) })
-      }),
+      app.update(
+        (prev) => {
+          let updated = prev
+          if (key === 'excluded') {
+            for (const c of activeRound(prev)?.candidates ?? [])
+              if (c.reason === prev.excluded[i])
+                updated = mark(updated, c.id, { rejected: false, reason: undefined })
+          }
+          if (key === 'context') {
+            const nextContext = prev.context.filter((_, j) => j !== i)
+            return patchWorkspace(updated, {
+              context: nextContext,
+              settings: nextContext.length ? prev.settings : { ...prev.settings, autoPersonalize: false },
+            })
+          }
+          if (key === 'decisions') {
+            for (const c of activeRound(prev)?.candidates ?? [])
+              if (c.decision === prev.decisions[i])
+                updated = mark({ ...updated, completed: undefined }, c.id, {
+                  selected: false,
+                  decision: undefined,
+                })
+          }
+          return patchWorkspace(updated, { [key]: prev[key].filter((_, j) => j !== i) })
+        },
+        undefined,
+        { undoLabel: key === 'context' ? '적용된 선호를 제거했습니다.' : '조건을 삭제했습니다.' },
+      ),
     )
   }
+
+  function clearAllContext() {
+    setEditing((cur) => (cur?.key === 'context' ? null : cur))
+    app.safe(() =>
+      app.update(
+        (prev) =>
+          patchWorkspace(prev, {
+            context: [],
+            settings: { ...prev.settings, autoPersonalize: false },
+          }),
+        undefined,
+        { undoLabel: '이 프로젝트의 가져온 선호 사용을 껐습니다.' },
+      ),
+    )
+  }
+
+  function commitEdit() {
+    if (!editing) return
+    const { key, index } = editing
+    const nextVal = editing.value.trim()
+    if (!nextVal) {
+      setEditing(null)
+      return
+    }
+    app.safe(async () => {
+      await app.update(
+        (prev) => {
+          if (key === 'pins') {
+            const target = prev.pins[index]
+            if (!target || target.value === nextVal) return prev
+            return patchWorkspace(prev, {
+              pins: prev.pins.map((item, j) => (j === index ? { ...item, value: nextVal } : item)),
+            })
+          }
+          const list = prev[key]
+          const oldVal = list[index]
+          if (oldVal === undefined || oldVal === nextVal) return prev
+          let updated = prev
+          if (key === 'decisions') {
+            for (const c of activeRound(prev)?.candidates ?? [])
+              if (c.decision === oldVal) updated = mark(updated, c.id, { decision: nextVal })
+          }
+          if (key === 'excluded') {
+            for (const c of activeRound(prev)?.candidates ?? [])
+              if (c.reason === oldVal) updated = mark(updated, c.id, { reason: nextVal })
+          }
+          const nextList = Array.from(new Set(list.map((item, j) => (j === index ? nextVal : item))))
+          return patchWorkspace(updated, { [key]: nextList })
+        },
+        undefined,
+        { undoLabel: key === 'context' ? '선호를 수정했습니다.' : '조건을 수정했습니다.' },
+      )
+      setEditing(null)
+    })
+  }
+
   function save(kind: 'decisions' | 'pins' | 'excluded', value: string) {
     const v = value.trim()
     if (!v) return
     app.safe(async () => {
-      await app.update((s) =>
+      await app.update((prev) =>
         kind === 'pins'
-          ? pin(s, { label: '요구사항', value: v })
-          : patchWorkspace(s, { [kind]: Array.from(new Set([...s[kind], v])) }),
+          ? pin(prev, { label: '요구사항', value: v })
+          : patchWorkspace(prev, { [kind]: Array.from(new Set([...prev[kind], v])) }),
       )
       change('')
     })
   }
+
   const chat = useRef<HTMLDivElement>(null)
   const last = r?.chat?.at(-1)
   const latest = runFor(app.jobs, last?.ticket)
   useEffect(() => {
     const el = chat.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [r?.id, last?.ticket, latest?.status, tab])
-  if (tab === 'thread')
+  }, [r?.id, last?.ticket, latest?.status, tab, allRounds])
+
+  if (tab === 'thread') {
+    const visibleRounds = allRounds
+      ? s.rounds.map((round, i) => ({ round, i }))
+      : s.rounds.map((round, i) => ({ round, i })).filter(({ round }) => round.id === s.active)
+
     return (
-      <div
-        className="flex-1 min-h-0 overflow-auto overscroll-contain [scrollbar-width:thin] text-[13px] leading-relaxed [overflow-wrap:anywhere] space-y-4"
-        ref={chat}
-      >
-        {s.rounds.length === 0 && (
-          <p className="text-[13px] text-muted leading-relaxed">
-            어떤 결과를 찾고 있는지 한 줄로 적어보세요.
-          </p>
+      <div className="flex flex-col flex-1 min-h-0 gap-2">
+        {s.rounds.length > 1 && (
+          <div className="flex items-center justify-between gap-2 shrink-0">
+            <div className={ui.segTrack + ' w-full'}>
+              <button
+                type="button"
+                className={ui.segItem + ' flex-1 min-h-7 py-0.5 text-xs'}
+                aria-pressed={!allRounds}
+                onClick={() => setAllRounds(false)}
+              >
+                현재 탐색
+              </button>
+              <button
+                type="button"
+                className={ui.segItem + ' flex-1 min-h-7 py-0.5 text-xs'}
+                aria-pressed={allRounds}
+                onClick={() => setAllRounds(true)}
+              >
+                전체 탐색 ({s.rounds.length})
+              </button>
+            </div>
+          </div>
         )}
-        {s.rounds.map(
-          (round, i) =>
-            round.id === s.active && (
-              <div key={round.id}>
-                <small className="text-xs text-muted">
-                  {i + 1}차 · {actions[round.action]}
-                </small>
+        <div
+          className="flex-1 min-h-0 overflow-auto overscroll-contain [scrollbar-width:thin] text-[13px] leading-relaxed [overflow-wrap:anywhere] space-y-4"
+          ref={chat}
+        >
+          {s.rounds.length === 0 && (
+            <p className="text-[13px] text-muted leading-relaxed">
+              어떤 결과를 찾고 있는지 한 줄로 적어보세요.
+            </p>
+          )}
+          {visibleRounds.map(({ round, i }) => {
+            const isCurrent = round.id === s.active
+            return (
+              <div
+                key={round.id}
+                className={classNames(allRounds && !isCurrent && 'pb-3 border-b border-line/70')}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1.5 text-left text-xs text-muted hover:text-link transition-colors"
+                    onClick={() => go(round.id)}
+                  >
+                    <span>
+                      {i + 1}차 · {actions[round.action]}
+                    </span>
+                    {allRounds && isCurrent && <span className="local-indicator">현재</span>}
+                  </button>
+                </div>
                 <p className="my-2 ml-4 rounded-md rounded-br-none bg-accent-soft px-3.5 py-2.5 text-ink whitespace-pre-line">
                   {round.change || round.goal || '남긴 조건으로 다시 탐색'}
                 </p>
@@ -125,6 +238,7 @@ export default function Notes({
                 {round.chat?.map((turn) => {
                   const job = runFor(app.jobs, turn.ticket)
                   const a = job?.result?.artifact
+                  const canRetry = !!job && !isActive(job) && job.status !== 'succeeded'
                   return (
                     <div className="exchange mt-4 mb-2.5" key={turn.ticket}>
                       <p className="my-2 ml-4 rounded-md rounded-br-none bg-accent-soft px-3.5 py-2.5 text-ink whitespace-pre-line">
@@ -168,11 +282,11 @@ export default function Notes({
                                     candidates: [{ id: uid(), angle: turn.question, ticket: turn.ticket }],
                                     strategy: 'single',
                                   }
-                                  await app.update((s) => ({
-                                    ...s,
+                                  await app.update((prev) => ({
+                                    ...prev,
                                     active: id,
                                     selection: [],
-                                    rounds: [...s.rounds, version],
+                                    rounds: [...prev.rounds, version],
                                   }))
                                   go(id)
                                 })
@@ -185,16 +299,35 @@ export default function Notes({
                       ) : job ? (
                         <div className={ui.notice + ' flex-col items-start gap-2'}>
                           <StatusBadge run={job} />
-                          {job.error && <p className="m-0">{job.error}</p>}
-                          {isActive(job) && (
-                            <button
-                              type="button"
-                              className={btn('ghost', 'sm')}
-                              onClick={() => app.safe(() => app.cancel(job))}
-                            >
-                              중단
-                            </button>
-                          )}
+                          {job.error && <p className="m-0 text-error">{job.error}</p>}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {isActive(job) && (
+                              <button
+                                type="button"
+                                className={btn('ghost', 'sm')}
+                                onClick={() => app.safe(() => app.cancel(job))}
+                              >
+                                중단
+                              </button>
+                            )}
+                            {canRetry && (
+                              <button
+                                type="button"
+                                className={btn('secondary', 'sm')}
+                                onClick={() =>
+                                  request({
+                                    action: 'discuss',
+                                    format: 'document',
+                                    parentIds: turn.parents,
+                                    text: turn.question,
+                                  })
+                                }
+                              >
+                                <RotateCcw size={13} />
+                                다시 시도
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ) : app.sending.includes(turn.ticket) ? (
                         <Busy text="질문을 보내고 있습니다." />
@@ -211,10 +344,13 @@ export default function Notes({
                   )
                 })}
               </div>
-            ),
-        )}
+            )
+          })}
+        </div>
       </div>
     )
+  }
+
   return (
     <div className="flex-1 min-h-0 overflow-auto overscroll-contain [scrollbar-width:thin] text-[13px] leading-relaxed [overflow-wrap:anywhere]">
       {r && (
@@ -261,54 +397,131 @@ export default function Notes({
         (k, i) =>
           s[k].length > 0 && (
             <div className="note-group mt-1 mb-4" key={k}>
-              <h3 className="mb-2 text-[13px] font-semibold text-body">
-                {['고정한 요소', '확정한 결정', '제외한 방향', '가져온 선호'][i]}
-              </h3>
-              {s[k].map((item, j) => (
-                <div
-                  className="note flex items-start gap-2 min-w-0 my-1.5 rounded-md bg-soft border border-line/70 py-1.5 pr-1.5 pl-3"
-                  key={j}
-                >
-                  {k === 'pins' ? (
-                    <Pin size={14} className="mt-2 text-accent shrink-0" />
-                  ) : k === 'excluded' ? (
-                    <Ban size={14} className="mt-2 text-error shrink-0" />
-                  ) : (
-                    <Check size={14} className="mt-2 text-accent shrink-0" />
-                  )}
-                  <span className="flex-1 min-w-0 text-ink py-1">
-                    {typeof item === 'string' ? (
-                      item
-                    ) : (
-                      <>
-                        <strong className="font-semibold">{item.label}</strong>
-                        <br />
-                        {item.value}
-                      </>
-                    )}
-                  </span>
-                  {app.signed && k !== 'context' && k !== 'excluded' && (
-                    <button
-                      type="button"
-                      className={ui.iconBtnSm + ' shrink-0'}
-                      aria-label="개인 선호로 저장"
-                      title="개인 선호로 저장"
-                      onClick={() => remember(typeof item === 'string' ? item : item.value)}
-                    >
-                      <Plus size={14} />
-                    </button>
-                  )}
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h3 className="text-[13px] font-semibold text-body">
+                  {['고정한 요소', '확정한 결정', '제외한 방향', '가져온 선호'][i]}
+                </h3>
+                {k === 'context' && (
                   <button
                     type="button"
-                    className={ui.iconBtnSm + ' shrink-0'}
-                    aria-label={k === 'context' ? '이 프로젝트의 개인 선호 사용 끄기' : '조건 삭제'}
-                    title={k === 'context' ? '이 프로젝트의 개인 선호 사용 끄기' : '조건 삭제'}
-                    onClick={() => remove(k, j)}
+                    className="text-xs font-medium text-muted hover:text-error transition-colors"
+                    onClick={clearAllContext}
                   >
-                    <X size={14} />
+                    모두 끄기
                   </button>
-                </div>
-              ))}
+                )}
+              </div>
+              {s[k].map((item, j) => {
+                const isEditing = editing?.key === k && editing.index === j
+                const editable = typeof item === 'string' || !item.element
+                const rawValue = typeof item === 'string' ? item : item.value
+                return (
+                  <div
+                    className="note group flex items-start gap-2 min-w-0 my-1.5 rounded-md bg-soft border border-line/70 py-1.5 pr-1.5 pl-3"
+                    key={j}
+                  >
+                    {k === 'pins' ? (
+                      <Pin size={14} className="mt-2 text-accent shrink-0" />
+                    ) : k === 'excluded' ? (
+                      <Ban size={14} className="mt-2 text-error shrink-0" />
+                    ) : (
+                      <Check size={14} className="mt-2 text-accent shrink-0" />
+                    )}
+                    {isEditing ? (
+                      <form
+                        className="flex flex-1 min-w-0 items-center gap-1 py-0.5"
+                        onSubmit={(e) => {
+                          e.preventDefault()
+                          commitEdit()
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          maxLength={3000}
+                          aria-label="항목 내용 수정"
+                          className={ui.input + ' flex-1 min-w-0 py-1 px-2 text-xs'}
+                          value={editing.value}
+                          onChange={(e) => setEditing({ ...editing, value: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation()
+                              setEditing(null)
+                            }
+                          }}
+                        />
+                        <button
+                          type="submit"
+                          aria-label="수정 저장"
+                          title="수정 저장"
+                          disabled={!editing.value.trim()}
+                          className={ui.iconBtnSm + ' h-7 w-7 min-h-7 min-w-7 text-good hover:bg-good-bg'}
+                        >
+                          <Check size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="수정 취소"
+                          title="수정 취소"
+                          className={ui.iconBtnSm + ' h-7 w-7 min-h-7 min-w-7'}
+                          onClick={() => setEditing(null)}
+                        >
+                          <X size={14} />
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <span className="flex-1 min-w-0 text-ink py-1">
+                          {typeof item === 'string' ? (
+                            item
+                          ) : (
+                            <>
+                              <strong className="font-semibold">{item.label}</strong>
+                              <br />
+                              {item.value}
+                            </>
+                          )}
+                        </span>
+                        <div className="flex items-center shrink-0">
+                          {editable && (
+                            <button
+                              type="button"
+                              className={ui.iconBtnSm + ' h-7 w-7 min-h-7 min-w-7 shrink-0'}
+                              aria-label="항목 편집"
+                              title="항목 편집"
+                              onClick={() => setEditing({ key: k, index: j, value: rawValue })}
+                            >
+                              <Pencil size={13} />
+                            </button>
+                          )}
+                          {app.signed && k !== 'context' && k !== 'excluded' && (
+                            <button
+                              type="button"
+                              className={ui.iconBtnSm + ' h-7 w-7 min-h-7 min-w-7 shrink-0'}
+                              aria-label="개인 선호로 저장"
+                              title="개인 선호로 저장"
+                              onClick={() => remember(rawValue)}
+                            >
+                              <Plus size={14} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={
+                              ui.iconBtnSm +
+                              ' h-7 w-7 min-h-7 min-w-7 shrink-0 hover:text-error hover:bg-error-bg'
+                            }
+                            aria-label={k === 'context' ? '이 선호 항목 제외' : '조건 삭제'}
+                            title={k === 'context' ? '이 선호 항목 제외' : '조건 삭제'}
+                            onClick={() => remove(k, j)}
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )
+              })}
               {k === 'pins' && (
                 <button
                   type="button"

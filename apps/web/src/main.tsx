@@ -10,7 +10,6 @@ import {
   Search,
   ChevronRight,
   Ellipsis,
-  X,
   Layers,
   NotebookPen,
   FileUp,
@@ -32,17 +31,27 @@ import { AppContext, useApp, useWorkbench } from './state.tsx'
 import { Brand, IconButton, Busy, Modal, Menu, nav, saveFile, classNames } from './common.tsx'
 import { Home } from './Home.tsx'
 import { LibrarySkeleton } from './ui/Skeleton.tsx'
+import { askConfirm, ConfirmHost } from './ConfirmDialog.tsx'
+import { ToastStack } from './ToastStack.tsx'
 
 const ImportProject = lazy(() => import('./ProjectFile.tsx').then((m) => ({ default: m.ImportProject })))
 const ExportProject = lazy(() => import('./ProjectFile.tsx').then((m) => ({ default: m.ExportProject })))
 const Notebook = lazy(() => import('./Notebook.tsx'))
 const Direct = lazy(() => import('./Direct.tsx'))
 const Library = lazy(() => import('./Library.tsx'))
-const SearchLibrary = lazy(() => import('./Library.tsx').then((m) => ({ default: m.SearchLibrary })))
+const CommandPalette = lazy(() => import('./CommandPalette.tsx'))
 const Checkpoints = lazy(() => import('./Checkpoints.tsx'))
 const SettingsModal = lazy(() => import('./Settings.tsx'))
 const Login = lazy(() => import('./Settings.tsx').then((m) => ({ default: m.Login })))
 const WorkspacePage = lazy(() => import('./Workspace.tsx'))
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  const tag = target.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  return !!target.closest('[contenteditable="true"], [contenteditable=""], .monaco-editor')
+}
 
 const navItemCls =
   'nav-item flex h-10 w-full min-w-0 items-center gap-3 rounded-sm px-3 text-left text-sm font-medium text-body transition-colors hover:bg-surface-hover hover:text-ink [&>svg]:text-muted'
@@ -58,7 +67,9 @@ function Sidebar() {
     if (app.compact) closeRef.current?.focus()
   }, [app.compact])
 
-  const shortcut = (key: string) => (/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ ' + key : 'Ctrl ' + key)
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
+  const shortcut = (key: string) => (isMac ? '⌘ ' + key : 'Ctrl ' + key)
+  const altShortcut = (key: string) => (isMac ? '⌥ ' + key : 'Alt ' + key)
 
   return (
     <>
@@ -101,12 +112,12 @@ function Sidebar() {
           onClick={() => app.home()}
         >
           <Plus size={18} strokeWidth={2.2} className="text-accent" />새 탐색
-          <kbd className="ml-auto text-muted">{shortcut('K')}</kbd>
+          <kbd className="ml-auto text-muted">{altShortcut('N')}</kbd>
         </button>
         <nav aria-label="주요 메뉴" className="mt-5 flex flex-col gap-0.5">
           <button type="button" className={navItemCls} onClick={() => app.show('search')}>
             <Search />
-            검색<kbd className="ml-auto text-muted">{shortcut('P')}</kbd>
+            검색<kbd className="ml-auto text-muted">{shortcut('K')}</kbd>
           </button>
           <button
             type="button"
@@ -268,10 +279,14 @@ function Toolbar() {
                         icon: <Trash2 />,
                         danger: true,
                         run: () => {
-                          if (
-                            window.confirm('이 탭의 임시 비교를 지울까요? 저장하지 않은 변경은 사라집니다.')
-                          )
-                            app.discardLocal(p.id)
+                          void askConfirm({
+                            title: '임시 비교 닫기',
+                            message: '이 탭의 임시 비교를 지울까요? 저장하지 않은 변경은 사라집니다.',
+                            confirmLabel: '임시 비교 지우기',
+                            danger: true,
+                          }).then((ok) => {
+                            if (ok) app.discardLocal(p.id)
+                          })
                         },
                       },
                     ]
@@ -475,14 +490,40 @@ function Shell() {
         current.toggle(false)
         return
       }
+      const key = e.key.toLowerCase()
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === 'k') {
+        if (current.overlay === 'search' || current.overlay === 'palette') {
+          e.preventDefault()
+          current.show(undefined)
+          return
+        }
+        if (!current.overlay && !document.querySelector('[role=dialog],[role=menu]')) {
+          e.preventDefault()
+          current.show('palette')
+          return
+        }
+      }
       if (current.overlay || document.querySelector('[role=dialog],[role=menu]')) return
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (isEditableTarget(e.target)) return
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyN' || key === 'n')) {
         e.preventDefault()
         current.home()
+        return
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
-        e.preventDefault()
-        current.show('search')
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        if (key === 'z' && !e.shiftKey) {
+          if (current.canUndo) {
+            e.preventDefault()
+            current.safe(current.undo)
+          }
+          return
+        }
+        if ((key === 'z' && e.shiftKey) || (!e.metaKey && key === 'y' && !e.shiftKey)) {
+          if (current.canRedo) {
+            e.preventDefault()
+            current.safe(current.redo)
+          }
+        }
       }
     }
     document.addEventListener('keydown', keydown)
@@ -535,7 +576,14 @@ function Shell() {
               type="button"
               className="textlink"
               onClick={() => {
-                if (confirm('저장하지 않은 변경을 버리고 최신본을 열까요?')) location.reload()
+                void askConfirm({
+                  title: '변경 버리기',
+                  message: '저장하지 않은 변경을 버리고 최신본을 열까요?',
+                  confirmLabel: '변경 버리기',
+                  danger: true,
+                }).then((ok) => {
+                  if (ok) location.reload()
+                })
               }}
             >
               변경 버리기
@@ -577,8 +625,8 @@ function Shell() {
               <ExportProject />
             ) : app.overlay === 'direct' ? (
               <Direct />
-            ) : app.overlay === 'search' ? (
-              <SearchLibrary />
+            ) : app.overlay === 'search' || app.overlay === 'palette' ? (
+              <CommandPalette />
             ) : app.overlay === 'checkpoints' && app.project ? (
               <Checkpoints />
             ) : ['settings', 'preferences', 'uploads'].includes(app.overlay) ? (
@@ -590,14 +638,8 @@ function Shell() {
             ))}
         </Suspense>
       </Recovery>
-      {app.toast && (
-        <div className="toast" role="status">
-          {app.toast}
-          <IconButton label="알림 닫기" onClick={() => app.notify('')}>
-            <X size={14} />
-          </IconButton>
-        </div>
-      )}
+      <ConfirmHost />
+      <ToastStack />
     </div>
   )
 }

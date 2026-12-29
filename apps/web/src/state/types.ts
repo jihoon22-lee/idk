@@ -16,6 +16,7 @@ export type Overlay =
   | 'account'
   | 'settings'
   | 'search'
+  | 'palette'
   | 'login'
   | 'rename'
   | 'delete'
@@ -24,3 +25,34 @@ export type Overlay =
   | 'project'
 
 export type Front = 'home' | 'examples' | 'projects' | 'workspace'
+
+export type WorkspaceView = 'compare' | 'pairs' | 'map' | 'build'
+
+export type ToastTone = 'info' | 'good' | 'warn' | 'error'
+
+export type ToastAction = {
+  label: string
+  run: () => void
+}
+
+export type ToastOptions = {
+  tone?: ToastTone
+  action?: ToastAction
+  duration?: number
+}
+
+export type ToastItem = {
+  id: string
+  message: string
+  tone: ToastTone
+  action?: ToastAction
+  duration: number
+  createdAt: number
+}
+
+export type UpdateOptions = {
+  undoLabel?: string
+  skipUndo?: boolean
+  silentUndo?: boolean
+  tone?: ToastTone
+}

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import {
   Archive,
   ArrowUpRight,
+  Copy,
   Folder,
   Plus,
   Star,
@@ -26,9 +27,12 @@ import {
   X,
 } from 'lucide-react'
 import { formats, type Format, type ProjectInfo, type Bucket, type ProjectMatch } from '@idk/contracts'
+import { contentOf } from '@idk/engine'
 import { useApp } from './state.tsx'
-import { Modal, Empty, Menu, IconButton, relative, nav, failText, classNames } from './common.tsx'
+import { Modal, Empty, Menu, IconButton, relative, nav, failText, classNames, clean } from './common.tsx'
+import { askConfirm, askPrompt } from './ConfirmDialog.tsx'
 import { LibrarySkeleton } from './ui/Skeleton.tsx'
+import * as apiModule from './api.ts'
 import { api } from './api.ts'
 
 const icons = {
@@ -61,6 +65,17 @@ const filters = [
   ['trash', '휴지통', Trash2],
 ] as const
 
+const formatChips = [
+  ['all', '전체'],
+  ['prototype', '프로토타입'],
+  ['document', '문서'],
+  ['code', '코드'],
+  ['data', '표'],
+  ['decision', '의사결정'],
+] as const
+
+type FormatChip = (typeof formatChips)[number][0]
+
 const match = (p: ProjectInfo, q: string) =>
   [p.title, p.info?.caption, p.info?.next, p.info?.format && formats[p.info.format]]
     .join(' ')
@@ -71,14 +86,18 @@ export default function Library() {
   const app = useApp()
   const [query, search] = useState('')
   const [filter, choose] = useState<Bucket | 'stars'>('active')
+  const [formatFilter, setFormatFilter] = useState<FormatChip>('all')
   const [sort, order] = useState('recent')
   const [target, confirm] = useState<ProjectInfo>()
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [busy, wait] = useState('')
   const [limit, more] = useState(24)
+
   const scope = (p: ProjectInfo) =>
     filter === 'stars' ? p.starred && p.bucket !== 'trash' : (p.bucket ?? 'active') === filter
+  const formatMatch = (p: ProjectInfo) => formatFilter === 'all' || p.info?.format === formatFilter
   const items = app.projects
-    .filter((p) => scope(p) && match(p, query))
+    .filter((p) => scope(p) && formatMatch(p) && match(p, query))
     .sort((a, b) =>
       sort === 'name'
         ? a.title.localeCompare(b.title, 'ko')
@@ -87,6 +106,17 @@ export default function Library() {
           : b.updatedAt.localeCompare(a.updatedAt),
     )
   const active = app.projects.filter((p) => !p.bucket || p.bucket === 'active')
+  const trashItems = app.projects.filter((p) => p.bucket === 'trash')
+  const selectedProjects = items.filter((p) => selectedIds.has(p.id))
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (!prev.size) return prev
+      const visible = new Set(items.map((p) => p.id))
+      const next = new Set([...prev].filter((id) => visible.has(id)))
+      return next.size === prev.size ? prev : next
+    })
+  }, [filter, formatFilter, app.projects.length])
 
   function act(id: string, work: () => Promise<unknown>) {
     if (busy) return
@@ -110,6 +140,104 @@ export default function Library() {
             ? '휴지통으로 옮겼습니다.'
             : '보관함으로 옮겼습니다.',
       )
+    })
+  }
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function toggleSelectAll() {
+    const visible = items.slice(0, limit)
+    const allSelected = visible.length > 0 && visible.every((p) => selectedIds.has(p.id))
+    setSelectedIds(allSelected ? new Set() : new Set(visible.map((p) => p.id)))
+  }
+
+  function bulkFile(bucket: Bucket) {
+    if (!selectedProjects.length || busy) return
+    act('bulk', async () => {
+      let moved = 0
+      for (const p of selectedProjects) {
+        await app.fileProject(p, { bucket, revision: p.revision })
+        moved++
+      }
+      setSelectedIds(new Set())
+      app.notify(
+        bucket === 'active'
+          ? `${moved}개 프로젝트를 복원했습니다.`
+          : bucket === 'trash'
+            ? `${moved}개 프로젝트를 휴지통으로 옮겼습니다.`
+            : `${moved}개 프로젝트를 보관함으로 옮겼습니다.`,
+      )
+    })
+  }
+
+  async function bulkPurge(targets: ProjectInfo[], label: string) {
+    if (!targets.length || busy) return
+    const ok = await askConfirm({
+      title: label,
+      message: `선택한 프로젝트 ${targets.length}개를 모두 영구 삭제할까요?\n탐색, 저장 지점과 실행 기록이 사라지며 되돌릴 수 없습니다.`,
+      confirmLabel: '모두 영구 삭제',
+      danger: true,
+    })
+    if (!ok) return
+    act('bulk-purge', async () => {
+      for (const p of targets) {
+        await app.purgeProject(p)
+      }
+      setSelectedIds(new Set())
+      app.notify(`${targets.length}개 프로젝트를 영구 삭제했습니다.`)
+    })
+  }
+
+  async function renameProject(p: ProjectInfo) {
+    const updated = await askPrompt({
+      title: '프로젝트 이름 바꾸기',
+      label: '프로젝트 이름',
+      defaultValue: p.title,
+      maxLength: 200,
+      confirmLabel: '저장',
+    })
+    const nextTitle = updated?.trim()
+    if (!nextTitle || nextTitle === p.title) return
+    act(p.id, async () => {
+      const full = await apiModule.get(p.id)
+      await apiModule.update(p.id, apiModule.mutation(full, { ...full, title: nextTitle }))
+      await app.refreshProjects()
+      app.notify('프로젝트 이름을 바꿨습니다.')
+    })
+  }
+
+  function duplicateProject(p: ProjectInfo) {
+    act(p.id, async () => {
+      const [full, runs] = await Promise.all([apiModule.get(p.id), apiModule.jobs(p.id, 'all')])
+      const clonedState = {
+        ...full.state,
+        unconfirmed: undefined,
+        rounds: full.state.rounds.map((r) => ({
+          ...r,
+          chat: undefined,
+          candidates: r.candidates.map((c) => {
+            const artifact = contentOf(c, runs)
+            return {
+              ...c,
+              content: artifact ?? c.content,
+              ticket: undefined,
+              buildTicket: undefined,
+              appliedTicket: undefined,
+              submitError: undefined,
+            }
+          }),
+        })),
+      }
+      await apiModule.create(clean(p.title, 185) + ' (복사본)', clonedState)
+      await app.refreshProjects()
+      app.notify('프로젝트를 복제했습니다.')
     })
   }
 
@@ -162,6 +290,7 @@ export default function Library() {
                 className="inline-flex h-11 flex-none items-center gap-1.5 border-b-2 border-transparent text-[13px] font-medium whitespace-nowrap text-muted transition-colors hover:text-ink aria-pressed:border-accent aria-pressed:font-semibold aria-pressed:text-link @[571px]:text-sm [&>svg]:hidden @[571px]:[&>svg]:block"
                 onClick={() => {
                   choose(id)
+                  setSelectedIds(new Set())
                   search('')
                   more(24)
                 }}
@@ -179,7 +308,7 @@ export default function Library() {
               <RefreshCw className={busy === 'refresh' ? 'spin' : ''} size={16} />
             </IconButton>
           </nav>
-          <div className="my-4 flex items-center justify-between gap-2.5 @[571px]:my-5">
+          <div className="mt-4 mb-3 flex items-center justify-between gap-2.5 @[571px]:mt-5">
             <div className="search-input m-0 h-10 max-w-[400px] flex-1 rounded-[11px] py-0">
               <Search size={17} />
               <input
@@ -205,18 +334,125 @@ export default function Library() {
               <option value="size">후보 많은 순</option>
             </select>
           </div>
+          <div
+            role="group"
+            aria-label="형식 필터"
+            className="mb-4 flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none]"
+          >
+            {formatChips.map(([id, label]) => (
+              <button
+                type="button"
+                key={id}
+                aria-pressed={formatFilter === id}
+                className="flex-none rounded-full border border-edge bg-panel px-3 py-1 text-xs font-medium text-body transition-colors hover:border-edge-strong hover:text-ink aria-pressed:border-accent aria-pressed:bg-accent-soft aria-pressed:font-semibold aria-pressed:text-link"
+                onClick={() => {
+                  setFormatFilter(id)
+                  more(24)
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           {filter === 'trash' && (
-            <p className="mb-4 text-[13px] text-muted">
-              휴지통은 자동으로 비워지지 않습니다. 영구 삭제 전까지 저장 한도에 포함됩니다.
-            </p>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-soft px-3.5 py-2.5 text-[13px] text-muted">
+              <span>휴지통은 자동으로 비워지지 않습니다. 영구 삭제 전까지 저장 한도에 포함됩니다.</span>
+              {trashItems.length > 0 && (
+                <button
+                  type="button"
+                  className="ghost small text-error hover:bg-error-bg"
+                  disabled={!!busy}
+                  onClick={() => void bulkPurge(trashItems, '휴지통 비우기')}
+                >
+                  <Trash2 size={14} />
+                  휴지통 비우기
+                </button>
+              )}
+            </div>
+          )}
+          {selectedProjects.length > 0 && (
+            <div
+              role="region"
+              aria-label="선택한 프로젝트 일괄 작업"
+              className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent-edge bg-accent-soft/75 px-3.5 py-2.5 text-[13px]"
+            >
+              <div className="flex items-center gap-2">
+                <strong className="font-semibold text-link tabular-nums">
+                  {selectedProjects.length}개 선택됨
+                </strong>
+                <button type="button" className="textlink text-xs" onClick={toggleSelectAll}>
+                  {items.slice(0, limit).every((p) => selectedIds.has(p.id)) ? '선택 해제' : '전체 선택'}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {filter === 'trash' ? (
+                  <>
+                    <button
+                      type="button"
+                      className="secondary small"
+                      disabled={!!busy}
+                      onClick={() => bulkFile('active')}
+                    >
+                      <RotateCcw size={14} />
+                      복원
+                    </button>
+                    <button
+                      type="button"
+                      className="primary danger-fill small"
+                      disabled={!!busy}
+                      onClick={() => void bulkPurge(selectedProjects, '선택한 프로젝트 영구 삭제')}
+                    >
+                      <Trash2 size={14} />
+                      영구 삭제
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {filter === 'archive' ? (
+                      <button
+                        type="button"
+                        className="secondary small"
+                        disabled={!!busy}
+                        onClick={() => bulkFile('active')}
+                      >
+                        <ArchiveRestore size={14} />
+                        복원
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="secondary small"
+                        disabled={!!busy}
+                        onClick={() => bulkFile('archive')}
+                      >
+                        <Archive size={14} />
+                        보관함으로 이동
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="secondary small text-error"
+                      disabled={!!busy}
+                      onClick={() => bulkFile('trash')}
+                    >
+                      <Trash2 size={14} />
+                      휴지통으로 이동
+                    </button>
+                  </>
+                )}
+                <IconButton label="일괄 선택 닫기" onClick={() => setSelectedIds(new Set())}>
+                  <X size={15} />
+                </IconButton>
+              </div>
+            </div>
           )}
           {busy === 'refresh' && !items.length ? (
             <LibrarySkeleton />
           ) : !items.length ? (
             <Empty
               title={
-                query
-                  ? '검색 결과가 없습니다.'
+                query || formatFilter !== 'all'
+                  ? '조건에 맞는 프로젝트가 없습니다.'
                   : filter === 'trash'
                     ? '휴지통이 비어 있습니다.'
                     : filter === 'archive'
@@ -227,7 +463,11 @@ export default function Library() {
               }
               description={query ? '검색 범위를 넓혀 후보와 결정도 찾아보세요.' : undefined}
             >
-              {query || filter === 'active' ? (
+              {formatFilter !== 'all' ? (
+                <button type="button" className="secondary" onClick={() => setFormatFilter('all')}>
+                  전체 형식 보기
+                </button>
+              ) : query || filter === 'active' ? (
                 <button
                   type="button"
                   className="secondary"
@@ -248,15 +488,25 @@ export default function Library() {
                 const type = p.info?.format
                 const Icon = type ? icons[type] : Folder
                 const tone = typeTone[type ?? 'default']
+                const isSelected = selectedIds.has(p.id)
                 return (
                   <article
                     key={p.id}
                     className={classNames(
-                      'library-entry relative flex flex-col overflow-hidden rounded-[18px] border border-edge bg-panel p-4 transition-[border-color,box-shadow] duration-150 focus-within:border-edge-strong focus-within:shadow-card hover:border-edge-strong hover:shadow-card @[571px]:p-[18px]',
+                      'library-entry relative flex flex-col overflow-hidden rounded-[18px] border bg-panel p-4 transition-[border-color,box-shadow] duration-150 focus-within:border-edge-strong focus-within:shadow-card hover:border-edge-strong hover:shadow-card @[571px]:p-[18px]',
+                      isSelected ? 'border-accent ring-2 ring-accent/15' : 'border-edge',
                       trash && 'in-trash',
                     )}
                   >
-                    <div className="-mt-1 -mr-1 mb-3.5 flex items-center gap-0.5">
+                    <div className="-mt-1 -mr-1 mb-3.5 flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        className="relative z-1 h-4 w-4 shrink-0 cursor-pointer accent-accent"
+                        aria-label={p.title + ' 선택'}
+                        checked={isSelected}
+                        disabled={!!busy}
+                        onChange={() => toggleSelect(p.id)}
+                      />
                       <span
                         className={classNames(
                           'mr-auto flex items-center gap-2 text-[13px] font-semibold',
@@ -302,6 +552,16 @@ export default function Library() {
                             </button>
                           }
                           options={[
+                            {
+                              label: '이름 바꾸기',
+                              icon: <PenLine />,
+                              run: () => void renameProject(p),
+                            },
+                            {
+                              label: '복제',
+                              icon: <Copy />,
+                              run: () => duplicateProject(p),
+                            },
                             {
                               label: archived ? '진행 목록으로 복원' : '보관함으로 이동',
                               icon: archived ? <ArchiveRestore /> : <Archive />,

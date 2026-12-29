@@ -35,10 +35,20 @@ import { snapshotBytes } from './snapshot-size.ts'
 import { noOptions, nav, failText, selectDefault, useNarrow } from './common.tsx'
 import { example, samples, type Sample } from './samples.ts'
 import { RunStreamStore, StreamProvider, useStreamForRun } from './state/streams.tsx'
-import type { Front, Overlay, StreamBuffer } from './state/types.ts'
+import type {
+  Front,
+  Overlay,
+  StreamBuffer,
+  ToastItem,
+  ToastOptions,
+  UpdateOptions,
+  WorkspaceView,
+} from './state/types.ts'
+import { UndoStore } from './undo.ts'
+import { askConfirm } from './ConfirmDialog.tsx'
 
 export { StreamProvider, useStreamForRun }
-export type { Front, Overlay, StreamBuffer }
+export type { Front, Overlay, StreamBuffer, ToastItem, ToastOptions, UpdateOptions, WorkspaceView }
 
 const anonymous: Session = { mode: 'self', user: null, canRegister: true, openrouter: false }
 
@@ -49,6 +59,9 @@ function checkSize(next: Project) {
 
 export function useWorkbench() {
   const [streams] = useState(() => new RunStreamStore())
+  const [undoStore] = useState(() => new UndoStore())
+  const [historyTick, setHistoryTick] = useState(0)
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>('compare')
   const [session, sessionSet] = useState(anonymous)
   const [options, setOptions] = useState<Options>(noOptions)
   const [preferences, setPreferences] = useState<string[]>([])
@@ -58,7 +71,8 @@ export function useWorkbench() {
   const [project, setProject] = useState<Project>()
   const [jobs, setJobs] = useState<Job[]>([])
   const [overlay, show] = useState<Overlay>()
-  const [toast, setToast] = useState('')
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+  const toast = toasts.at(-1)?.message ?? ''
   const [page, setPage] = useState<Front>('home')
   const [online, setOnline] = useState(navigator.onLine)
   const [loaded, load] = useState(false)
@@ -74,8 +88,9 @@ export function useWorkbench() {
   const [homePulse, pulse] = useState(0)
   const compact = useNarrow()
   const [sidebar, toggle] = useState(() => !window.matchMedia('(max-width:850px)').matches)
-  const timeout = useRef<number>(0)
   const saveOnLogin = useRef<Project | undefined>(undefined)
+  const undoRef = useRef<() => Promise<void>>(async () => {})
+  const redoRef = useRef<() => Promise<void>>(async () => {})
   const knownConnections = useRef<Options>(noOptions)
   const current = useRef<Project | undefined>(undefined)
   const token = useRef(0)
@@ -119,16 +134,36 @@ export function useWorkbench() {
   const recoveringRef = useRef(recovering)
   recoveringRef.current = recovering
 
-  const notify = useCallback((s: string) => {
-    setToast(s)
-    clearTimeout(timeout.current)
-    timeout.current = window.setTimeout(() => setToast(''), 5200)
+  const dismissToast = useCallback((id: string) => {
+    setToasts((list) => list.filter((item) => item.id !== id))
+  }, [])
+
+  const notify = useCallback((s: string, opts?: ToastOptions) => {
+    const message = s.trim()
+    if (!message) {
+      setToasts([])
+      return
+    }
+    const tone = opts?.tone ?? 'info'
+    const duration = opts?.duration ?? (opts?.action || tone === 'error' ? 6500 : 5200)
+    const entry: ToastItem = {
+      id: uid(),
+      message,
+      tone,
+      action: opts?.action,
+      duration,
+      createdAt: Date.now(),
+    }
+    setToasts((list) => {
+      const filtered = list.filter((item) => item.message !== message || item.tone !== tone)
+      return [...filtered.slice(-3), entry]
+    })
   }, [])
 
   const problem = useCallback(
     (e: unknown) => {
       if (e instanceof api.ClientError && e.status === 401) show('login')
-      notify(failText(e))
+      notify(failText(e), { tone: 'error' })
     },
     [notify],
   )
@@ -189,6 +224,7 @@ export function useWorkbench() {
       interrupted.current = false
       setUnsaved('')
       setProject(p)
+      setWorkspaceView('compare')
       setSaving(0)
       creatingSet(false)
       creatingEpoch.current = -1
@@ -206,11 +242,16 @@ export function useWorkbench() {
     setLocals([...localRef.current.values()].reverse())
   }, [])
 
-  const discardLocal = useCallback((id: string) => {
-    if (!localRef.current.delete(id)) return
-    setLocals([...localRef.current.values()].reverse())
-    if (current.current?.id === id) nav('home')
-  }, [])
+  const discardLocal = useCallback(
+    (id: string) => {
+      if (!localRef.current.delete(id)) return
+      undoStore.clear(id)
+      setHistoryTick((n) => n + 1)
+      setLocals([...localRef.current.values()].reverse())
+      if (current.current?.id === id) nav('home')
+    },
+    [undoStore],
+  )
 
   const openLocal = useCallback(
     (title: string, state: Workspace) => {
@@ -341,7 +382,6 @@ export function useWorkbench() {
       opening.current?.abort()
       watchers.current.forEach((w) => w.close())
       streams.clearAll()
-      clearTimeout(timeout.current)
     }
   }, [bootstrap, streams])
 
@@ -526,7 +566,11 @@ export function useWorkbench() {
   )
 
   const update = useCallback(
-    async (change: Partial<Workspace> | ((s: Workspace) => Workspace), title?: string) => {
+    async (
+      change: Partial<Workspace> | ((s: Workspace) => Workspace),
+      title?: string,
+      opts?: UpdateOptions,
+    ) => {
       const original = version.current
       if (creatingEpoch.current === original)
         throw new Error('사본을 저장하고 있습니다. 잠시 후 다시 시도하세요.')
@@ -535,9 +579,32 @@ export function useWorkbench() {
       const p = current.current
       if (!p) throw new Error('프로젝트를 열어주세요.')
       if (broken.current) throw new Error(broken.current)
-      const state = typeof change === 'function' ? change(p.state) : patchWorkspace(p.state, change)
-      const next = { ...p, title: title ?? p.title, state, updatedAt: now() }
+      const prevState = p.state
+      const prevTitle = p.title
+      const state = typeof change === 'function' ? change(prevState) : patchWorkspace(prevState, change)
+      const nextTitle = title ?? prevTitle
+      const next = { ...p, title: nextTitle, state, updatedAt: now() }
       checkSize(next)
+      const isJobDispatch = (state.unconfirmed?.length ?? 0) > (prevState.unconfirmed?.length ?? 0)
+      const changed = state !== prevState || nextTitle !== prevTitle
+      const autoRecord =
+        state.rounds !== prevState.rounds ||
+        state.pins !== prevState.pins ||
+        state.decisions !== prevState.decisions ||
+        state.excluded !== prevState.excluded ||
+        state.selection !== prevState.selection ||
+        state.context !== prevState.context ||
+        state.evaluations !== prevState.evaluations
+      if (changed && !opts?.skipUndo && (opts?.undoLabel || (!isJobDispatch && autoRecord))) {
+        undoStore.push(p.id, { state: prevState, title: prevTitle, label: opts?.undoLabel })
+        setHistoryTick((n) => n + 1)
+        if (opts?.undoLabel && !opts?.silentUndo) {
+          notify(opts.undoLabel, {
+            tone: opts.tone ?? 'info',
+            action: { label: '실행 취소', run: () => safe(() => undoRef.current()) },
+          })
+        }
+      }
       if (p.id.startsWith('guest/')) rememberLocal(next)
       setProject(next)
       current.current = next
@@ -560,8 +627,42 @@ export function useWorkbench() {
       save.current = pending.catch(() => {})
       return pending
     },
-    [deliver, markFailed, rememberLocal],
+    [deliver, markFailed, notify, rememberLocal, safe, undoStore],
   )
+
+  const undo = useCallback(async () => {
+    const p = current.current
+    if (!p || broken.current || creatingEpoch.current === version.current) return
+    const previous = undoStore.undo(p.id, { state: p.state, title: p.title })
+    if (!previous) return
+    setHistoryTick((n) => n + 1)
+    if (!p.id.startsWith('guest/')) void hydrate(visibleTickets(previous.state)).catch(() => {})
+    await update(() => previous.state, previous.title, { skipUndo: true })
+    notify(previous.label ? '실행 취소 · ' + previous.label : '직전 작업을 되돌렸습니다.', {
+      tone: 'info',
+      action: { label: '다시 실행', run: () => safe(() => redoRef.current()) },
+    })
+  }, [hydrate, notify, safe, undoStore, update])
+
+  const redo = useCallback(async () => {
+    const p = current.current
+    if (!p || broken.current || creatingEpoch.current === version.current) return
+    const next = undoStore.redo(p.id, { state: p.state, title: p.title })
+    if (!next) return
+    setHistoryTick((n) => n + 1)
+    if (!p.id.startsWith('guest/')) void hydrate(visibleTickets(next.state)).catch(() => {})
+    await update(() => next.state, next.title, { skipUndo: true })
+    notify(next.label ? '다시 실행 · ' + next.label : '작업을 다시 실행했습니다.', {
+      tone: 'info',
+      action: { label: '실행 취소', run: () => safe(() => undoRef.current()) },
+    })
+  }, [hydrate, notify, safe, undoStore, update])
+
+  undoRef.current = undo
+  redoRef.current = redo
+
+  const canUndo = useMemo(() => undoStore.canUndo(project?.id), [undoStore, project?.id, historyTick])
+  const canRedo = useMemo(() => undoStore.canRedo(project?.id), [undoStore, project?.id, historyTick])
 
   const retrySave = useCallback(async () => {
     const epoch = version.current
@@ -594,12 +695,14 @@ export function useWorkbench() {
       const full = await api.details(rows, visibleTickets(p.state))
       if (epoch !== version.current || current.current?.id !== p.id) return
       loadProject(p, api.mergeJobs(rows, full))
+      undoStore.clear(p.id)
+      setHistoryTick((n) => n + 1)
       register(p)
       show(undefined)
       setIdentity((v) => v + 1)
       setOnline(true)
     },
-    [loadProject, register],
+    [loadProject, register, undoStore],
   )
 
   const retainLocal = useCallback(async () => {
@@ -673,6 +776,8 @@ export function useWorkbench() {
     token.current++
     opening.current?.abort()
     localRef.current.clear()
+    undoStore.clear()
+    setHistoryTick((n) => n + 1)
     setLocals([])
     loadProject(undefined)
     setDraft('')
@@ -686,11 +791,11 @@ export function useWorkbench() {
     setSettings(defaultSettings())
     setIdentity((i) => i + 1)
     setPage('home')
-    setToast('')
+    setToasts([])
     show(undefined)
     busy(false)
     history.replaceState(null, '', '#home')
-  }, [loadProject])
+  }, [loadProject, undoStore])
 
   useEffect(() => {
     const disconnect = () => setOnline(false)
@@ -751,7 +856,12 @@ export function useWorkbench() {
   const signOut = useCallback(async () => {
     if (
       localRef.current.size &&
-      !window.confirm('로그아웃하면 이 탭에서 저장하지 않은 임시 비교가 모두 사라집니다. 로그아웃할까요?')
+      !(await askConfirm({
+        title: '로그아웃',
+        message: '로그아웃하면 이 탭에서 저장하지 않은 임시 비교가 모두 사라집니다. 로그아웃할까요?',
+        confirmLabel: '로그아웃',
+        danger: true,
+      }))
     )
       return
     await save.current
@@ -814,12 +924,12 @@ export function useWorkbench() {
   const openMatch = useCallback(
     (item: ProjectMatch) => {
       if (!item || broken.current) {
-        if (broken.current) notify(broken.current)
+        if (broken.current) notify(broken.current, { tone: 'error' })
         return
       }
       show(undefined)
       focusResult(item.roundId ? item : undefined)
-      nav('p/' + item.id)
+      nav(item.id.startsWith('guest/') ? item.id : 'p/' + item.id)
     },
     [notify],
   )
@@ -1002,8 +1112,9 @@ export function useWorkbench() {
           })
         }
         if (current.current?.id === id) {
-          await update((s) => acknowledge(s, [...accepted], failures))
-          if (Object.keys(failures).length) notify([...new Set(Object.values(failures))].join(' · '))
+          await update((s) => acknowledge(s, [...accepted], failures), undefined, { skipUndo: true })
+          if (Object.keys(failures).length)
+            notify([...new Set(Object.values(failures))].join(' · '), { tone: 'error' })
         }
         return submitted
       } finally {
@@ -1030,7 +1141,7 @@ export function useWorkbench() {
       const list = api.mergeJobs(index, full)
       setJobs((rows) => api.mergeJobs(rows, list))
       if (list.some((j) => ticketOf(j) === ticket)) {
-        await update((s) => acknowledge(s, [ticket]))
+        await update((s) => acknowledge(s, [ticket]), undefined, { skipUndo: true })
         return
       }
       const original = dispatchFor(p.state, list, ticket)
@@ -1082,9 +1193,17 @@ export function useWorkbench() {
       page,
       loading,
       toast,
+      toasts,
+      dismissToast,
       notify,
       problem,
       safe,
+      canUndo,
+      canRedo,
+      undo,
+      redo,
+      workspaceView,
+      setWorkspaceView,
       home,
       openExample,
       locals,
@@ -1151,9 +1270,17 @@ export function useWorkbench() {
       page,
       loading,
       toast,
+      toasts,
+      dismissToast,
       notify,
       problem,
       safe,
+      canUndo,
+      canRedo,
+      undo,
+      redo,
+      workspaceView,
+      setWorkspaceView,
       home,
       openExample,
       locals,

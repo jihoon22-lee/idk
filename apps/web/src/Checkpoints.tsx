@@ -1,13 +1,236 @@
 import { useEffect, useState } from 'react'
-import { BookmarkPlus, History, RotateCcw, Trash2, Layers, Save, LoaderCircle } from 'lucide-react'
-import type { Checkpoint } from '@idk/contracts'
+import {
+  BookmarkPlus,
+  History,
+  RotateCcw,
+  Trash2,
+  Layers,
+  Save,
+  LoaderCircle,
+  ArrowRight,
+} from 'lucide-react'
+import type { Checkpoint, Project } from '@idk/contracts'
 import { isActive } from '@idk/contracts'
 import { useApp } from './state.tsx'
-import { Empty, IconButton, Modal, classNames, failText } from './common.tsx'
+import { Empty, IconButton, Modal, classNames, clean, failText } from './common.tsx'
 import { Skeleton } from './ui/Skeleton.tsx'
 import { checkpoints, removePoint, savePoint } from './api.ts'
 
 const kinds = { manual: '직접 저장', automatic: '복원 전', recovery: '복구 사본' }
+
+type CheckpointExtended = Checkpoint & {
+  candidates?: number
+  pins?: number
+  decisions?: number
+}
+
+type RestoreDiff = {
+  rounds: { current: number; target: number; delta: number }
+  candidates?: { current: number; target: number; delta: number }
+  pins?: { current: number; target: number; delta: number }
+  decisions?: { current: number; target: number; delta: number }
+  currentCandidates: number
+  currentPins: number
+  currentDecisions: number
+  setAsideRounds: { index: number; label: string }[]
+  diverged: boolean
+}
+
+function buildRestoreDiff(p: Project, item: CheckpointExtended): RestoreDiff {
+  const s = p.state
+  const currRounds = s.rounds.length
+  const currCandidates = s.rounds.reduce((sum, r) => sum + r.candidates.length, 0)
+  const currPins = s.pins.length
+  const currDecisions = s.decisions.length
+
+  const rounds = { current: currRounds, target: item.rounds, delta: item.rounds - currRounds }
+
+  // Prefer explicit snapshot counts if provided by server metadata.
+  if (
+    typeof item.candidates === 'number' &&
+    typeof item.pins === 'number' &&
+    typeof item.decisions === 'number'
+  ) {
+    return {
+      rounds,
+      candidates: {
+        current: currCandidates,
+        target: item.candidates,
+        delta: item.candidates - currCandidates,
+      },
+      pins: { current: currPins, target: item.pins, delta: item.pins - currPins },
+      decisions: { current: currDecisions, target: item.decisions, delta: item.decisions - currDecisions },
+      currentCandidates: currCandidates,
+      currentPins: currPins,
+      currentDecisions: currDecisions,
+      setAsideRounds: [],
+      diverged: item.rounds > currRounds,
+    }
+  }
+
+  if (item.rounds === 0) {
+    return {
+      rounds,
+      candidates: { current: currCandidates, target: 0, delta: -currCandidates },
+      pins: { current: currPins, target: 0, delta: -currPins },
+      decisions: { current: currDecisions, target: 0, delta: -currDecisions },
+      currentCandidates: currCandidates,
+      currentPins: currPins,
+      currentDecisions: currDecisions,
+      setAsideRounds: s.rounds.map((r, i) => ({
+        index: i + 1,
+        label: clean(r.change || r.goal || '탐색', 42),
+      })),
+      diverged: false,
+    }
+  }
+
+  // When the checkpoint is an ancestor along the current append-only round history,
+  // derive exact candidate/pin/decision counts from that prefix.
+  const canMatchPrefix =
+    item.kind !== 'recovery' &&
+    item.rounds <= currRounds &&
+    (s.rounds[item.rounds - 1]?.createdAt ?? '') <= item.createdAt
+
+  if (canMatchPrefix) {
+    const prefix = s.rounds.slice(0, item.rounds)
+    const targetCandidates = prefix.reduce((sum, r) => sum + r.candidates.length, 0)
+    const lastRound = prefix.at(-1)
+    const targetPins = lastRound ? lastRound.pins.length : 0
+    const targetDecisions = lastRound ? lastRound.decisions.length : 0
+    return {
+      rounds,
+      candidates: {
+        current: currCandidates,
+        target: targetCandidates,
+        delta: targetCandidates - currCandidates,
+      },
+      pins: { current: currPins, target: targetPins, delta: targetPins - currPins },
+      decisions: {
+        current: currDecisions,
+        target: targetDecisions,
+        delta: targetDecisions - currDecisions,
+      },
+      currentCandidates: currCandidates,
+      currentPins: currPins,
+      currentDecisions: currDecisions,
+      setAsideRounds: s.rounds.slice(item.rounds).map((r, idx) => ({
+        index: item.rounds + idx + 1,
+        label: clean(r.change || r.goal || '탐색', 42),
+      })),
+      diverged: false,
+    }
+  }
+
+  return {
+    rounds,
+    currentCandidates: currCandidates,
+    currentPins: currPins,
+    currentDecisions: currDecisions,
+    setAsideRounds: [],
+    diverged: true,
+  }
+}
+
+function DeltaPill({ delta }: { delta: number }) {
+  if (delta === 0)
+    return (
+      <span className="rounded-xs bg-inset px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-muted">
+        변화 없음
+      </span>
+    )
+  const positive = delta > 0
+  return (
+    <span
+      className={classNames(
+        'rounded-xs px-1.5 py-0.5 text-[11px] font-semibold tabular-nums',
+        positive ? 'bg-good-bg text-good' : 'bg-caution-bg text-caution',
+      )}
+    >
+      {positive ? `+${delta}` : delta}
+    </span>
+  )
+}
+
+function RestorePreview({ p, item }: { p: Project; item: CheckpointExtended }) {
+  const diff = buildRestoreDiff(p, item)
+  const rows: {
+    label: string
+    unit: string
+    stat?: { current: number; target: number; delta: number }
+    fallbackCurrent: number
+  }[] = [
+    { label: '탐색', unit: '회', stat: diff.rounds, fallbackCurrent: diff.rounds.current },
+    { label: '후보', unit: '개', stat: diff.candidates, fallbackCurrent: diff.currentCandidates },
+    { label: '고정 조건', unit: '개', stat: diff.pins, fallbackCurrent: diff.currentPins },
+    { label: '확정 결정', unit: '개', stat: diff.decisions, fallbackCurrent: diff.currentDecisions },
+  ]
+
+  return (
+    <div className="mb-2.5 rounded-sm border border-line bg-panel p-2.5 text-xs">
+      <div className="mb-2 flex items-center justify-between gap-2 border-b border-line pb-1.5">
+        <strong className="font-semibold text-ink">복원 전 비교 요약</strong>
+        <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted tabular-nums">
+          v{p.revision}
+          <ArrowRight size={11} />v{item.revision}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-1.5">
+        {rows.map((row) => (
+          <div
+            key={row.label}
+            className="flex items-center justify-between gap-1.5 rounded-xs bg-soft px-2 py-1.5"
+          >
+            <div className="min-w-0">
+              <span className="block text-[11px] text-muted">{row.label}</span>
+              {row.stat ? (
+                <span className="inline-flex items-center gap-1 font-semibold tabular-nums text-ink">
+                  {row.stat.current}
+                  {row.unit}
+                  <ArrowRight size={10} className="text-muted" />
+                  {row.stat.target}
+                  {row.unit}
+                </span>
+              ) : (
+                <span className="font-medium tabular-nums text-body">
+                  현재 {row.fallbackCurrent}
+                  {row.unit}
+                </span>
+              )}
+            </div>
+            {row.stat ? (
+              <DeltaPill delta={row.stat.delta} />
+            ) : (
+              <span className="rounded-xs bg-inset px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                다른 분기
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+      {diff.setAsideRounds.length > 0 && (
+        <div className="mt-2 border-t border-line pt-2 text-[11px] text-muted">
+          <span className="font-semibold text-body">
+            이후 탐색 {diff.setAsideRounds.length}회(‘복원 전’ 지점에 자동 보관):
+          </span>
+          <ul className="mt-1 space-y-0.5 pl-3 list-disc">
+            {diff.setAsideRounds.slice(0, 3).map((r) => (
+              <li key={r.index} className="truncate">
+                {r.index}차 · {r.label}
+              </li>
+            ))}
+            {diff.setAsideRounds.length > 3 && <li>외 {diff.setAsideRounds.length - 3}회</li>}
+          </ul>
+        </div>
+      )}
+      {diff.diverged && (
+        <p className="mt-2 text-[11px] text-muted">
+          현재 작업과 분기가 다른 저장 지점입니다. 복원 시 현재 상태는 ‘복원 전’ 지점으로 자동 보관됩니다.
+        </p>
+      )}
+    </div>
+  )
+}
 
 function CheckpointsSkeleton() {
   return (
@@ -29,9 +252,9 @@ function CheckpointsSkeleton() {
 export default function Checkpoints() {
   const app = useApp()
   const p = app.project!
-  const [list, refresh] = useState<Checkpoint[]>()
+  const [list, refresh] = useState<CheckpointExtended[]>()
   const [name, setName] = useState('')
-  const [selected, pick] = useState<{ op: 'restore' | 'delete'; point: Checkpoint }>()
+  const [selected, pick] = useState<{ op: 'restore' | 'delete'; point: CheckpointExtended }>()
   const [busy, wait] = useState(false)
   const [error, fail] = useState('')
   const canWrite = !app.saving && !app.unsaved && !busy
@@ -168,6 +391,7 @@ export default function Checkpoints() {
             </div>
             {selected?.point.id === item.id && (
               <div className="mt-2.5 animate-[idk-fade_140ms_ease-out] rounded-md border border-line bg-soft px-3.5 py-3 text-[13px] leading-relaxed text-body">
+                {selected.op === 'restore' && <RestorePreview p={p} item={item} />}
                 <p>
                   {selected.op === 'restore'
                     ? '현재 상태를 자동으로 보관하고 선택한 시점으로 돌아갑니다. 실행 내역과 첨부 보관함은 유지됩니다.'
