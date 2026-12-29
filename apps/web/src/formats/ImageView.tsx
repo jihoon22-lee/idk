@@ -13,12 +13,11 @@ import {
 } from 'lucide-react'
 import type { Artifact, Constraint, Workspace } from '@idk/contracts'
 import { classNames, clean, Modal, saveFile } from '../common.tsx'
+import { isSafeRasterDataImage } from '../lib/sanitize.ts'
 import { btn } from '../ui/primitives.tsx'
 
-const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp|svg\+xml)(?:;[a-z0-9=+-]+)*,/i
-
 export function isSafeImageSrc(src: string | undefined): src is string {
-  return typeof src === 'string' && SAFE_DATA_IMAGE_RE.test(src.trim())
+  return isSafeRasterDataImage(src)
 }
 
 function extensionFromDataUrl(src: string): { ext: string; mime: string } {
@@ -29,7 +28,6 @@ function extensionFromDataUrl(src: string): { ext: string; mime: string } {
   if (mime === 'image/gif') return { ext: 'gif', mime }
   if (mime === 'image/avif') return { ext: 'avif', mime }
   if (mime === 'image/bmp') return { ext: 'bmp', mime }
-  if (mime === 'image/svg+xml') return { ext: 'svg', mime }
   return { ext: 'png', mime: 'image/png' }
 }
 
@@ -41,13 +39,15 @@ function downloadDataImage(src: string, baseName: string) {
   if (comma === -1) return
   const header = trimmed.slice(0, comma)
   const payload = trimmed.slice(comma + 1)
-  if (/;base64$/i.test(header)) {
-    const binary = atob(payload.replace(/\s+/g, ''))
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    saveFile(`${baseName}.${ext}`, bytes, mime)
-  } else {
-    saveFile(`${baseName}.${ext}`, decodeURIComponent(payload), mime)
+  try {
+    if (/;base64$/i.test(header)) {
+      const binary = atob(payload.replace(/\s+/g, ''))
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      saveFile(`${baseName}.${ext}`, bytes, mime)
+    }
+  } catch {
+    /* Ignore malformed base64 payloads without throwing unhandled UI errors. */
   }
 }
 

@@ -1,10 +1,19 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ArrowUpRight, GitBranch, GitPullRequest, Globe, LoaderCircle } from 'lucide-react'
 import { baseJob, uid } from '@idk/engine'
 import { isActive, type Channel, type Job } from '@idk/contracts'
 import { Modal, classNames, failText } from '../common.tsx'
 import { btn, ui } from '../ui/primitives.tsx'
 import type { BuildProps } from '../buildProps.ts'
+
+async function deterministicPublishTicket(seed: string): Promise<string | undefined> {
+  if (!globalThis.crypto?.subtle) return undefined
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(seed)))
+  hash[6] = (hash[6]! & 0x0f) | 0x50
+  hash[8] = (hash[8]! & 0x3f) | 0x80
+  const hex = Array.from(hash.slice(0, 16), (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
 
 export default function Publication({
   context,
@@ -20,6 +29,7 @@ export default function Publication({
   const [confirmed, confirm] = useState(false)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const fallbackTickets = useRef(new Map<string, string>())
   const build = job.result?.build
   const destinations = build?.publication
   if (!destinations || !build || job.payload.via !== 'runner' || job.status !== 'succeeded' || build.error)
@@ -52,8 +62,25 @@ export default function Publication({
     setSending(true)
     setError('')
     try {
+      const priorFailures = jobs.filter(
+        (j) =>
+          j.payload.kind === 'publish' &&
+          j.payload.channel === channel &&
+          j.payload.runId === job.id &&
+          j.payload.seal === target.seal &&
+          j.status === 'failed',
+      ).length
+      const seed = `idk:publish:${job.id}:${build.buildId}:${channel}:${target.seal}:${priorFailures}`
+      let ticket = await deterministicPublishTicket(seed)
+      if (!ticket) {
+        ticket = fallbackTickets.current.get(seed)
+        if (!ticket) {
+          ticket = uid()
+          fallbackTickets.current.set(seed, ticket)
+        }
+      }
       await submit({
-        ...baseJob(state.settings, state.active, uid(), 'runner'),
+        ...baseJob(state.settings, state.active, ticket, 'runner'),
         kind: 'publish',
         via: 'runner',
         runId: job.id,

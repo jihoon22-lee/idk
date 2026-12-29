@@ -76,6 +76,32 @@ export class UndoStore {
     return this.stacks.get(projectId)?.future.at(-1)
   }
 
+  /** Preserve committed execution ticket bindings across cached history snapshots
+   * so undoing after a build/apply never orphans an active or finished server run. */
+  preserveExecutionBinding(
+    projectId: string,
+    candidateId: string,
+    field: 'buildTicket' | 'appliedTicket',
+    ticket: string,
+  ) {
+    const stack = this.stacks.get(projectId)
+    if (!stack) return
+    const patchState = (state: Workspace): Workspace => {
+      let changed = false
+      const rounds = state.rounds.map((r) => {
+        if (!r.candidates.some((c) => c.id === candidateId)) return r
+        changed = true
+        return {
+          ...r,
+          candidates: r.candidates.map((c) => (c.id === candidateId ? { ...c, [field]: ticket } : c)),
+        }
+      })
+      return changed ? { ...state, rounds } : state
+    }
+    stack.past = stack.past.map((e) => ({ ...e, state: patchState(e.state) }))
+    stack.future = stack.future.map((e) => ({ ...e, state: patchState(e.state) }))
+  }
+
   clear(projectId?: string) {
     if (projectId) this.stacks.delete(projectId)
     else this.stacks.clear()

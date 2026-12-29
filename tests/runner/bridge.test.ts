@@ -293,10 +293,43 @@ test('noninteractive runner requires explicit source and search permissions and 
   search.input.payload.search = true
   r.send(search)
   assert.match((await r.done(search.id, 'failed')).error ?? '', /직접 승인/)
+  const withUrl = run()
+  Object.assign(withUrl.input.payload, { urls: ['https://example.com'] })
+  r.send(withUrl)
+  assert.match((await r.done(withUrl.id, 'failed')).error ?? '', /직접 승인/)
   const apply = run()
   Object.assign(apply.input.payload, { kind: 'apply', buildId: randomUUID() })
   r.send(apply)
   assert.match((await r.done(apply.id, 'failed')).error ?? '', /직접 승인/)
+  assert.equal(r.received.length, 0)
+})
+
+test('noninteractive runner with IDK_RUNNER_ALLOW=build requires source permission for local source builds', async (t) => {
+  const r = await setup(t, { allow: 'build' })
+  await r.ready()
+  const id = randomUUID()
+  r.send({
+    type: 'run',
+    id,
+    input: {
+      user: randomUUID(),
+      project: randomUUID(),
+      uploads: [],
+      payload: {
+        version: 1,
+        ticket: randomUUID(),
+        explorationId: 'exp-1',
+        kind: 'build',
+        via: 'runner',
+        location: 'local',
+        cloudConsent: false,
+        source: { kind: 'local', ref: 'sample' },
+        files: { 'index.html': '<h1>hi</h1>' },
+        limits: { timeoutSec: 30 },
+      },
+    },
+  })
+  assert.match((await r.done(id, 'failed')).error ?? '', /직접 승인/)
   assert.equal(r.received.length, 0)
 })
 

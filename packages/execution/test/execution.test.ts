@@ -958,3 +958,86 @@ test(
     assert.ok(built.a11yViolations?.some((v) => v.id === 'button-name'))
   },
 )
+
+test('extract rejects overlapping STORED ZIP bomb without memory expansion', () => {
+  const payload = new Uint8Array(256 * 1024).fill(0x42)
+  const name = new TextEncoder().encode('a.txt')
+  const lfh = new Uint8Array(30 + name.length)
+  const lv = new DataView(lfh.buffer)
+  lv.setUint32(0, 0x04034b50, true)
+  lv.setUint16(4, 20, true)
+  lv.setUint16(8, 0, true)
+  lv.setUint32(18, payload.length, true)
+  lv.setUint32(22, 0, true)
+  lv.setUint16(26, name.length, true)
+  lfh.set(name, 30)
+  const cdOffset = lfh.length + payload.length
+  const cdParts: Uint8Array[] = []
+  let cdSize = 0
+  for (let i = 0; i < 20; i++) {
+    const n = new TextEncoder().encode(`f${i}.txt`)
+    const cd = new Uint8Array(46 + n.length)
+    const cv = new DataView(cd.buffer)
+    cv.setUint32(0, 0x02014b50, true)
+    cv.setUint16(4, 20, true)
+    cv.setUint16(6, 20, true)
+    cv.setUint16(10, 0, true)
+    cv.setUint32(20, payload.length, true)
+    cv.setUint32(24, 0, true)
+    cv.setUint16(28, n.length, true)
+    cv.setUint32(42, 0, true)
+    cd.set(n, 46)
+    cdParts.push(cd)
+    cdSize += cd.length
+  }
+  const eocd = new Uint8Array(22)
+  const ev = new DataView(eocd.buffer)
+  ev.setUint32(0, 0x06054b50, true)
+  ev.setUint16(8, 20, true)
+  ev.setUint16(10, 20, true)
+  ev.setUint32(12, cdSize, true)
+  ev.setUint32(16, cdOffset, true)
+  const bomb = new Uint8Array(cdOffset + cdSize + eocd.length)
+  bomb.set(lfh, 0)
+  bomb.set(payload, lfh.length)
+  let pos = cdOffset
+  for (const part of cdParts) {
+    bomb.set(part, pos)
+    pos += part.length
+  }
+  bomb.set(eocd, pos)
+  assert.throws(() => extract(bomb))
+})
+
+test(
+  'browserAudit loads axe-core and detects axe-only rules such as color-contrast',
+  { skip: !hasChromium },
+  async (t) => {
+    const doc =
+      '<!doctype html><html lang="en"><head><title>Contrast Test</title></head>' +
+      '<body style="background:#ffffff"><main><h1>Heading</h1>' +
+      '<p style="color:#cccccc;background:#ffffff;font-size:14px">Low contrast helper text</p>' +
+      '<div role="invalid-role">Invalid role</div>' +
+      '</main></body></html>'
+    const logs: string[] = []
+    const audit = await browserAudit(doc, [], {
+      signal: AbortSignal.timeout(40_000),
+      onLog: (line) => logs.push(line),
+    })
+    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.deepEqual(logs, [], 'expected axe-core to run without warnings; got: ' + JSON.stringify(logs))
+    assert.ok(
+      audit.a11yViolations?.some((v) => v.id === 'color-contrast'),
+      'expected axe-core to report color-contrast violation; got: ' +
+        JSON.stringify({ a11yViolations: audit.a11yViolations, checks: audit.checks, logs }),
+    )
+    assert.ok(
+      audit.a11yViolations?.some((v) => v.id === 'aria-roles'),
+      'expected axe-core to report aria-roles violation; got: ' +
+        JSON.stringify({ a11yViolations: audit.a11yViolations, checks: audit.checks, logs }),
+    )
+  },
+)

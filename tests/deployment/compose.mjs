@@ -163,7 +163,7 @@ test('isolated self-host application and storage', { timeout: 420000 }, async (t
           IDK_RUNNER_TOKEN: token,
           IDK_LOCAL_ROOTS: root,
           IDK_DATA_DIR: join(temp, 'runner'),
-          IDK_RUNNER_ALLOW: 'inspect,build,archive',
+          IDK_RUNNER_ALLOW: 'inspect,build,source,archive',
         },
       })
       try {

@@ -41,7 +41,7 @@ export type BlobStore = {
   backend: string
   put(key: string, data: Buffer): Promise<void>
   get(key: string, size: number): Promise<Buffer>
-  delete(key: string): Promise<void>
+  delete(key: string, signal?: AbortSignal): Promise<void>
   close?(): void
 }
 
@@ -114,8 +114,11 @@ export function s3Backend(
       }
       return Buffer.concat(blocks)
     },
-    async delete(key) {
-      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }), options())
+    async delete(key, signal) {
+      const abortSignal = signal
+        ? AbortSignal.any([AbortSignal.timeout(30_000), signal])
+        : AbortSignal.timeout(30_000)
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }), { abortSignal })
     },
     close() {
       client.destroy()
@@ -220,9 +223,9 @@ export class Uploads {
     return { id, name, mimeType, size }
   }
 
-  private async purge(userId: string, id: string) {
+  private async purge(userId: string, id: string, signal?: AbortSignal) {
     try {
-      await this.store.delete(objectKey(userId, id))
+      await this.store.delete(objectKey(userId, id), signal)
     } catch {
       throw unavailable()
     }
@@ -232,7 +235,8 @@ export class Uploads {
     ])
   }
 
-  async sweep() {
+  async sweep(signal?: AbortSignal) {
+    if (signal?.aborted) return
     const stale = await this.db.query(
       `UPDATE idk_uploads SET status='deleting' WHERE id IN (
          SELECT id FROM idk_uploads WHERE backend=$1 AND
@@ -242,9 +246,11 @@ export class Uploads {
       [this.store.backend],
     )
     for (const row of stale.rows) {
+      if (signal?.aborted) break
       try {
-        await this.purge(row.user_id, row.id)
+        await this.purge(row.user_id, row.id, signal)
       } catch (err) {
+        if (signal?.aborted) break
         this.log.error({ err: errorDetails(err), uploadId: row.id }, 'idk: upload purge failed during sweep')
       }
     }

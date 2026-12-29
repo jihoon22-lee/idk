@@ -19,11 +19,10 @@ import {
 import type { Artifact, Constraint, SlideItem, SlideLayout, Workspace } from '@idk/contracts'
 import { classNames, clean, Menu, Modal, saveFile, useLeaveWarning } from '../common.tsx'
 import { askConfirm } from '../ConfirmDialog.tsx'
+import { isSafeRasterDataImage } from '../lib/sanitize.ts'
 import { btn, ui } from '../ui/primitives.tsx'
 
-const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp|svg\+xml)(?:;[a-z0-9=+-]+)*,/i
-const isSafeVisual = (src: string | undefined): src is string =>
-  typeof src === 'string' && SAFE_DATA_IMAGE_RE.test(src.trim())
+const isSafeVisual = (src: string | undefined): src is string => isSafeRasterDataImage(src)
 
 const layoutLabels: Record<SlideLayout, string> = {
   cover: '표지',
@@ -299,10 +298,13 @@ function slidesToMarkdown(title: string, slides: SlideItem[]): string {
 }
 
 function printDeck(title: string, slides: SlideItem[]) {
+  const csp =
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'unsafe-inline'; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'"
   const html = `<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
 <title>${escapeHtml(title || '슬라이드')}</title>
 <style>
   @page { size: landscape; margin: 12mm; }
@@ -329,6 +331,14 @@ ${slides
     return `<section class="slide"><div><h1>${escapeHtml(s.title || `슬라이드 ${idx + 1}`)}</h1>${imgTag}<div class="body">${escapeHtml(s.body)}</div></div><div>${notesTag}<div class="num">${idx + 1} / ${slides.length}</div></div></section>`
   })
   .join('')}
+<script>
+window.addEventListener('load', () => {
+  try { window.focus(); window.print(); } catch {}
+});
+window.addEventListener('afterprint', () => {
+  parent.postMessage('idk:print-done', '*');
+});
+</script>
 </body>
 </html>`
 
@@ -340,21 +350,26 @@ ${slides
   iframe.style.height = '0'
   iframe.style.border = '0'
   iframe.setAttribute('aria-hidden', 'true')
+  iframe.setAttribute('sandbox', 'allow-modals allow-scripts')
+  iframe.setAttribute('referrerpolicy', 'no-referrer')
   iframe.srcdoc = html
   document.body.appendChild(iframe)
+
+  let cleaned = false
   const cleanup = () => {
-    window.setTimeout(() => iframe.remove(), 1000)
+    if (cleaned) return
+    cleaned = true
+    window.removeEventListener('message', onDone)
+    window.clearTimeout(fallbackTimer)
+    iframe.remove()
   }
-  iframe.onload = () => {
-    try {
-      iframe.contentWindow?.focus()
-      iframe.contentWindow?.print()
-    } catch {
-      window.print()
-    } finally {
+  const onDone = (e: MessageEvent) => {
+    if (e.source === iframe.contentWindow && e.data === 'idk:print-done') {
       cleanup()
     }
   }
+  window.addEventListener('message', onDone)
+  const fallbackTimer = window.setTimeout(cleanup, 60_000)
 }
 
 function SlideEditorModal({

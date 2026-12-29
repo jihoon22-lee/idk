@@ -116,35 +116,48 @@ export async function createServer(options: ServerOptions) {
   })
   let cleanup: NodeJS.Timeout | undefined
   let sweepPromise: Promise<void> | undefined
+  let sweepCtrl: AbortController | undefined
   let draining = false
   let drained: Promise<void> | undefined
   const sweep = () => {
     if (sweepPromise || draining) return sweepPromise
+    const ctrl = new AbortController()
+    sweepCtrl = ctrl
     sweepPromise = (async () => {
       try {
+        if (ctrl.signal.aborted) return
         await pool.query('DELETE FROM idk_sessions WHERE expires_at<=now()')
+        if (ctrl.signal.aborted) return
         await pool.query('DELETE FROM idk_openrouter_authorizations WHERE expires_at<=now()')
+        if (ctrl.signal.aborted) return
         await pool.query('DELETE FROM idk_auth_attempts WHERE expires_at<=now()')
+        if (ctrl.signal.aborted) return
         await pool.query("DELETE FROM idk_daily_jobs WHERE day<(now() AT TIME ZONE 'UTC')::date-1")
+        if (ctrl.signal.aborted) return
         await pool.query("DELETE FROM idk_cloud_usage WHERE day<(now() AT TIME ZONE 'UTC')::date-1")
-        await uploads.sweep()
+        if (ctrl.signal.aborted) return
+        await uploads.sweep(ctrl.signal)
       } catch (err) {
-        app.log.error({ err: errorDetails(err) }, 'idk: expiry cleanup did not complete')
+        if (!ctrl.signal.aborted) {
+          app.log.error({ err: errorDetails(err) }, 'idk: expiry cleanup did not complete')
+        }
       } finally {
+        if (sweepCtrl === ctrl) sweepCtrl = undefined
         sweepPromise = undefined
       }
     })()
     return sweepPromise
   }
-  // Ordered drain: fail readiness, finish any active sweep, stop the worker while runner
-  // WebSockets are still open so in-flight jobs receive cancel frames, then close sockets.
+  // Ordered drain: fail readiness, abort background sweep immediately, stop the worker while
+  // runner WebSockets are still open so in-flight jobs receive cancel frames, then close sockets.
   const drain = () => {
     draining = true
     drained ??= (async () => {
       clearInterval(cleanup)
-      await sweepPromise
+      sweepCtrl?.abort()
       await worker?.stop()
       await integration.close?.()
+      await sweepPromise?.catch(() => {})
     })()
     return drained
   }
@@ -156,6 +169,16 @@ export async function createServer(options: ServerOptions) {
   })
   try {
     await migrate(pool)
+    if (
+      cfg.mode === 'public' &&
+      (!cfg.trustProxy ||
+        (Array.isArray(cfg.trustProxy) && cfg.trustProxy.length === 1 && cfg.trustProxy[0] === '127.0.0.1'))
+    ) {
+      app.log.warn(
+        { trustProxy: cfg.trustProxy },
+        'idk: public mode with loopback-only or disabled IDK_TRUST_PROXY may aggregate Docker NAT clients under one IP',
+      )
+    }
     guard(app, cfg)
     app.setErrorHandler((err, req, reply) => {
       const safe = publicError(err)

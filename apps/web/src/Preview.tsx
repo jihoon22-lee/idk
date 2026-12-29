@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react'
 import { classNames } from './common.tsx'
+import { sanitizeElementHtml } from './lib/sanitize.ts'
 import type { ElementPin } from '@idk/contracts'
 
 export type HoverInfo = {
@@ -78,7 +79,7 @@ export function PreviewFrame({
       ) {
         handlePick({
           selector: e.data.selector.slice(0, 1200),
-          html: e.data.html.slice(0, 15000),
+          html: sanitizeElementHtml(e.data.html.slice(0, 15000)),
           file: 'index.html',
         })
       }

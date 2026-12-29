@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { redactSensitive } from '@idk/contracts/redact'
 
 export class ApiError extends Error {
   readonly statusCode: number
@@ -33,17 +34,7 @@ export const tooLarge = () => new ApiError(413, 'SIZE_LIMIT', '파일 또는 요
 
 // Keep run logs and diagnostics bounded and strip common credential formats.
 export function logLine(raw: string) {
-  return String(raw)
-    .slice(0, 4096)
-    .replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ')
-    .replace(/idkr_[a-f0-9]{64}/gi, '[redacted]')
-    .replace(
-      /((?:authorization|api[_-]?key|passw(?:or)?d|secret|(?:(?:access|refresh|id)[_-]?)?token|cookie|prompt)\b['"]?\s*[:=]\s*)[^\n]+/gi,
-      '$1[redacted]',
-    )
-    .replace(/(bearer\s+|sk-|gh[pousr]_|github_pat_|AIza)[^\s"'&,;]+/gi, '$1[redacted]')
-    .replace(/(https?:\/\/)[^/ \t]*@/gi, '$1[redacted]@')
-    .slice(0, 1200)
+  return redactSensitive(raw, { maxInputLength: 4096, maxLength: 1200, stripControls: true })
 }
 
 export function errorDetails(err: unknown): {

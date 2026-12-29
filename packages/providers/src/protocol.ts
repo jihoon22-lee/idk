@@ -31,10 +31,11 @@ export type ProviderErrorCode = keyof typeof messages
 
 export class ProviderError extends Error {
   readonly retryAfterMs?: number
+  readonly notCharged?: boolean
   constructor(
     readonly code: ProviderErrorCode,
     readonly status?: number,
-    options?: { retryAfterMs?: number },
+    options?: { retryAfterMs?: number; notCharged?: boolean },
   ) {
     super(messages[code])
     this.name = code === 'cancelled' ? 'AbortError' : 'ProviderError'
@@ -45,6 +46,7 @@ export class ProviderError extends Error {
     ) {
       this.retryAfterMs = Math.round(options.retryAfterMs)
     }
+    if (options?.notCharged) this.notCharged = true
   }
 }
 

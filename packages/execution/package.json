@@ -7,7 +7,9 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@idk/contracts": "workspace:*",
     "@vercel/sandbox": "5.4.1",
+    "axe-core": "4.14.1",
     "diff": "10.0.1",
     "es-module-lexer": "3.0.6",
     "fflate": "0.8.4",

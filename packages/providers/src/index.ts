@@ -181,8 +181,23 @@ export async function generate(
   input: GenerationRequest,
   options: GenerationOptions,
 ): Promise<Generation> {
-  const { id, connection } = resolve(config, input.provider)
-  const req = validate(id, connection, input)
+  let id: ProviderId
+  let connection: Connection
+  let req: Input
+  try {
+    const resolved = resolve(config, input.provider)
+    id = resolved.id
+    connection = resolved.connection
+    req = validate(id, connection, input)
+  } catch (e) {
+    if (e instanceof ProviderError) {
+      throw new ProviderError(e.code, e.status, {
+        retryAfterMs: e.retryAfterMs,
+        notCharged: true,
+      })
+    }
+    throw e
+  }
   const timeout = AbortSignal.timeout(config.timeoutMs)
   const onReasoningDelta =
     options.onReasoningDelta && input.onReasoningDelta && options.onReasoningDelta !== input.onReasoningDelta
