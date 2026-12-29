@@ -1000,6 +1000,25 @@
       bottom: 14px;
     }
   }
+  @media (max-width: 380px) {
+    .compose-foot {
+      padding: 4px 8px 10px;
+      gap: 0;
+    }
+    .add-attach {
+      margin-right: 1px;
+    }
+    .tool-btn {
+      padding: 0 4px;
+      gap: 3px;
+      font-size: 12px;
+    }
+    .go {
+      width: 34px;
+      height: 34px;
+      margin-left: 2px;
+    }
+  }
 }
 
 /* Preview frame refined subtle dot surface in PairPicker (overrides checkerboard) */
