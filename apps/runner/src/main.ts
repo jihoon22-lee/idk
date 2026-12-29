@@ -212,6 +212,17 @@ function connect() {
         .slice(0, 96) || 'idk'
     send({ type: 'ready', info: { ...runtime.info(), label, release: RELEASE, protocol: VERSION } })
     console.log('idk v' + RELEASE + ' 개인 실행기가 연결됐습니다. ' + url.origin)
+    // Opt-in catalog discovery refresh (5m TTL cache) avoids unsolicited outbound model API requests on startup.
+    if (process.env.IDK_CATALOG_DISCOVERY === '1') {
+      void runtime
+        .refreshInfo(undefined, AbortSignal.timeout(4500))
+        .then((refreshed) => {
+          if (!stopping && current === ws && ws.readyState === WebSocket.OPEN) {
+            send({ type: 'ready', info: { ...refreshed, label, release: RELEASE, protocol: VERSION } })
+          }
+        })
+        .catch(() => {})
+    }
   })
   ws.on('unexpected-response', (_, r) => {
     r.resume()
@@ -236,6 +247,25 @@ function connect() {
     const active = jobs.get(id)
     if (msg.type === 'cancel') {
       if (active?.ws === ws) active.controller.abort()
+      return
+    }
+    if (msg.type === 'probe') {
+      const providerId = typeof msg.provider === 'string' ? msg.provider.slice(0, 40) : ''
+      if (!providerId) {
+        send({ id, type: 'failed', error: '확인할 공급자가 지정되지 않았습니다.' })
+        return
+      }
+      // Non-billable transport/handshake readiness probe — never sends prompts or credentials.
+      void runtime
+        .probeProvider(providerId, undefined, AbortSignal.timeout(15_000))
+        .then((result) => send({ id, type: 'done', result }))
+        .catch((err) =>
+          send({
+            id,
+            type: 'failed',
+            error: safeText(err instanceof Error ? err.message : '공급자 상태를 확인하지 못했습니다.'),
+          }),
+        )
       return
     }
     if (msg.type !== 'archive' && msg.type !== 'run') return

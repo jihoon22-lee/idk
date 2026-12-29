@@ -47,9 +47,18 @@ export default function SourcePicker({
   const allowed = paths.filter((name) => info?.paths.includes(name))
   const matches = info?.paths.filter((name) => name.toLowerCase().includes(filter.trim().toLowerCase())) ?? []
 
+  const infoDigest = info?.digest
+  const prevDigest = previous?.digest
+  const prevSourceKind = previous?.source.kind
+  const prevSourceRef = previous?.source.ref
   useEffect(() => {
-    if (info && (!sameSource(source, previous?.source) || info.digest !== previous?.digest)) setPaths([])
-  }, [info?.digest])
+    if (
+      infoDigest &&
+      (kind !== prevSourceKind || ref.trim() !== prevSourceRef || infoDigest !== prevDigest)
+    ) {
+      setPaths([])
+    }
+  }, [infoDigest, kind, ref, prevSourceKind, prevSourceRef, prevDigest])
   function clear() {
     setRequest(undefined)
     setError('')
@@ -311,7 +320,7 @@ export default function SourcePicker({
         )}
         <button
           type="button"
-          className={btn('primary', 'md', 'primary')}
+          className={btn('primary', 'md')}
           disabled={busy || !info || blocked}
           onClick={() => void apply()}
         >

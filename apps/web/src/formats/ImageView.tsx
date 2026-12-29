@@ -345,6 +345,7 @@ export default function ImageView({
   const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
 
   useEffect(() => {
+    void artifact
     setActiveIdx(0)
     setFitMode('fit')
     setZoom(1)
@@ -354,6 +355,7 @@ export default function ImageView({
   }, [artifact])
 
   useEffect(() => {
+    void activeIdx
     setPan({ x: 0, y: 0 })
     setNaturalSize(null)
   }, [activeIdx])
@@ -490,6 +492,7 @@ export default function ImageView({
         </div>
       </div>
 
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: pointer pan/double-click canvas has dedicated zoom/reset toolbar buttons for keyboard users */}
       <div
         className={classNames(
           'relative flex flex-1 min-h-[200px] items-center justify-center overflow-hidden select-none',

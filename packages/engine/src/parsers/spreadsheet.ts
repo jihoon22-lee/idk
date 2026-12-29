@@ -201,8 +201,22 @@ export function parseCsv(bytes: Uint8Array, name: string): string {
       summary = `최소 ${formatNumber(min)}, 최대 ${formatNumber(max)}, 평균 ${formatNumber(sum / nums.length)}`
     } else if (nonEmpty > 0 && dateCount / nonEmpty >= 0.8) {
       kind = 'date'
-      const firstDate = dataRows.find((r) => (r[c] ?? '').trim())?.[c] ?? ''
-      const lastDate = [...dataRows].reverse().find((r) => (r[c] ?? '').trim())?.[c] ?? ''
+      let firstDate = ''
+      for (let i = 0; i < dataRows.length; i++) {
+        const val = (dataRows[i][c] ?? '').trim()
+        if (val) {
+          firstDate = val
+          break
+        }
+      }
+      let lastDate = ''
+      for (let i = dataRows.length - 1; i >= 0; i--) {
+        const val = (dataRows[i][c] ?? '').trim()
+        if (val) {
+          lastDate = val
+          break
+        }
+      }
       summary = firstDate && lastDate && firstDate !== lastDate ? `${firstDate} ~ ${lastDate}` : firstDate
     }
     schemaRows.push([headers[c], kind, String(nonEmpty), summary])
@@ -549,7 +563,11 @@ export function parseOds(bytes: Uint8Array): string {
         }
       },
       ontext(data) {
-        if (inParagraph) paragraphBuf += decodeXmlEntities(data)
+        if (inParagraph && paragraphBuf.length < 32_768) {
+          const decoded = decodeXmlEntities(data)
+          const room = 32_768 - paragraphBuf.length
+          paragraphBuf += decoded.length > room ? decoded.slice(0, room) : decoded
+        }
       },
       onclosetag(name) {
         if (name === 'text:p' && inParagraph) {

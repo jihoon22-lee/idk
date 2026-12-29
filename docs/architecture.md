@@ -21,16 +21,16 @@ flowchart LR
   B --> T[격리한 Chromium]
 ```
 
-| 위치                 | 책임                                                                                                                                                             |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/web/src`       | React 화면, Tailwind v4 `@theme` 시맨틱 토큰·프리미티브, 명령 팔레트, 인세션 Undo/Redo, 계층 React Flow 지도, 포맷 뷰어(`formats/`)와 결정론적 조합기(`mixers/`) |
-| `apps/web/src/build` | 멀티모델 Monaco 편집기·폴더 트리, 사본 실행, 변경 검토·선택 반영, ANSI 로그·캡처·접근성 결과 표시                                                                |
-| `apps/server/src`    | 세션, 계정 격리, PostgreSQL 저장·큐·`LISTEN/NOTIFY` 스트림 버스, Pino 로깅, SSE `delta`, 개인 실행기 브리지, OAuth와 미리보기                                    |
-| `apps/runner/src`    | 외부로 WebSocket 접속, 터미널 승인, 스트리밍 델타 중계, 사용자 PC에서 실행, 중복 요청 및 취소 처리                                                               |
-| `packages/contracts` | 단일화된 버전·요청·응답·프로젝트·포맷 형식과 실행 요청 검증 스키마                                                                                               |
-| `packages/engine`    | 탐색·선택·결정·버전 전환, 적응형 둘씩 고르기(`match.ts`), 결정론적 조합(`composition.ts`), 오피스/웹 파서(`parsers/`), 휴대 포맷(`portable.ts`)                  |
-| `packages/providers` | 모델 API 및 하네스 연결, 동적 카탈로그·단가, 프롬프트 캐싱·구조화 출력·네이티브 웹 검색, 실시간 스트림과 타임아웃                                                |
-| `packages/execution` | 소스 읽기, SRI 검증 레지스트리 캐시, 사본별 샌드박스, 빌드·검사·캡처·접근성 진단, 변경 반영, Git(`orphan`/`parented`)·정적 게시                                  |
+| 위치                 | 책임                                                                                                                                                                                                                   |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/web/src`       | React 19(React Compiler 활성), Tailwind v4 시맨틱 토큰·프리미티브, 명령 팔레트, LRU Undo/Redo, 다중 선택 탐색 지도, 포맷 뷰어(`formats/`)와 결정론적 조합기(`mixers/`), 메모이제이션 문서 렌더러(`document/Prose.tsx`) |
+| `apps/web/src/build` | 멀티모델 Monaco 편집기·폴더 트리, 사본 실행, 변경 검토·선택 반영, ANSI 로그·상태 캡처·와이프 픽셀 diff·접근성 결과 표시                                                                                                |
+| `apps/server/src`    | 세션, 계정 격리, PostgreSQL 저장·검색 인덱스(`idk_project_search`)·프리셋(`idk_presets`)·멀티노드 `LISTEN/NOTIFY` 스트림 버스, Pino 로깅, 멀티플렉싱 SSE, `/api/metrics`, 개인 실행기 브리지와 OAuth                   |
+| `apps/runner/src`    | 외부로 WebSocket 접속, 터미널 승인, 스트리밍 델타 중계, 사용자 PC에서 실행, 중복 요청 및 취소 처리                                                                                                                     |
+| `packages/contracts` | 단일화된 버전·요청·응답·프로젝트·포맷 형식과 실행 요청 검증 스키마                                                                                                                                                     |
+| `packages/engine`    | 탐색·선택·결정·버전 전환, 적응형 둘씩 고르기(`match.ts`), 결정론적 조합(`composition.ts`), 오피스/웹 파서(`parsers/`), 휴대 포맷(`portable.ts`)                                                                        |
+| `packages/providers` | 모델 API 및 하네스 연결, 동적 카탈로그·단가, 프롬프트 캐싱·구조화 출력·네이티브 웹 검색, 실시간 스트림과 타임아웃                                                                                                      |
+| `packages/execution` | 소스 읽기, SRI 검증 레지스트리 캐시, 사본별 샌드박스, 빌드·검사·캡처·접근성 진단, 변경 반영, Git(`orphan`/`parented`)·정적 게시                                                                                        |
 
 ## 탐색 상태
 
@@ -44,7 +44,7 @@ flowchart LR
 - 둘씩 고르기는 2~16개 후보를 지원한다. 무작위 후보 순서, 기준 목록(최대 12개)과 비교별 답변을 보관하며 7개 이상은 적응형 스위스/Bradley-Terry 대진으로 다음 쌍을 고른다. 늦은 후보는 기존 기록을 지우지 않고 합류하며, 순환 비교가 감지되면 안내만 표시하고 선호를 자동 확정하지 않는다. 실제 선택과 확정은 별도 동작이다.
 - 작업 노트와 직접 확인한 목록은 회차에 저장한다. 새 회차나 모델 입력으로 복사하지 않는다. 미전송 문안과 첨부 선택은 화면의 회차별 메모리에 남고 업로드 완료 이벤트도 원래 회차로 전달한다.
 - 휴대 프로젝트 파일은 `.idk.json`(`kind: idk.project`, `version: 1`)과 압축 `.idk.zip`(`version: 2`, 자산 중복 제거 및 선택적 비비밀 증빙)을 모두 지원한다. `packages/engine/src/portable.ts`가 허용한 필드와 회차 간 연결을 검사한다. 이전 실행 티켓, 계정 연결, 전송 동의, 선호 설정, 대화와 로그는 가져오지 않는다. 불러온 결과는 새 임시 작업에서 열리고, 새 사용자가 빌드와 검증을 따로 요청한다.
-- 다이어그램(`diagram`)은 Mermaid 엄격 모드(`securityLevel: 'strict'`)와 DOMPurify 엄격 SVG 프로파일로 스크립트·외부 참조를 차단한 뒤 렌더링한다. 슬라이드(`slide`)와 이미지(`image`) 역시 허용된 데이터 URI와 정제된 SVG만 표시한다.
+- 다이어그램(`diagram`)은 Mermaid 엄격 모드(`securityLevel: 'strict'`)와 DOMPurify 엄격 SVG 정제를 거친 뒤 불투명 샌드박스 `iframe`(`sandbox=""`) 내부에 격리 렌더링한다. 대용량 오피스·CSV·PDF 첨부는 `worker_threads`로 오프로드해 서버 이벤트 루프를 보호한다. 슬라이드(`slide`)와 이미지(`image`) 역시 허용된 데이터 URI와 정제된 SVG만 표시한다.
 
 ### 입력을 구성하는 규칙
 

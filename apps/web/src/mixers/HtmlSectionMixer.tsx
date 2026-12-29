@@ -1,7 +1,10 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
+  CircleAlert,
   FileCheck2,
   GripVertical,
   Layers,
@@ -60,8 +63,8 @@ function escapeHtml(text: string): string {
     .replaceAll('"', '&quot;')
 }
 
-/** Read non-script <style> CSS and fallback body HTML via a detached document (never mounted). */
-function readDetachedHtml(html: string): { styles: string[]; bodyHtml: string } {
+/** Read <style> CSS, non-empty inline <script> blocks, and fallback body HTML via a detached document (never mounted). */
+function readDetachedHtml(html: string): { styles: string[]; scripts: string[]; bodyHtml: string } {
   const doc = document.implementation.createHTMLDocument('')
   doc.documentElement.innerHTML = html
   const styles: string[] = []
@@ -69,7 +72,15 @@ function readDetachedHtml(html: string): { styles: string[]; bodyHtml: string } 
     const css = (node.textContent ?? '').replace(/<\/style/gi, '<\\/style').trim()
     if (css) styles.push(css)
   })
-  return { styles, bodyHtml: doc.body?.innerHTML?.trim() ?? '' }
+  const scripts: string[] = []
+  doc.querySelectorAll('script').forEach((node) => {
+    if (node.hasAttribute('src')) return
+    const type = (node.getAttribute('type') ?? '').trim().toLowerCase()
+    if (type && type !== 'text/javascript' && type !== 'application/javascript' && type !== 'module') return
+    const js = (node.textContent ?? '').replace(/<\/script/gi, '<\\/script').trim()
+    if (js) scripts.push(js)
+  })
+  return { styles, scripts, bodyHtml: doc.body?.innerHTML?.trim() ?? '' }
 }
 
 function extractSwatches(tokenBlock?: string): string[] {
@@ -89,6 +100,7 @@ export default function HtmlSectionMixer({ candidates, roundId, headerExtra, clo
   const [title, setTitle] = useState(originalTitle)
   const [sourceIdx, setSourceIdx] = useState(0)
   const [selected, setSelected] = useState<SelectedSection[]>([])
+  const [includeScripts, setIncludeScripts] = useState(false)
   const [previewWidth, setPreviewWidth] = useState(0)
   const [mobileTab, setMobileTab] = useState<'sections' | 'order' | 'preview'>('sections')
   const [dragIdx, setDragIdx] = useState<number | null>(null)
@@ -114,6 +126,7 @@ export default function HtmlSectionMixer({ candidates, roundId, headerExtra, clo
         ...c,
         sections,
         styles: detached.styles,
+        scripts: detached.scripts,
         tokenBlock,
         swatches,
       }
@@ -147,14 +160,25 @@ export default function HtmlSectionMixer({ candidates, roundId, headerExtra, clo
     return [...ids]
   }, [selected, effectiveTheme])
 
+  const selectedHasScripts = useMemo(() => {
+    const pickedIds = new Set(selected.map((s) => s.candidateId))
+    return parsedCandidates.some((c) => pickedIds.has(c.id) && c.scripts.length > 0)
+  }, [selected, parsedCandidates])
+
   const assembledHtml = useMemo(() => {
     const styleChunks: string[] = []
+    const scriptChunks: string[] = []
     const addedCandidates = new Set<string>()
     for (const item of selected) {
       if (addedCandidates.has(item.candidateId)) continue
       addedCandidates.add(item.candidateId)
       const src = parsedCandidates.find((c) => c.id === item.candidateId)
-      if (src) styleChunks.push(...src.styles)
+      if (src) {
+        styleChunks.push(...src.styles)
+        if (includeScripts && src.scripts.length) {
+          scriptChunks.push(...src.scripts)
+        }
+      }
     }
     if (effectiveTheme?.tokenBlock) {
       styleChunks.push(effectiveTheme.tokenBlock)
@@ -162,6 +186,9 @@ export default function HtmlSectionMixer({ candidates, roundId, headerExtra, clo
     const body = selected.length
       ? selected.map((s) => s.section.html).join('\n')
       : '<main style="font-family:system-ui,sans-serif;padding:48px 24px;text-align:center;color:#686675"><p>왼쪽에서 화면 섹션을 추가하면 이곳에 실시간으로 조립됩니다.</p></main>'
+    const scriptBlock = scriptChunks.length
+      ? `\n<script>\n${scriptChunks.map((js) => `try {\n${js}\n} catch (e) { console.warn('idk-mixer-script:', e); }`).join('\n')}\n</script>`
+      : ''
     return `<!doctype html>
 <html lang="ko">
 <head>
@@ -173,15 +200,46 @@ ${styleChunks.join('\n\n')}
 </style>
 </head>
 <body>
-${body}
+${body}${scriptBlock}
 </body>
 </html>`
-  }, [selected, parsedCandidates, effectiveTheme, title])
+  }, [selected, parsedCandidates, effectiveTheme, title, includeScripts])
 
+  const pinChecklist = useMemo(() => {
+    if (!elementPins.length) return []
+    const doc = document.implementation.createHTMLDocument('')
+    doc.documentElement.innerHTML = assembledHtml
+    doc.querySelectorAll('script,style,noscript,template').forEach((n) => {
+      n.remove()
+    })
+    const visibleText = (doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim()
+    return elementPins.map((p) => {
+      if (p.element) {
+        const isHtmlFile = /\.html?$/i.test(p.element.file)
+        if (!isHtmlFile) return { pin: p, present: true, kind: 'element' as const }
+        let matched = false
+        try {
+          matched = Boolean(doc.querySelector(p.element.selector.trim()))
+        } catch {
+          matched = false
+        }
+        return { pin: p, present: matched, kind: 'element' as const }
+      }
+      const needle = p.value.replace(/\s+/g, ' ').trim()
+      return { pin: p, present: !needle || visibleText.includes(needle), kind: 'sentence' as const }
+    })
+  }, [elementPins, assembledHtml])
+
+  const missingPinCount = pinChecklist.filter((item) => !item.present).length
   const byteSize = useMemo(() => new TextEncoder().encode(assembledHtml).byteLength, [assembledHtml])
 
   const canSave =
-    !!title.trim() && selected.length >= 1 && parentIds.length >= 2 && byteSize <= fileSizeLimit && !busy
+    !!title.trim() &&
+    selected.length >= 1 &&
+    parentIds.length >= 2 &&
+    missingPinCount === 0 &&
+    byteSize <= fileSizeLimit &&
+    !busy
 
   function addSection(candidate: (typeof parsedCandidates)[number], section: HtmlSection) {
     if (busy) return
@@ -386,12 +444,48 @@ ${body}
           )}
         </div>
 
-        {!!elementPins.length && (
-          <div className="flex flex-none flex-wrap items-center gap-2 rounded-md border border-accent-edge/70 bg-accent-soft/60 px-3 py-1.5 text-xs text-link">
-            <Pin size={13} className="shrink-0" />
-            <span className="font-semibold">
-              고정 조건 {elementPins.length}개 · 저장 시 포함 여부를 자동 확인합니다.
+        {pinChecklist.length > 0 && (
+          <div className="flex flex-none flex-wrap items-center gap-2 rounded-md border border-line bg-soft px-3 py-2 text-xs">
+            <span className="inline-flex items-center gap-1 font-semibold text-ink">
+              <Pin size={13} className="shrink-0 text-accent" />
+              고정 조건 실시간 확인 ({pinChecklist.length - missingPinCount}/{pinChecklist.length})
             </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {pinChecklist.map(({ pin, present, kind }) => (
+                <span
+                  key={pin.id}
+                  title={kind === 'element' ? pin.element?.selector : pin.value}
+                  className={classNames(
+                    'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium',
+                    present
+                      ? 'border-good/30 bg-good-bg text-good'
+                      : 'border-caution/40 bg-caution-bg text-caution',
+                  )}
+                >
+                  {present ? <CheckCircle2 size={11} /> : <CircleAlert size={11} />}
+                  {kind === 'element' ? `${pin.label} · ${clean(pin.value, 22)}` : clean(pin.value, 26)}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {selectedHasScripts && (
+          <div className="flex flex-none flex-wrap items-center justify-between gap-2 rounded-md border border-caution/35 bg-caution-bg/70 px-3 py-2 text-xs text-ink">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <AlertTriangle size={14} className="shrink-0 text-caution" />
+              원문 HTML에 인터랙션 &lt;script&gt;가 있습니다. 기본 조합에서는 충돌 방지를 위해 제외됩니다.
+            </span>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-ink">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-accent cursor-pointer"
+                checked={includeScripts}
+                disabled={busy}
+                onChange={(e) => setIncludeScripts(e.target.checked)}
+              />
+              선택한 후보의 스크립트 함께 포함
+            </label>
           </div>
         )}
 
@@ -502,6 +596,7 @@ ${body}
               </div>
               <div className="min-h-0 flex-1 space-y-1.5 overflow-auto overscroll-contain p-2 [scrollbar-width:thin]">
                 {selected.map((item, idx) => (
+                  // biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop section row has keyboard up/down reorder buttons inside
                   <div
                     key={item.key}
                     draggable={!busy}
@@ -630,7 +725,9 @@ ${body}
           <span>
             {parentIds.length < 2
               ? '두 개 이상의 원문에서 섹션 또는 테마를 선택하세요.'
-              : `원문 ${parentIds.length}개 · 섹션 ${selected.length}개`}
+              : missingPinCount > 0
+                ? `고정 조건 ${missingPinCount}개가 현재 조합에 포함되지 않았습니다.`
+                : `원문 ${parentIds.length}개 · 섹션 ${selected.length}개`}
           </span>
           <span className={classNames('tabular-nums', byteSize > fileSizeLimit && 'font-medium text-error')}>
             {(byteSize / 1024).toFixed(1)} KB{byteSize > fileSizeLimit ? ' / 최대 1.5MB' : ''}

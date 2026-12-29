@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useRef, useEffect } from 'react'
+import { lazy, Suspense, useCallback, useState, useRef, useEffect } from 'react'
 import {
   ArrowUp,
   ChevronDown,
@@ -31,8 +31,8 @@ import {
   type Attachment,
   type Format,
   type Settings,
-} from '@idk/contracts'
-import { activeRound, forgets, suggestFormat } from '@idk/engine'
+} from '@idk/contracts/lite'
+import { activeRound, forgets, suggestFormat } from '@idk/engine/lite'
 import { useApp } from './state.tsx'
 import { clean, classNames, Modal, Menu, routeName, selectDefault } from './common.tsx'
 import Recovery from './Recovery.tsx'
@@ -65,22 +65,28 @@ export const formatIcon: Record<Format, typeof Lightbulb> = {
   slide: Presentation,
 }
 const supported =
-  'image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.pdf,.docx,.log,.xml,.ts,.tsx,.js,.jsx,.go,.py,.java,.c,.cpp,.rs,.css,.html,.sql,.yaml'
+  'image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.tsv,.xlsx,.ods,.pptx,.pdf,.docx,.log,.xml,.ts,.tsx,.js,.jsx,.go,.py,.java,.c,.cpp,.rs,.css,.html,.sql,.yaml'
 
 // Keep unsubmitted input in the originating exploration. A late attachment upload
 // closes over its original key even after navigating to another round.
 function useRoundField<T>(key: string, initial: T) {
   const [values, store] = useState(() => new Map<string, T>())
+  const initialRef = useRef(initial)
+  initialRef.current = initial
   const get = (map: Map<string, T>) => (map.has(key) ? map.get(key)! : initial)
-  function set(change: T | ((previous: T) => T)) {
-    store((old) => {
-      const next = typeof change === 'function' ? (change as (v: T) => T)(get(old)) : change
-      const map = new Map(old)
-      if (next === initial || (Array.isArray(next) && !next.length)) map.delete(key)
-      else map.set(key, next)
-      return map
-    })
-  }
+  const set = useCallback(
+    (change: T | ((previous: T) => T)) => {
+      store((old) => {
+        const cur = old.has(key) ? old.get(key)! : initialRef.current
+        const next = typeof change === 'function' ? (change as (v: T) => T)(cur) : change
+        const map = new Map(old)
+        if (next === initialRef.current || (Array.isArray(next) && !next.length)) map.delete(key)
+        else map.set(key, next)
+        return map
+      })
+    },
+    [key],
+  )
   return [get(values), set] as const
 }
 
@@ -88,6 +94,7 @@ export default function Composer({
   nested = false,
   request,
   onStarted,
+  onDiscuss,
   openSource,
   dialogue = false,
   focus,
@@ -97,6 +104,7 @@ export default function Composer({
   focus?: string
   request?: Request
   onStarted?: () => void
+  onDiscuss?: () => void
   openSource?: () => void
 }) {
   const app = useApp()
@@ -135,6 +143,7 @@ export default function Composer({
   }, [])
 
   useEffect(() => {
+    void value
     const el = area.current
     if (!el) return
     const minHeight = nested ? 78 : 92
@@ -162,17 +171,22 @@ export default function Composer({
       showPlan(request)
     }
   }, [request])
+  const lastPulseRef = useRef(app.homePulse)
   useEffect(() => {
-    if (!nested && app.homePulse) {
+    if (!nested && app.homePulse && app.homePulse !== lastPulseRef.current) {
+      lastPulseRef.current = app.homePulse
       area.current?.focus()
       setKind(undefined)
+      for (const u of thumbUrlsRef.current) URL.revokeObjectURL(u)
+      thumbUrlsRef.current.clear()
+      setThumbs({})
       setFiles([])
       setPendingUploads([])
       setUrls([])
       custom(undefined)
       showPlan(undefined)
     }
-  }, [app.homePulse])
+  }, [nested, app.homePulse, setKind, setFiles, setPendingUploads, setUrls, custom])
   const suggested = kind ?? (nested && current ? current.format : suggestFormat(value))
   function addFiles(items: File[]) {
     if (!items.length) return
@@ -251,6 +265,7 @@ export default function Composer({
   })
   return (
     <>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: dropzone container handles file drag-and-drop around the interactive composer */}
       <div
         className={classNames('composer', nested && 'mini', drop && 'dropping')}
         onDragOver={(e) => {
@@ -269,13 +284,9 @@ export default function Composer({
             {files.map((f) => {
               const thumb = thumbs[f.id]
               return (
-                <button
-                  type="button"
+                <span
                   key={f.id}
-                  onClick={() => {
-                    revokeThumb(f.id)
-                    setFiles((old) => old.filter((v) => v.id !== f.id))
-                  }}
+                  className="inline-flex max-w-full items-center gap-1 rounded-[7px] bg-accent-soft py-0.5 pr-1 pl-2 text-xs font-medium text-link"
                 >
                   {thumb ? (
                     <img
@@ -284,11 +295,22 @@ export default function Composer({
                       className="h-5 w-5 shrink-0 rounded-[4px] border border-edge object-cover"
                     />
                   ) : (
-                    <Paperclip size={13} />
+                    <Paperclip size={13} className="shrink-0" />
                   )}
-                  {clean(f.name, 23)}
-                  <X size={13} />
-                </button>
+                  <span className="truncate">{clean(f.name, 23)}</span>
+                  <button
+                    type="button"
+                    className="inline-grid h-6 w-6 min-h-6 min-w-6 shrink-0 place-items-center rounded-xs bg-transparent p-0 text-link hover:bg-accent/15"
+                    aria-label={`${f.name} 첨부 제거`}
+                    title="첨부 제거"
+                    onClick={() => {
+                      revokeThumb(f.id)
+                      setFiles((old) => old.filter((v) => v.id !== f.id))
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                </span>
               )
             })}
             {pendingUploads.map((p) => (
@@ -308,11 +330,22 @@ export default function Composer({
               </span>
             ))}
             {urls.map((u) => (
-              <button type="button" key={u} onClick={() => setUrls((old) => old.filter((v) => v !== u))}>
-                <Link2 size={13} />
-                {new URL(u).hostname}
-                <X size={13} />
-              </button>
+              <span
+                key={u}
+                className="inline-flex max-w-full items-center gap-1 rounded-[7px] bg-accent-soft py-0.5 pr-1 pl-2 text-xs font-medium text-link"
+              >
+                <Link2 size={13} className="shrink-0" />
+                <span className="truncate">{new URL(u).hostname}</span>
+                <button
+                  type="button"
+                  className="inline-grid h-6 w-6 min-h-6 min-w-6 shrink-0 place-items-center rounded-xs bg-transparent p-0 text-link hover:bg-accent/15"
+                  aria-label={`${new URL(u).hostname} URL 제거`}
+                  title="URL 제거"
+                  onClick={() => setUrls((old) => old.filter((v) => v !== u))}
+                >
+                  <X size={13} />
+                </button>
+              </span>
             ))}
             {uploading && !pendingUploads.length && <LoaderCircle size={17} className="spin text-accent" />}
           </div>
@@ -453,7 +486,7 @@ export default function Composer({
             className="go"
             type="button"
             aria-label="탐색 계획 열기"
-            title="탐색 계획 열기"
+            title="탐색 계획 열기 (Enter · 줄바꿈 Shift+Enter)"
             disabled={uploading}
             onClick={submit}
           >
@@ -518,7 +551,8 @@ export default function Composer({
                   custom(undefined)
                 }
                 showPlan(undefined)
-                if (plan.action !== 'discuss') onStarted?.()
+                if (plan.action === 'discuss') onDiscuss?.()
+                else onStarted?.()
               }}
             />
           </Suspense>

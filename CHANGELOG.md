@@ -1,5 +1,37 @@
 # idk 변경 기록
 
+## 0.3.0
+
+기능 확장, 품질 게이트, 디자인·접근성, 성능과 안정성 전반을 전면 정비했습니다. 서버·실행기 통신 규약은 기존과 호환되는 `protocol 1`을 유지하며 `.idk.json` v1과 `.idk.zip` v2 파일을 모두 열 수 있습니다.
+
+### 기능 확장 및 강화
+
+- **공급자 동적 카탈로그·비과금 연결 확인·이미지 지원 판별**: 공급자 API에서 5분 캐시 동적 모델·단가 카탈로그를 자동 조회하고, 토큰을 소비하지 않는 연결 점검(`/api/providers/probe` 및 실행기 WebSocket `probe`)을 추가했습니다. 이미지 생성은 모델별 `supportsImageModel` 지원 여부를 사전 검사하며 미지원 모델에서는 안내와 함께 Markdown 프롬프트 폴백을 제공합니다.
+- **멀티모달 조합·직접 비교·내보내기 완성**: Mermaid 블록과 서브그래프를 결정론적으로 조립하는 `DiagramMixer`를 추가하고, `HtmlSectionMixer`에 실시간 고정 체크리스트와 `<script>` 안내(옵트인 승계)를 도입했습니다. **직접 비교**에 이미지·표·코드 네이티브 탭을 추가하고, 무료 멀티모달 예시 4종(아키텍처 다이어그램, 발표 슬라이드 덱, 포스터 이미지, 코드 훅)을 제공합니다. 결과물 내보내기에 표 CSV(UTF-8 BOM), 슬라이드 오프라인 단일 HTML(엄격 CSP), 미디어 ZIP을 추가했습니다.
+- **고정 검증 인스펙터·작업 노트·사용량·프리셋**: 카드별 `PinStatusBadge` 팝오버로 고정 조건 충족·복원·누락 상태를 확인하고, 슬라이드 편집기에 SVG/이미지 시각 요소를 지원합니다. 작업 노트는 회차 간 `pairReview`와 Bradley-Terry 순위를 표시하며, 설정 → 사용량은 7일/30일 기간 필터와 모델별·프로젝트별·캐시 입력 집계를 제공합니다. 계정별 개인 탐색 프리셋(최대 32개, 명시적 옵트인 전용)을 추가했습니다.
+- **휴대 프로젝트 증빙 안내·회차 합류·빌드 상태 캡처**: `.idk.zip` v2에서 가져온 과거 검증 기록을 "미검증 · 실행 권한 없음"으로 구분 표시하고, 기존 프로젝트에 회차를 안전하게 합류(UUID 재매핑·권한 제거)할 수 있습니다. 코드 빌드는 선택적 상태 스크린샷(`loading`/`empty`/`error`/`long`), 이전 빌드와의 와이프·픽셀 차이(%) 비교, 캡처 확대 모달과 로그 오류 필터를 지원합니다.
+- **스트리밍 구조화 미리보기 & 탐색 지도 다중 선택**: 생성 중 불완전 JSON 스트림에서 제목·요약·본문을 실시간으로 추출해 카드 미리보기로 표시하고, 탐색 지도에 형식/빌드/유용 필터, 다중 선택 체크박스와 하단 일괄 작업 바(둘씩 고르기·직접 조합·버전 비교)를 추가했습니다.
+
+### 안정성 · 보안 · 클러스터 정합성
+
+- **보안 및 크래시 핫픽스**: STORED/DEFLATED ZIP 폭탄 차단, 워커 드레인 타임아웃 `unhandledRejection` 제거, `DiagramView` 불투명 샌드박스 `iframe` 격리(`sandbox=""`), 실행기 `axe-core` 번들 및 중도 단절 시 `unknown` 상태 전환·재적용 차단, `PreflightError` 예산 환급, `compose.public.yaml` 프록시 신뢰 설정과 공통 민감정보 마스킹(`redactSensitive`)을 적용했습니다.
+- **PostgreSQL 기반 멀티노드 정합성**: Redis 없이 PostgreSQL `LISTEN/NOTIFY`로 대용량 멀티바이트 UTF-8 델타 청크 분할 중계, 작업 취소·웨이크, 실행기 토큰·세션 폐기 이벤트를 서버 인스턴스 간 전파합니다.
+- **관측 가능성**: `/api/ready`에 `StreamBus` 리스너 상태와 DB 풀 대기 지표(`total`/`idle`/`waiting`)를 포함하고, `IDK_METRICS_TOKEN`(Bearer) 또는 셀프 호스팅 인증으로 보호되는 Prometheus 텍스트 메트릭 엔드포인트(`/api/metrics`)를 추가했습니다.
+
+### 성능 개선
+
+- **DB·SSE·AI 캐시·워커 오프로드**: `idk_project_search` 인덱스 테이블 및 트리거로 `/api/find` 전체 JSON 스캔을 제거하고, `payload_bytes`/`result_bytes` 컬럼으로 용량 집계를 가속했습니다. 프로젝트 단위 멀티플렉싱 SSE(`/api/projects/:id/runs/events`)와 백프레셔 제어를 도입하고, 프롬프트 프리픽스 캐시 구조와 대용량 첨부(`worker_threads` 오프로드), O(1) SRI `RegistryCache` 용량 추적을 적용했습니다.
+- **React Compiler · 번들 · 렌더링 최적화**: `@rolldown/plugin-babel`과 `babel-plugin-react-compiler`로 React Compiler를 활성화하고, 초기 진입 번들에서 Zod를 분리해 첫 화면 JS·CSS Brotli 전송량을 164 KiB 수준(180 KiB 예산 이하)으로 유지합니다. 스트림 델타 rAF 배칭, `Prose` 분리 및 메모이제이션, 대용량 표 가상화(`@tanstack/react-virtual`), Undo 3프로젝트·40 MiB LRU 상한, `DiagramView` SVG 캐시와 `Graph` 레이아웃 메모 분리를 적용했습니다.
+
+### 디자인 · 접근성
+
+- **통일된 토큰·프리미티브·WCAG 2.2 AA**: `--z-*` 계층 토큰, 공통 버튼·카드 프리미티브, 시맨틱 대비 토큰(라이트/다크 AA 충족)과 Radix 포커스 트랩 `Drawer`를 적용하고, `ToastStack` 라이브 리전을 상시 마운트했습니다. 자동 접근성 검사에 `wcag22aa`, 주요 버튼 24×24px 타깃 크기 검사, 모달 포커스 트랩, `forced-colors`·`reduced-motion` 시나리오를 추가했습니다.
+
+### 품질 게이트 · 테스트 · CI
+
+- **엄격 정적 게이트**: Biome `--error-on-warnings` 0오류·0경고, 4계층 TypeScript(`tsconfig.{base,node,web,strict-core}.json`, 핵심 계약/매칭 `noUncheckedIndexedAccess`), `.mjs` 스크립트 `strict: true`, `knip` 데드 코드 0건 게이트를 적용했습니다.
+- **테스트 & 벤치마크 확장**: `node:test` + `happy-dom` + `@testing-library/react` 프런트엔드 컴포넌트 테스트, `StreamBus` 멀티노드·`/api/metrics` 테스트, 오피스/웹 파서 보안 테스트, `IDK_REQUIRE_BROWSER_AUDIT=1` 강제 게이트 및 4종 성능 벤치마크(`benchmark:all`)를 병렬 GitHub Actions 워크플로에 통합했습니다.
+
 ## 0.2.0
 
 멀티모달 결과물 비교·조합, 실시간 스트리밍, 확장 둘씩 고르기, Tailwind v4 디자인 시스템과 운영 안정성을 정비했습니다. 서버·실행기 통신 규약은 기존과 호환되는 `protocol 1`을 유지합니다.

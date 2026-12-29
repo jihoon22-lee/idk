@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import Composer from './Composer.tsx'
 import { useApp } from './state.tsx'
-import { samples, trend, type Sample } from './samples.ts'
+import { samples, trend, type Sample } from './sample-catalog.ts'
 import { nav, IconButton, classNames } from './common.tsx'
 
 const coverBase =
@@ -137,6 +137,91 @@ function Cover({ id }: { id: Sample['id'] }) {
         <i className="absolute right-[10%] -bottom-[15%] h-[88%] w-[37%] rounded-[70%_20%_60%_25%] bg-[repeating-linear-gradient(60deg,#ed653c_0_1px,transparent_1px_5px)]" />
       </div>
     )
+  if (id === 'arch')
+    return (
+      <div
+        className={classNames(
+          coverBase,
+          'flex flex-col justify-between bg-[#e9f1ff] p-[6cqw] text-[#17305c]',
+        )}
+      >
+        <span className="text-[2.8cqw] font-semibold tracking-[0.12em]">ORDER ARCHITECTURE</span>
+        <div className="my-auto flex items-center justify-between gap-[2cqw]">
+          {['API', 'Outbox', 'Worker'].map((node, i) => (
+            <div key={node} className="flex items-center gap-[2cqw]">
+              <span className="rounded-[2cqw] border border-[#17305c]/20 bg-white px-[3.2cqw] py-[2.2cqw] text-[3.1cqw] font-bold shadow-xs">
+                {node}
+              </span>
+              {i < 2 && <span className="text-[3.4cqw] text-[#3f6ad8]">→</span>}
+            </div>
+          ))}
+        </div>
+        <span className="text-[2.4cqw] text-[#35528a]">Mermaid · 3가지 장애 복구 구조</span>
+      </div>
+    )
+  if (id === 'deck')
+    return (
+      <div
+        className={classNames(coverBase, 'flex flex-col justify-between bg-[#1c1b29] p-[6cqw] text-white')}
+      >
+        <div className="flex items-center justify-between text-[2.4cqw] text-[#b4aee0]">
+          <span>Q3 PRODUCT REVIEW</span>
+          <span>01 / 04</span>
+        </div>
+        <strong className="text-[6.8cqw] leading-[1.12] font-bold tracking-[-0.04em]">
+          주간 활성 +34%
+          <br />
+          <span className="text-[#b8a5ff]">다음 분기 우선순위</span>
+        </strong>
+        <div className="flex items-end gap-[1.5cqw]">
+          {[32, 48, 66, 88].map((h, i) => (
+            <i
+              key={i}
+              className="inline-block w-[6cqw] rounded-t-[1cqw] bg-[#8f72ff]"
+              style={{ height: `${h * 0.18}cqw`, opacity: 0.45 + i * 0.18 }}
+            />
+          ))}
+        </div>
+      </div>
+    )
+  if (id === 'poster')
+    return (
+      <div
+        className={classNames(
+          coverBase,
+          'flex items-center justify-between bg-[linear-gradient(135deg,#3a2118,#6d3a28)] p-[6.5cqw] text-[#fbeee0]',
+        )}
+      >
+        <div>
+          <span className="text-[2.4cqw] tracking-[0.16em] text-[#f2be9a]">SEASON ROAST</span>
+          <strong className="mt-[2cqw] block font-serif text-[7.2cqw] leading-[1.08]">
+            Single
+            <br />
+            Origin.
+          </strong>
+        </div>
+        <span className="h-[22cqw] w-[22cqw] rounded-full bg-[#e07246] ring-[2cqw] ring-[#fbeee0]/20" />
+      </div>
+    )
+  if (id === 'hook')
+    return (
+      <div
+        className={classNames(
+          coverBase,
+          'flex flex-col justify-between bg-[#141720] p-[6cqw] font-mono text-[#d8e2ff]',
+        )}
+      >
+        <span className="text-[2.6cqw] text-[#7c93c9]">src/retry.ts</span>
+        <div className="space-y-[1.2cqw] text-[2.9cqw] leading-[1.35]">
+          <div>
+            <span className="text-[#c099ff]">async function</span> fetchWithRetry()
+          </div>
+          <div className="pl-[3cqw] text-[#86e1fc]">backoff = base * 2 ** attempt</div>
+          <div className="pl-[3cqw] text-[#a6e3a1]">signal.throwIfAborted()</div>
+        </div>
+        <span className="text-[2.3cqw] text-[#8d96b0]">TypeScript · 단위 테스트 포함</span>
+      </div>
+    )
   return (
     <div className={classNames(coverBase, 'bg-[#e0dafb] px-[8cqw] py-[5cqw] text-[#3c2d7b]')}>
       <span className="text-[4cqw] font-bold">Workspace finder</span>
@@ -211,7 +296,10 @@ function Gallery({ all = false }: { all?: boolean }) {
             onClick={() => app.safe(() => app.openExample(s))}
             key={s.id}
           >
-            <div className="cover-box relative isolate overflow-hidden rounded-[15px] [container-type:inline-size] after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-black/5 after:ring-inset">
+            <div
+              aria-hidden="true"
+              className="cover-box relative isolate overflow-hidden rounded-[15px] [container-type:inline-size] [forced-color-adjust:none] after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-black/5 after:ring-inset"
+            >
               <Cover id={s.id} />
               <span className="absolute right-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full bg-panel px-2.5 py-1.5 text-[11px] font-semibold text-ink opacity-0 shadow-pop transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100">
                 <Play size={12} fill="currentColor" />
@@ -294,41 +382,55 @@ export function Home() {
         <Composer />
       </div>
       <div className="starters mx-auto mt-5 grid max-w-[300px] grid-cols-2 gap-2 min-[521px]:flex min-[521px]:max-w-none min-[521px]:flex-wrap min-[521px]:items-center min-[521px]:justify-center min-[521px]:gap-2.5">
-        {[
-          {
-            name: '아이디어 찾기',
-            prompt: '새로운 아이디어를 찾고 있어요. 해결하고 싶은 문제는 ',
-            icon: <LightbulbIcon size={15} />,
-          },
-          {
-            name: '제품 기획',
-            prompt: '다음 제품의 첫 사용 경험과 핵심 기능을 기획해 줘. ',
-            icon: <FileOutline size={15} />,
-          },
-          {
-            name: 'UI·UX 디자인',
-            prompt: '직접 조작해 볼 수 있는 화면을 디자인해 줘. ',
-            icon: <LayoutIcon size={15} />,
-          },
-          {
-            name: '글쓰기',
-            prompt: '같은 내용으로 서로 다른 분위기의 글을 써 줘. ',
-            icon: <PenOutline size={15} />,
-          },
-        ].map((item) => (
-          <button
-            type="button"
-            key={item.name}
-            className="flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-edge bg-panel px-3 py-1.5 text-xs font-medium text-body transition-colors hover:border-accent-edge hover:bg-accent-soft hover:text-link sm:px-3.5 sm:py-2 sm:text-[13px]"
-            onClick={() => {
-              app.setDraft(item.prompt + app.draft)
-              document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()
-            }}
-          >
-            {item.icon}
-            {item.name}
-          </button>
-        ))}
+        {(() => {
+          const starterItems = [
+            {
+              name: '아이디어 찾기',
+              prompt: '새로운 아이디어를 찾고 있어요. 해결하고 싶은 문제는 ',
+              icon: <LightbulbIcon size={15} />,
+            },
+            {
+              name: '제품 기획',
+              prompt: '다음 제품의 첫 사용 경험과 핵심 기능을 기획해 줘. ',
+              icon: <FileOutline size={15} />,
+            },
+            {
+              name: 'UI·UX 디자인',
+              prompt: '직접 조작해 볼 수 있는 화면을 디자인해 줘. ',
+              icon: <LayoutIcon size={15} />,
+            },
+            {
+              name: '글쓰기',
+              prompt: '같은 내용으로 서로 다른 분위기의 글을 써 줘. ',
+              icon: <PenOutline size={15} />,
+            },
+          ]
+          return starterItems.map((item) => {
+            const active = app.draft.startsWith(item.prompt)
+            return (
+              <button
+                type="button"
+                key={item.name}
+                aria-pressed={active}
+                className={classNames(
+                  'flex min-h-9 items-center justify-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors sm:px-3.5 sm:py-2 sm:text-[13px]',
+                  active
+                    ? 'border-accent bg-accent-soft text-link font-semibold'
+                    : 'border-edge bg-panel text-body hover:border-accent-edge hover:bg-accent-soft hover:text-link',
+                )}
+                onClick={() => {
+                  const matched = starterItems.find((s) => app.draft.startsWith(s.prompt))
+                  const body = matched ? app.draft.slice(matched.prompt.length) : app.draft
+                  app.setDraft(active ? body : item.prompt + body)
+                  document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()
+                }}
+              >
+                {item.icon}
+                {item.name}
+              </button>
+            )
+          })
+        })()}
         <button
           type="button"
           className="col-span-2 flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-accent-edge/60 bg-accent-soft px-3.5 py-2 text-xs font-semibold text-link transition-colors hover:border-accent-edge hover:bg-accent-soft/80 sm:text-[13px] min-[521px]:col-span-1"

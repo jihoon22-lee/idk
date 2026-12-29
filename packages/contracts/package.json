@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./lite": "./src/lite.ts",
     "./zip": "./src/zip.ts",
     "./redact": "./src/redact.ts",
     "./errors": "./src/errors.ts"
@@ -14,5 +15,5 @@
   "files": [
     "src"
   ],
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

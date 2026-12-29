@@ -6,6 +6,7 @@ import type { ServerConfig } from './config.ts'
 import { transaction } from './database.ts'
 import { ApiError, overQuota, unauthenticated } from './errors.ts'
 import type { Session, User } from './ports.ts'
+import type { StreamBus } from './stream-bus.ts'
 
 export const COOKIE_NAME = 'idk_session'
 const SESSION_SECONDS = 14 * 24 * 60 * 60
@@ -177,7 +178,7 @@ export class Auth {
     return this.session(user)
   }
 
-  async routes(app: FastifyInstance) {
+  async routes(app: FastifyInstance, streamBus?: StreamBus) {
     if (this.cfg.mode === 'self') {
       const existing = await this.db.query('SELECT email FROM idk_users LIMIT 2')
       if (existing.rows.length > 1) {
@@ -196,7 +197,10 @@ export class Auth {
     app.post('/api/auth/login', async (req, reply) => this.signIn(req, reply, false))
     app.post('/api/auth/logout', async (req, reply) => {
       const token = sessionHash(req)
-      if (token) await this.db.query('DELETE FROM idk_sessions WHERE token_hash=$1', [token])
+      if (token) {
+        await this.db.query('DELETE FROM idk_sessions WHERE token_hash=$1', [token])
+        streamBus?.publishSessionRevoke(token)
+      }
       reply.clearCookie(COOKIE_NAME, {
         path: '/',
         httpOnly: true,

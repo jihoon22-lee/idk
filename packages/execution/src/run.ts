@@ -4,6 +4,7 @@ import type {
   BrowserCheck,
   BuildRequest,
   BuildResult,
+  CaptureState,
   Check,
   ExecutionConfig,
   ExecutionOptions,
@@ -55,6 +56,15 @@ export function validateExecution(request: BuildRequest) {
       ))
   )
     throw new Error('Invalid browser checks')
+  if (
+    request.captureStates !== undefined &&
+    (!Array.isArray(request.captureStates) ||
+      request.captureStates.length > 4 ||
+      request.captureStates.some(
+        (st) => typeof st !== 'string' || !['loading', 'empty', 'error', 'long'].includes(st),
+      ))
+  )
+    throw new Error('Invalid capture states')
 }
 
 function tasks(files: Tree, commands: BuildCommands) {
@@ -139,6 +149,7 @@ async function verify(
   clipped: boolean,
   job: BuildResult,
   assertions: BrowserCheck[],
+  captureStates: CaptureState[] | undefined,
   opts: ExecutionOptions,
   cfg: ExecutionConfig,
 ) {
@@ -161,10 +172,10 @@ async function verify(
       : 'Standalone HTML available',
   })
   opts.onLog?.('Checking the preview at desktop and mobile widths')
-  const audit = await browserAudit(capture.preview, assertions, opts, cfg.browserBin)
+  const audit = await browserAudit(capture.preview, assertions, opts, cfg.browserBin, captureStates)
   job.checks.push(...audit.checks)
+  let used = Buffer.byteLength(job.preview)
   if (audit.screenshots) {
-    let used = Buffer.byteLength(job.preview)
     const bounded: { desktop?: string; mobile?: string } = {}
     for (const key of ['desktop', 'mobile'] as const) {
       const shot = audit.screenshots[key]
@@ -176,6 +187,19 @@ async function verify(
       }
     }
     if (bounded.desktop || bounded.mobile) job.screenshots = bounded
+  }
+  if (audit.stateScreenshots) {
+    const boundedStates: Partial<Record<CaptureState, string>> = {}
+    for (const key of ['loading', 'empty', 'error', 'long'] as const) {
+      const shot = audit.stateScreenshots[key]
+      if (!shot) continue
+      const size = Buffer.byteLength(shot)
+      if (used + size <= MAX_PREVIEW_WITH_SCREENSHOTS_BYTES) {
+        boundedStates[key] = shot
+        used += size
+      }
+    }
+    if (Object.keys(boundedStates).length) job.stateScreenshots = boundedStates
   }
   if (audit.consoleErrors?.length) job.consoleErrors = audit.consoleErrors
   if (audit.brokenImages?.length) job.brokenImages = audit.brokenImages
@@ -200,7 +224,7 @@ export async function evaluate(
       { name: 'test', status: 'skipped', detail: 'No test command specified' },
     )
     const local = new Map([...tree].map(([p, b]) => ['/' + p, b]))
-    await verify(local, false, job, request.checks ?? [], opts, cfg)
+    await verify(local, false, job, request.checks ?? [], request.captureStates, opts, cfg)
     return
   }
   if (request.location === 'cloud' && !cfg.cloud) {
@@ -223,5 +247,6 @@ export async function evaluate(
       })
     }
   }
-  if (capture) await verify(capture.tree, capture.clipped, job, request.checks ?? [], opts, cfg)
+  if (capture)
+    await verify(capture.tree, capture.clipped, job, request.checks ?? [], request.captureStates, opts, cfg)
 }

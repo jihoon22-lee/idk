@@ -1,17 +1,30 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
-import { AlertTriangle, ArrowRight, ChevronDown, SlidersHorizontal, Sparkles, Pencil } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowRight,
+  Bookmark,
+  ChevronDown,
+  Plus,
+  SlidersHorizontal,
+  Sparkles,
+  Pencil,
+  Trash2,
+} from 'lucide-react'
 import {
   actions,
   formats,
   strategies,
+  supportsImageModel,
   type Attachment,
+  type ExplorationPreset,
   type Format,
   type Settings,
   type Workspace,
 } from '@idk/contracts'
 import { activeRound, createRound, directions, empty, forgets } from '@idk/engine'
+import { createPreset, deletePreset, listPresets } from './api.ts'
 import { useApp } from './state.tsx'
-import { clean, connectionFor, Modal, routeName, Switch } from './common.tsx'
+import { clean, connectionFor, failText, Modal, routeName, Switch } from './common.tsx'
 import { ModelForm, RouteSelect } from './ModelForm.tsx'
 import type { Request } from './Composer.tsx'
 
@@ -83,6 +96,11 @@ export default function Plan({
   )
   const [advanced, expand] = useState(false)
   const [pending, wait] = useState(false)
+  const [presets, setPresets] = useState<ExplorationPreset[]>([])
+  const [savingPreset, setSavingPreset] = useState(false)
+  const [presetName, setPresetName] = useState('')
+  const [presetBusy, setPresetBusy] = useState(false)
+  const [presetError, setPresetError] = useState('')
   const source = !fresh && state?.sourceContext?.paths?.length ? state.sourceContext : undefined
   const [includeSource, consent] = useState(false)
   const [useSearch, setSearch] = useState(false)
@@ -197,10 +215,84 @@ export default function Plan({
       (connectionFor(app.options, d.route)?.capabilities.webSearch ||
         (d.route.via === 'server' ? app.options.server.search : app.options.remote?.search)),
   )
-  const imageGenSupported = ds.some((d) => connectionFor(app.options, d.route)?.capabilities.imageGeneration)
+  const imageGenSupported = ds.some((d) => {
+    const conn = connectionFor(app.options, d.route)
+    if (!conn?.capabilities.imageGeneration || !d.route) return false
+    return (
+      conn.modelCapabilities?.[d.route.model]?.imageGeneration ??
+      supportsImageModel(d.route.provider, d.route.model)
+    )
+  })
   useEffect(() => {
     if (!searchReady && useSearch) setSearch(false)
   }, [searchReady, useSearch])
+  useEffect(() => {
+    if (!app.signed) {
+      setPresets([])
+      return
+    }
+    const ctrl = new AbortController()
+    void listPresets(ctrl.signal)
+      .then((res) => setPresets(res.presets))
+      .catch(() => {})
+    return () => ctrl.abort()
+  }, [app.signed])
+
+  function applyPreset(preset: ExplorationPreset) {
+    const cfg = preset.config
+    if (cfg.format) fmt(cfg.format)
+    custom((prev) => ({
+      ...prev,
+      ...(cfg.strategy ? { strategy: cfg.strategy } : {}),
+      ...(cfg.count ? { count: cfg.count } : {}),
+    }))
+    if (cfg.angles?.length) {
+      replace(cfg.angles)
+      edit(true)
+    } else {
+      replace([])
+    }
+    app.notify(`프리셋 “${preset.name}” 구성을 불러왔습니다.`)
+  }
+
+  async function handleSavePreset() {
+    const trimmed = presetName.trim()
+    if (!trimmed || presetBusy || !app.signed) return
+    setPresetBusy(true)
+    setPresetError('')
+    try {
+      const cleanedAngles = angles.map((a) => a.trim()).filter(Boolean)
+      const created = await createPreset(trimmed, {
+        format,
+        strategy: prefs.strategy,
+        count: ds.length,
+        ...(cleanedAngles.length ? { angles: cleanedAngles.slice(0, 6) } : {}),
+      })
+      setPresets((prev) => [created, ...prev])
+      setPresetName('')
+      setSavingPreset(false)
+      app.notify(`탐색 프리셋 “${created.name}”을 저장했습니다.`)
+    } catch (e) {
+      setPresetError(failText(e))
+    } finally {
+      setPresetBusy(false)
+    }
+  }
+
+  async function handleDeletePreset(id: string) {
+    if (presetBusy || !app.signed) return
+    setPresetBusy(true)
+    setPresetError('')
+    try {
+      await deletePreset(id)
+      setPresets((prev) => prev.filter((p) => p.id !== id))
+      app.notify('프리셋을 삭제했습니다.')
+    } catch (e) {
+      setPresetError(failText(e))
+    } finally {
+      setPresetBusy(false)
+    }
+  }
   if (app.overlay) return null
   return (
     <Modal
@@ -259,6 +351,97 @@ export default function Plan({
           </p>
         ) : (
           <>
+            {app.signed && (
+              <div className="rounded-md border border-line bg-soft px-3 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                    <Bookmark size={13} className="text-accent" />
+                    탐색 프리셋
+                    <span className="font-normal text-muted">(선택 시에만 적용)</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost small min-h-7 px-2 text-xs text-link"
+                    disabled={presetBusy || presets.length >= 32}
+                    onClick={() => {
+                      setSavingPreset((v) => !v)
+                      setPresetError('')
+                    }}
+                  >
+                    <Plus size={13} />
+                    현재 구성 저장
+                  </button>
+                </div>
+                {savingPreset && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="text"
+                      className="input flex-1 min-w-[160px] !min-h-8 !py-1 text-xs"
+                      maxLength={80}
+                      placeholder="예: 경쟁 서비스 비교 3안"
+                      aria-label="새 프리셋 이름"
+                      value={presetName}
+                      disabled={presetBusy}
+                      onChange={(e) => setPresetName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          void handleSavePreset()
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="primary small min-h-8 text-xs"
+                      disabled={presetBusy || !presetName.trim()}
+                      onClick={() => void handleSavePreset()}
+                    >
+                      저장
+                    </button>
+                  </div>
+                )}
+                {presetError && (
+                  <p role="alert" className="mt-1.5 mb-0 text-xs font-medium text-error">
+                    {presetError}
+                  </p>
+                )}
+                {presets.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {presets.map((preset) => (
+                      <span
+                        key={preset.id}
+                        className="inline-flex items-center gap-1 rounded-full border border-edge bg-panel pl-2.5 pr-1 py-0.5 text-xs text-ink"
+                      >
+                        <button
+                          type="button"
+                          className="font-medium hover:text-link transition-colors"
+                          disabled={presetBusy}
+                          onClick={() => applyPreset(preset)}
+                          title={[
+                            preset.config.format ? formats[preset.config.format] : '',
+                            preset.config.strategy ? strategies[preset.config.strategy] : '',
+                            preset.config.count ? `${preset.config.count}개` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        >
+                          {preset.name}
+                        </button>
+                        <button
+                          type="button"
+                          className="inline-grid h-5 w-5 place-items-center rounded-full text-muted hover:bg-error-bg hover:text-error"
+                          aria-label={`${preset.name} 프리셋 삭제`}
+                          disabled={presetBusy}
+                          onClick={() => void handleDeletePreset(preset.id)}
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="form-row">
               <label className="field">
                 결과물

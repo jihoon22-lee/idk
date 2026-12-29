@@ -2,18 +2,23 @@ import {
   editsBetween,
   type Bucket,
   type Checkpoint,
+  type ExplorationPreset,
+  type ExplorationPresetConfig,
   isActive,
   ticketOf,
   type Job,
   type Project,
+  type ProbeResult,
   type Session,
   type ProjectInfo,
+  type ProjectMatch,
   type Payload,
   type Options,
   type Attachment,
   type StreamDelta,
-} from '@idk/contracts'
-import { versionedPayload } from '@idk/engine'
+  type Via,
+} from '@idk/contracts/lite'
+import { versionedPayload } from '@idk/engine/lite'
 let identity: string | undefined
 let generation = 0
 export function bindAccount(id?: string) {
@@ -56,9 +61,27 @@ export async function api<T>(path: string, method = 'GET', data?: unknown, signa
 export const session = () => api<Session>('session')
 export const authenticate = (action: 'login' | 'register', email: string, password: string) =>
   api<Session>('auth/' + action, 'POST', { email, password })
-export const list = () => api<{ projects: ProjectInfo[] }>('projects?bucket=all')
+export const list = (cursor?: string, limit = 100) => {
+  const params = new URLSearchParams({ bucket: 'all', limit: String(limit) })
+  if (cursor) params.set('cursor', cursor)
+  return api<{ projects: ProjectInfo[]; nextCursor?: string }>('projects?' + params.toString())
+}
+export const findPage = (q: string, cursor?: string, signal?: AbortSignal) =>
+  api<{ items: ProjectMatch[]; more: boolean; nextCursor?: string }>(
+    'find',
+    'POST',
+    cursor ? { q, cursor } : { q },
+    signal,
+  )
+export const uploadsPage = (cursor?: string, limit = 100) => {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (cursor) params.set('cursor', cursor)
+  return api<{ uploads: Attachment[]; nextCursor?: string }>('uploads?' + params.toString())
+}
 export const preferences = () => api<{ items: string[] }>('preferences')
-export const options = () => api<Options>('options')
+export const options = (refresh = false) => api<Options>(refresh ? 'options?refresh=1' : 'options')
+export const probeProvider = (provider: string, via: Via) =>
+  api<ProbeResult>('providers/probe', 'POST', { provider, via })
 export const get = (id: string) => api<Project>('projects/' + encodeURIComponent(id))
 export async function create(title: string, state: Project['state']): Promise<Project> {
   const creationReceipt = crypto.randomUUID()
@@ -234,7 +257,7 @@ export function mergeUpdate(rows: Job[], update: RunUpdate) {
 
 export type RunDelta = StreamDelta & { id: string; seq: number }
 
-function parseDelta(id: string, data: string): RunDelta | undefined {
+function parseDelta(expectedId: string | undefined, data: string): RunDelta | undefined {
   let raw: unknown
   try {
     raw = JSON.parse(data)
@@ -243,12 +266,13 @@ function parseDelta(id: string, data: string): RunDelta | undefined {
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const frame = raw as Record<string, unknown>
-  if (frame.id !== id) return undefined
+  if (typeof frame.id !== 'string' || !frame.id) return undefined
+  if (expectedId !== undefined && frame.id !== expectedId) return undefined
   if (typeof frame.seq !== 'number' || !Number.isFinite(frame.seq) || frame.seq < 0) return undefined
   if (frame.text !== undefined && typeof frame.text !== 'string') return undefined
   if (frame.reasoning !== undefined && typeof frame.reasoning !== 'string') return undefined
   if (frame.text === undefined && frame.reasoning === undefined) return undefined
-  const delta: RunDelta = { id, seq: frame.seq }
+  const delta: RunDelta = { id: frame.id, seq: frame.seq }
   if (typeof frame.text === 'string') delta.text = frame.text
   if (typeof frame.reasoning === 'string') delta.reasoning = frame.reasoning
   return delta
@@ -300,3 +324,62 @@ export function watch(id: string, onRun: (run: RunUpdate) => void, onDelta?: (de
   }
   return { close, healthy: () => !closed && Date.now() - alive < 25_000 }
 }
+
+/** Multiplexed per-project SSE stream covering all active runs over a single connection. */
+export function watchProject(
+  projectId: string,
+  onRun: (run: RunUpdate) => void,
+  onDelta?: (delta: RunDelta) => void,
+  ids?: string[],
+) {
+  const params = new URLSearchParams({ view: 'progress' })
+  if (ids?.length) params.set('ids', ids.slice(0, 32).join(','))
+  const path = '/api/projects/' + encodeURIComponent(projectId) + '/events?' + params.toString()
+  let closed = false
+  let alive = 0
+  const events = new EventSource(path)
+  const close = () => {
+    closed = true
+    events.close()
+  }
+  events.addEventListener('alive', () => {
+    if (!closed) alive = Date.now()
+  })
+  events.addEventListener('delta', (e) => {
+    if (closed) return
+    const data = (e as MessageEvent<unknown>).data
+    if (typeof data !== 'string') return
+    const delta = parseDelta(undefined, data)
+    if (!delta) return
+    alive = Date.now()
+    onDelta?.(delta)
+  })
+  events.onmessage = (e) => {
+    if (closed) return
+    try {
+      const job = JSON.parse(e.data) as RunUpdate
+      if (
+        !job ||
+        typeof job.id !== 'string' ||
+        job.projectId !== projectId ||
+        (!('progress' in job) && !job.payload) ||
+        !Array.isArray(job.logs)
+      )
+        return
+      alive = Date.now()
+      onRun(job)
+    } catch {
+      alive = 0
+    }
+  }
+  events.onerror = () => {
+    alive = 0
+  }
+  return { close, healthy: () => !closed && Date.now() - alive < 25_000 }
+}
+
+export const listPresets = (signal?: AbortSignal) =>
+  api<{ presets: ExplorationPreset[] }>('presets', 'GET', undefined, signal)
+export const createPreset = (name: string, config: ExplorationPresetConfig) =>
+  api<ExplorationPreset>('presets', 'POST', { name, config })
+export const deletePreset = (id: string) => api<void>('presets/' + encodeURIComponent(id), 'DELETE')

@@ -46,11 +46,11 @@ export function openCode(connection: Connection, opts: GenerationOptions, req?: 
       }
     }
     if (!base) throw new ProviderError('transport')
-    const call = async (path: string, method = 'GET', body?: ObjectMap) => {
+    const call = async (path: string, method = 'GET', body?: ObjectMap, overrideSignal?: AbortSignal) => {
       const res = await fetch(base + path, {
         method,
         redirect: 'error',
-        signal: opts.signal,
+        signal: overrideSignal ?? opts.signal,
         headers: {
           Authorization: 'Basic ' + Buffer.from('opencode:' + password).toString('base64'),
           'Content-Type': 'application/json',
@@ -121,7 +121,9 @@ export function openCode(connection: Connection, opts: GenerationOptions, req?: 
         }
       }
     } finally {
-      if (!opts.signal.aborted) await call(path, 'DELETE').catch(() => {})
+      if (!opts.signal.aborted) {
+        await call(path, 'DELETE', undefined, AbortSignal.timeout(3_000)).catch(() => {})
+      }
     }
   })
 }

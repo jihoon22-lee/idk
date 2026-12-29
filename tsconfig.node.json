@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2024"],
+    "types": ["node"]
+  },
+  "include": [
+    "apps/server/src/**/*.ts",
+    "apps/runner/src/**/*.ts",
+    "packages/contracts/src/**/*.ts",
+    "packages/providers/src/**/*.ts",
+    "packages/engine/src/**/*.ts",
+    "scripts/**/*.ts"
+  ],
+  "exclude": ["**/dist/**", "**/node_modules/**", "packages/execution/src/browser.ts"]
+}

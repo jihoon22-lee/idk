@@ -532,7 +532,7 @@ export default function EditorFiles({
               </p>
             )}
             <div className="flex items-center justify-end gap-2">
-              <button type="submit" className={btn('primary', 'sm', 'primary')} disabled={!newName.trim()}>
+              <button type="submit" className={btn('primary', 'sm')} disabled={!newName.trim()}>
                 파일 추가
               </button>
             </div>

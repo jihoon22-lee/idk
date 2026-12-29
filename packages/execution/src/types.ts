@@ -12,6 +12,7 @@ export type InputFiles = Record<string, string>
 export type SourceRequest = { owner: string; source: Source; paths?: string[] }
 export type InspectResult = { files: InputFiles; digest: string; paths: string[]; truncated: boolean }
 export type BrowserCheck = { selector: string; text?: string }
+export type CaptureState = 'loading' | 'empty' | 'error' | 'long'
 export type BuildRequest = {
   owner: string
   source?: Source
@@ -22,6 +23,7 @@ export type BuildRequest = {
   cloudConsent?: boolean
   deletePaths?: string[]
   checks?: BrowserCheck[]
+  captureStates?: CaptureState[]
 }
 export type Check = {
   name: string
@@ -32,6 +34,7 @@ export type A11yViolationSummary = { id: string; impact: string; help: string; c
 export type BrowserAuditResult = {
   checks: Check[]
   screenshots?: { desktop?: string; mobile?: string }
+  stateScreenshots?: Partial<Record<CaptureState, string>>
   consoleErrors?: string[]
   brokenImages?: string[]
   a11yViolations?: A11yViolationSummary[]
@@ -61,6 +64,7 @@ export type BuildResult = {
   previewTruncated?: boolean
   error?: string
   screenshots?: { desktop?: string; mobile?: string }
+  stateScreenshots?: Partial<Record<CaptureState, string>>
   consoleErrors?: string[]
   brokenImages?: string[]
   a11yViolations?: A11yViolationSummary[]

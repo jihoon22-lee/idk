@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./lite": "./src/lite.ts",
     "./composition": "./src/composition.ts",
     "./match": "./src/match.ts",
     "./notebook": "./src/notebook.ts",
@@ -26,5 +27,5 @@
   "files": [
     "src"
   ],
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

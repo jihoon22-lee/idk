@@ -231,9 +231,9 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
     }))
     const userContent = cachePrefix
       ? [
+          ...imageBlocks,
           { type: 'text', text: cachePrefix, cache_control: { type: 'ephemeral' } },
           { type: 'text', text: prompt },
-          ...imageBlocks,
         ]
       : [...imageBlocks, { type: 'text', text: prompt }]
     payload = {
@@ -275,6 +275,14 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
   } else if (provider === 'openai') {
     path = '/responses'
     headers.set('Authorization', 'Bearer ' + key!)
+    const oaiImages = images.map((image) => ({
+      type: 'input_image',
+      image_url: imageURL(image),
+      detail: 'auto',
+    }))
+    const oaiContent = cachePrefix
+      ? [{ type: 'input_text', text: cachePrefix }, ...oaiImages, { type: 'input_text', text: prompt }]
+      : [...oaiImages, { type: 'input_text', text: prompt }]
     payload = {
       model,
       stream: true,
@@ -284,10 +292,7 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
       input: [
         {
           role: 'user',
-          content: [
-            { type: 'input_text', text: userPrompt },
-            ...images.map((image) => ({ type: 'input_image', image_url: imageURL(image), detail: 'auto' })),
-          ],
+          content: oaiContent,
         },
       ],
       ...(webSearch === true ? { tools: [{ type: 'web_search_preview' }] } : {}),
@@ -309,13 +314,30 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
   } else {
     path = '/chat/completions'
     if (key) headers.set('Authorization', 'Bearer ' + key)
-    const content =
-      images.length === 0
+    const openRouterEphemeralCache =
+      provider === 'openrouter' && !!cachePrefix && /^(?:anthropic|google)\//i.test(model)
+    const imageParts = images.map((image) => ({ type: 'image_url', image_url: { url: imageURL(image) } }))
+    const content = openRouterEphemeralCache
+      ? [
+          ...imageParts,
+          { type: 'text', text: cachePrefix, cache_control: { type: 'ephemeral' } },
+          { type: 'text', text: prompt },
+        ]
+      : images.length === 0
         ? userPrompt
-        : [
-            { type: 'text', text: userPrompt },
-            ...images.map((image) => ({ type: 'image_url', image_url: { url: imageURL(image) } })),
-          ]
+        : cachePrefix
+          ? [{ type: 'text', text: cachePrefix }, ...imageParts, { type: 'text', text: prompt }]
+          : [...imageParts, { type: 'text', text: prompt }]
+    const systemMessage = system
+      ? [
+          {
+            role: 'system',
+            content: openRouterEphemeralCache
+              ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }]
+              : system,
+          },
+        ]
+      : []
     payload = {
       model,
       stream: true,
@@ -323,7 +345,7 @@ function remote(connection: Connection, request: Input, includeStreamOptions: bo
       ...(provider === 'openrouter' || includeStreamOptions
         ? { stream_options: { include_usage: true } }
         : {}),
-      messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content }],
+      messages: [...systemMessage, { role: 'user', content }],
       ...(provider === 'openrouter'
         ? {
             provider: { allow_fallbacks: false },

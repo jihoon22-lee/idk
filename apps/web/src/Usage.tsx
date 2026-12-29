@@ -318,10 +318,11 @@ export default function Usage() {
   const [breakdownTab, setBreakdownTab] = useState<'provider' | 'model' | 'project'>('provider')
   const [loading, wait] = useState(true)
   useEffect(() => {
+    void changes
     const ctrl = new AbortController()
     wait(true)
     warn('')
-    void api<UsageReport>('usage', 'GET', undefined, ctrl.signal)
+    void api<UsageReport>(`usage?period=${period}`, 'GET', undefined, ctrl.signal)
       .then((v) => {
         if (!ctrl.signal.aborted) set(v)
       })
@@ -332,7 +333,7 @@ export default function Usage() {
         if (!ctrl.signal.aborted) wait(false)
       })
     return () => ctrl.abort()
-  }, [changes])
+  }, [changes, period])
 
   const breakdowns = useMemo(
     () =>
@@ -426,6 +427,7 @@ export default function Usage() {
           </strong>
           <span className="ml-auto text-xs font-normal min-[581px]:ml-0">
             입력 {num(sum('input'))} · 출력 {num(sum('output'))}
+            {sum('cachedInput') > 0 ? ` · 캐시 ${num(sum('cachedInput'))}` : ''}
           </span>
         </div>
         <div className={statCardCls}>
@@ -442,7 +444,7 @@ export default function Usage() {
         className="rounded-[15px] border border-line bg-panel px-4 pt-3.5 pb-3 text-xs text-muted"
         aria-label="UTC 기준 일별 실행"
       >
-        <div className="usage-chart flex h-[92px] gap-0.5 border-b border-line bg-[linear-gradient(var(--idk-line)_1px,transparent_1px)] bg-[length:100%_33.333%] bg-top min-[581px]:gap-[3px]">
+        <div className="usage-chart flex h-[92px] gap-0.5 overflow-x-auto border-b border-line bg-[linear-gradient(var(--idk-line)_1px,transparent_1px)] bg-[length:100%_33.333%] bg-top [scrollbar-width:thin] min-[581px]:gap-[3px]">
           {dates.map((d) => {
             const row = activeDays.get(d)
             if (!row)
@@ -450,14 +452,14 @@ export default function Usage() {
                 <i
                   aria-hidden
                   key={d}
-                  className="flex flex-1 items-end justify-center after:block after:h-[3px] after:w-[85%] after:max-w-[40px] after:rounded-t-[5px] after:bg-inset after:content-['']"
+                  className="flex min-w-[14px] flex-1 items-end justify-center after:block after:h-[3px] after:w-[85%] after:max-w-[40px] after:rounded-t-[5px] after:bg-inset after:content-['']"
                 />
               )
             return (
               <button
                 type="button"
                 key={d}
-                className="group flex flex-1 items-end justify-center"
+                className="group flex min-h-6 min-w-6 flex-1 items-end justify-center"
                 aria-label={barLabel(row)}
                 title={barLabel(row)}
                 aria-pressed={selected?.date === d}
@@ -465,7 +467,7 @@ export default function Usage() {
               >
                 <span
                   className="block w-[85%] max-w-[40px] rounded-t-[5px] bg-accent/55 transition-colors group-hover:bg-accent group-aria-pressed:bg-accent"
-                  style={{ height: Math.max(5, (row.total / high) * 100) + '%' }}
+                  style={{ height: Math.max(8, (row.total / high) * 100) + '%' }}
                 />
               </button>
             )

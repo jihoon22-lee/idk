@@ -11,6 +11,7 @@ import {
 } from '@idk/contracts'
 import { z } from 'zod'
 import type { Services } from './ports.ts'
+import type { StreamBus } from './stream-bus.ts'
 import { ApiError } from './errors.ts'
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
 const MAX_DELTA_CHARS = 16_384
@@ -41,7 +42,18 @@ const hello = z.object({
         kind: z.enum(['api', 'harness']),
         available: z.boolean(),
         capabilities: z.record(z.string(), z.boolean()),
-        pricing: z.record(z.string(), z.object({ input: z.number(), output: z.number() })).optional(),
+        modelCapabilities: z.record(z.string(), z.record(z.string(), z.boolean())).optional(),
+        pricing: z
+          .record(
+            z.string(),
+            z.object({
+              input: z.number(),
+              output: z.number(),
+              cachedInput: z.number().nonnegative().optional(),
+              source: z.enum(['env', 'catalog', 'builtin']).optional(),
+            }),
+          )
+          .optional(),
       }),
     )
     .max(40),
@@ -55,23 +67,33 @@ export class Bridge {
   connected(id: string) {
     return this.sockets.get(id)?.info
   }
-  async attach(app: FastifyInstance, s: Services) {
+  revokeLocal(userId: string, reason = 'unpaired') {
+    const existing = this.sockets.get(userId)
+    if (!existing) return
+    existing.ws.close(4001, reason)
+    this.sockets.delete(userId)
+  }
+  async attach(app: FastifyInstance, s: Services, streamBus?: StreamBus) {
+    const instanceId = streamBus?.instanceId
+    streamBus?.setHandlers({
+      onRunnerRevoke: (userId) => this.revokeLocal(userId, 'unpaired'),
+    })
     app.post('/api/runner/pair', async (req, reply) => {
       const { id } = await s.requireUser(req)
       const token = 'idkr_' + randomBytes(32).toString('hex')
       await s.sql.query(
-        'INSERT INTO idk_runners(user_id,digest) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET digest=excluded.digest,created_at=now()',
+        'INSERT INTO idk_runners(user_id,digest,connected_instance,connected_at) VALUES($1,$2,NULL,NULL) ON CONFLICT(user_id) DO UPDATE SET digest=excluded.digest,connected_instance=NULL,connected_at=NULL,created_at=now()',
         [id, sha(token)],
       )
-      this.sockets.get(id)?.ws.close(4001, 'new pairing')
-      this.sockets.delete(id)
-      return reply.header('Cache-Control', 'no-store').send({ token, origin: s.origin })
+      this.revokeLocal(id, 'new pairing')
+      streamBus?.publishRunnerRevoke(id)
+      return reply.header('Cache-Control', 'no-store, no-transform').send({ token, origin: s.origin })
     })
     app.delete('/api/runner/pair', async (req, reply) => {
       const { id } = await s.requireUser(req)
       await s.sql.query('DELETE FROM idk_runners WHERE user_id=$1', [id])
-      this.sockets.get(id)?.ws.close(4001, 'unpaired')
-      this.sockets.delete(id)
+      this.revokeLocal(id, 'unpaired')
+      streamBus?.publishRunnerRevoke(id)
       return reply.code(204).send()
     })
     const owners = new WeakMap<object, string>()
@@ -105,7 +127,17 @@ export class Bridge {
         ws.on('error', () => ws.terminate())
         ws.on('close', () => {
           clearInterval(beat)
-          if (this.sockets.get(user) === connection) this.sockets.delete(user)
+          if (this.sockets.get(user) === connection) {
+            this.sockets.delete(user)
+            if (instanceId) {
+              void s.sql
+                .query(
+                  'UPDATE idk_runners SET connected_instance=NULL,connected_at=NULL WHERE user_id=$1 AND connected_instance=$2',
+                  [user, instanceId],
+                )
+                .catch(() => {})
+            }
+          }
           for (const p of this.pending.values())
             if (p.ws === ws)
               p.complete(
@@ -121,6 +153,14 @@ export class Bridge {
             const msg = JSON.parse(String(data))
             if (msg.type === 'ready') {
               connection.info = hello.parse(msg.info) as RunnerInfo
+              if (instanceId) {
+                void s.sql
+                  .query('UPDATE idk_runners SET connected_instance=$2,connected_at=now() WHERE user_id=$1', [
+                    user,
+                    instanceId,
+                  ])
+                  .catch(() => {})
+              }
               return
             }
             const req = this.pending.get(msg.id)
@@ -237,5 +277,9 @@ export class Bridge {
     )
     if (typeof result !== 'string') throw new Error('압축 파일을 만들 수 없습니다.')
     return Buffer.from(result, 'base64')
+  }
+  async probe(user: string, provider: string, signal?: AbortSignal) {
+    const sig = signal ? AbortSignal.any([signal, AbortSignal.timeout(18_000)]) : AbortSignal.timeout(18_000)
+    return await this.request(user, { type: 'probe', provider }, sig, () => {})
   }
 }

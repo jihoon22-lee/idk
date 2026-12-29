@@ -1,10 +1,10 @@
 import { useEffect, useId, useState, type ComponentProps, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
-import { Check, X, ChevronRight, LoaderCircle } from 'lucide-react'
-import type { Artifact, Connection, Job, Options, Route, Settings } from '@idk/contracts'
-import { isActive } from '@idk/contracts'
-import { uid } from '@idk/engine'
+import { Check, X, LoaderCircle } from 'lucide-react'
+import type { Artifact, Connection, Job, Options, Route, Settings } from '@idk/contracts/lite'
+import { isActive } from '@idk/contracts/lite'
+import { uid } from '@idk/engine/lite'
 
 export const noOptions: Options = {
   version: 1,
@@ -58,6 +58,7 @@ export function Modal({
   wide = false,
   footer,
   open = true,
+  layer = 'modal',
   contentClassName = '',
   bodyClassName = '',
   descriptionClassName = '',
@@ -69,11 +70,13 @@ export function Modal({
   wide?: boolean
   footer?: ReactNode
   open?: boolean
+  layer?: 'modal' | 'confirm'
   contentClassName?: string
   bodyClassName?: string
   descriptionClassName?: string
 }) {
   const descId = useId()
+  const layerCls = layer === 'confirm' && 'modal-layer-confirm'
   return (
     <Dialog.Root
       open={open}
@@ -82,12 +85,12 @@ export function Modal({
       }}
     >
       <Dialog.Portal forceMount>
-        {open && <Dialog.Overlay className="modal-overlay" />}
+        {open && <Dialog.Overlay className={classNames('modal-overlay', layerCls)} />}
         <Dialog.Content
           forceMount
           hidden={!open}
           style={open ? undefined : { display: 'none' }}
-          className={classNames('modal', wide && 'wide', contentClassName)}
+          className={classNames('modal', wide && 'wide', layerCls, contentClassName)}
           aria-describedby={description ? descId : undefined}
           onEscapeKeyDown={!open ? (e) => e.preventDefault() : undefined}
           onPointerDownOutside={!open ? (e) => e.preventDefault() : undefined}
@@ -334,33 +337,6 @@ export const blankArtifact = (title = '새 결과'): Artifact => ({
   summary: '',
   sources: [],
 })
-
-export function LinkRow({
-  icon,
-  label,
-  sub,
-  onClick,
-}: {
-  icon: ReactNode
-  label: string
-  sub?: string
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      className="flex w-full min-w-0 items-center gap-3 border-b border-line px-2.5 py-3 text-left text-sm text-ink transition-colors hover:rounded-sm hover:bg-surface-hover [&>svg]:text-muted"
-      onClick={onClick}
-    >
-      {icon}
-      <span className="min-w-0 flex-1">
-        {label}
-        {sub && <small className="block text-xs font-normal leading-relaxed text-muted">{sub}</small>}
-      </span>
-      <ChevronRight size={16} />
-    </button>
-  )
-}
 
 // Editors keep unsaved material in memory. Warn before the page itself disappears.
 export function useLeaveWarning(dirty: boolean) {

@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto'
 import { acp, ompArgs } from './acp.ts'
 import { claude, claudeArgs, codex, codexArgs, pi, piArgs } from './chat-harnesses.ts'
-import { withChild } from './child.ts'
+import { withChild, type ChildWatchdog } from './child.ts'
 import { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_TTFB_TIMEOUT_MS, capabilitiesFor } from './config.ts'
 import { generateHttp } from './http.ts'
 import { openCode } from './opencode.ts'
@@ -15,12 +16,71 @@ import {
   type ProviderId,
 } from './types.ts'
 
-export { capabilitiesFor, configFromEnv, listProviders } from './config.ts'
+export {
+  capabilitiesFor,
+  clearConfigCache,
+  configFromEnv,
+  listProviders,
+  supportsImageGeneration,
+} from './config.ts'
 export { PRICING_UPDATED_AT, builtinPricing } from './pricing.ts'
 export { clearCatalogCache, discoverCatalog, refreshProviderCatalog, type CatalogResult } from './catalog.ts'
 export { sanitizeGeminiSchema } from './http.ts'
 export { ProviderError, httpError, parseRetryAfter, type ProviderErrorCode } from './protocol.ts'
 export type * from './types.ts'
+
+type CooldownEntry = {
+  until: number
+  failures: number
+  windowStart: number
+}
+
+const MAX_COOLDOWN_ENTRIES = 256
+const MAX_RETRY_AFTER_MS = 60_000
+const BREAKER_WINDOW_MS = 30_000
+const BREAKER_THRESHOLD = 3
+const BREAKER_COOLDOWN_MS = 15_000
+const cooldowns = new Map<string, CooldownEntry>()
+
+export function clearProviderCooldowns() {
+  cooldowns.clear()
+}
+
+function cooldownKey(id: ProviderId, conn: Connection): string {
+  const endpoint = conn.baseURL ?? conn.binary ?? ''
+  const keyHash = conn.apiKey ? createHash('sha256').update(conn.apiKey).digest('hex').slice(0, 12) : 'none'
+  return `${id}\0${endpoint}\0${keyHash}`
+}
+
+function checkCooldown(key: string): number {
+  const entry = cooldowns.get(key)
+  if (!entry) return 0
+  const remaining = entry.until - Date.now()
+  if (remaining > 0) return remaining
+  if (Date.now() - entry.windowStart > BREAKER_WINDOW_MS) cooldowns.delete(key)
+  return 0
+}
+
+function recordCooldownFailure(key: string, err: ProviderError) {
+  const now = Date.now()
+  if (cooldowns.size >= MAX_COOLDOWN_ENTRIES && !cooldowns.has(key)) {
+    const oldest = cooldowns.keys().next().value
+    if (oldest !== undefined) cooldowns.delete(oldest)
+  }
+  if (err.code === 'rate_limit' && err.retryAfterMs && err.retryAfterMs > 0) {
+    const waitMs = Math.min(err.retryAfterMs, MAX_RETRY_AFTER_MS)
+    cooldowns.set(key, { until: now + waitMs, failures: 0, windowStart: now })
+    return
+  }
+  if (err.code === 'unavailable' || (err.status !== undefined && err.status >= 500)) {
+    const existing = cooldowns.get(key)
+    const fresh = !existing || now - existing.windowStart > BREAKER_WINDOW_MS
+    const failures = fresh ? 1 : existing.failures + 1
+    const windowStart = fresh ? now : existing.windowStart
+    const until = failures >= BREAKER_THRESHOLD ? now + BREAKER_COOLDOWN_MS : 0
+    cooldowns.set(key, { until, failures: until ? 0 : failures, windowStart })
+  }
+}
 
 function resolve(config: ProviderConfig, provider: string) {
   const id = ids.find((v) => v === provider)
@@ -146,12 +206,14 @@ async function native(
   conn: Connection,
   opts: GenerationOptions,
   req?: Input,
+  watchdog?: ChildWatchdog,
 ): Promise<Generation | { version?: unknown }> {
+  const wd = req ? watchdog : undefined
   switch (id) {
     case 'codex':
-      return withChild(conn, codexArgs, {}, !req, opts.signal, (p) => codex(p, opts, req))
+      return withChild(conn, codexArgs, {}, !req, opts.signal, (p) => codex(p, opts, req), wd)
     case 'claude':
-      return withChild(conn, claudeArgs(req), {}, !req, opts.signal, (p) => claude(p, opts, req))
+      return withChild(conn, claudeArgs(req), {}, !req, opts.signal, (p) => claude(p, opts, req), wd)
     case 'claude_sdk':
       return withChild(
         conn,
@@ -160,13 +222,20 @@ async function native(
         !req,
         opts.signal,
         (p) => claude(p, opts, req),
+        wd,
       )
     case 'pi':
-      return withChild(conn, piArgs(req), {}, !req, opts.signal, (p) => pi(p, opts, req))
+      return withChild(conn, piArgs(req), {}, !req, opts.signal, (p) => pi(p, opts, req), wd)
     case 'omp':
     case 'acp':
-      return withChild(conn, id === 'omp' ? ompArgs : (conn.args ?? []), {}, !req, opts.signal, (p) =>
-        acp(p, opts, req),
+      return withChild(
+        conn,
+        id === 'omp' ? ompArgs : (conn.args ?? []),
+        {},
+        !req,
+        opts.signal,
+        (p) => acp(p, opts, req),
+        wd,
       )
     case 'opencode':
       return openCode(conn, opts, req)
@@ -223,19 +292,31 @@ export async function generate(
       ? config.idleTimeoutMs!
       : DEFAULT_IDLE_TIMEOUT_MS,
   )
+  const scopeKey = cooldownKey(id, connection)
+  const cooldownRemaining = checkCooldown(scopeKey)
+  if (cooldownRemaining > 0) {
+    throw new ProviderError('rate_limit', 429, {
+      retryAfterMs: cooldownRemaining,
+      notCharged: true,
+    })
+  }
   try {
     opts.signal.throwIfAborted()
     const result = connection.binary
-      ? await native(id, connection, opts, req)
+      ? await native(id, connection, opts, req, { ttfbTimeoutMs, idleTimeoutMs })
       : await generateHttp(connection, req, opts, { ttfbTimeoutMs, idleTimeoutMs })
     opts.signal.throwIfAborted()
+    cooldowns.delete(scopeKey)
     if ('text' in result) return result
     throw new ProviderError('incomplete')
   } catch (e) {
     if (e instanceof ProviderError && e.code === 'cleanup') throw e
     if (options.signal.aborted) throw new ProviderError('cancelled')
     if (timeout.aborted) throw new ProviderError('timeout')
-    if (e instanceof ProviderError) throw e
+    if (e instanceof ProviderError) {
+      recordCooldownFailure(scopeKey, e)
+      throw e
+    }
     throw new ProviderError('transport')
   }
 }

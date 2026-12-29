@@ -61,6 +61,7 @@ function locate(html: string, selector: string) {
     )
       return node
   } catch {}
+  return undefined
 }
 
 const NON_TEXT_TAGS = new Set([
@@ -584,24 +585,28 @@ export default function ScreenEditor({ c, a, target, save, ask, close }: Props) 
                     </div>
                   </label>
                   <div className="sm:col-span-2 flex items-center justify-between border-t border-line pt-2.5">
-                    <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink">
-                      <EyeOff size={14} className="text-muted" />
+                    <span
+                      id="screen-editor-hide-label"
+                      className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink"
+                    >
+                      <EyeOff size={14} className="text-muted" aria-hidden="true" />
                       요소 숨기기
                     </span>
                     <button
                       type="button"
                       role="switch"
+                      aria-labelledby="screen-editor-hide-label"
                       aria-checked={activeHidden}
                       className={classNames(
-                        'relative inline-flex h-5 w-9 items-center rounded-full transition-colors',
-                        activeHidden ? 'bg-solid' : 'bg-edge-strong',
+                        'relative inline-flex h-6 w-10 items-center rounded-full transition-colors',
+                        activeHidden ? 'bg-solid' : 'bg-control-edge',
                       )}
                       onClick={() => set({ ...form, hidden: !activeHidden })}
                     >
                       <span
                         className={classNames(
-                          'inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform',
-                          activeHidden ? 'translate-x-4.5' : 'translate-x-0.5',
+                          'inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform',
+                          activeHidden ? 'translate-x-5' : 'translate-x-1',
                         )}
                       />
                     </button>
@@ -625,7 +630,7 @@ export default function ScreenEditor({ c, a, target, save, ask, close }: Props) 
               </button>
               <button
                 type="button"
-                className={btn('primary', 'sm', 'primary')}
+                className={btn('primary', 'sm')}
                 disabled={!modified || !isChanged || pending}
                 onClick={() => {
                   const latest =

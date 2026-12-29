@@ -305,13 +305,30 @@ export class Uploads {
     })
     app.get('/api/uploads/:id', async (req, reply) => {
       const user = await svc.requireUser(req)
-      const { name, mimeType, bytes } = await this.get(user.id, objectId(req.params))
+      const id = objectId(req.params)
+      const etag = `"up-${id}"`
+      if (req.headers['if-none-match'] === etag) {
+        // Always verify ownership before returning 304 so cross-tenant probing gets 404.
+        const owned = await this.db.query(
+          "SELECT 1 FROM idk_uploads WHERE user_id=$1 AND id=$2 AND status='ready'",
+          [user.id, id],
+        )
+        if (!owned.rowCount) throw notFound()
+        return reply
+          .header('ETag', etag)
+          .header('Cache-Control', 'private, max-age=31536000, immutable')
+          .code(304)
+          .send()
+      }
+      const { name, mimeType, bytes } = await this.get(user.id, id)
       const image = /^image\/(?:png|jpeg|gif|webp|avif)$/.test(mimeType)
       const label = encodeURIComponent(name).replace(
         /['()*]/g,
         (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase(),
       )
       return reply
+        .header('ETag', etag)
+        .header('Cache-Control', 'private, max-age=31536000, immutable')
         .type(image ? mimeType : 'application/octet-stream')
         .header('Content-Disposition', `${image ? 'inline' : 'attachment'}; filename*=UTF-8''${label}`)
         .header('Content-Security-Policy', "default-src 'none'; sandbox")

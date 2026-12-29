@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 const [directory, binary, model, effort] = process.argv.slice(2)
 const stream = createInterface({ input: process.stdin, crlfDelay: Infinity })
 const input = stream[Symbol.asyncIterator]()
+/** @param {unknown} event */
 const write = (event) => process.stdout.write(JSON.stringify(event) + '\n')
 const controller = new AbortController()
 process.once('SIGTERM', () => controller.abort())

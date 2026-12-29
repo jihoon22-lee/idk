@@ -232,6 +232,7 @@ async function metadataBigInt(path: string) {
     return await lstat(path, { bigint: true })
   } catch (err) {
     if (!isMissing(err)) throw err
+    return undefined
   }
 }
 
@@ -379,6 +380,7 @@ async function metadata(path: string) {
     return await lstat(path)
   } catch (err) {
     if (!isMissing(err)) throw err
+    return undefined
   }
 }
 

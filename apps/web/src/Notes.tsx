@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Check, ArrowRight, Pin, X, Plus, Ban, Pencil, RotateCcw } from 'lucide-react'
+import { Check, ArrowRight, Pin, X, Plus, Ban, Pencil, RotateCcw, BookmarkPlus } from 'lucide-react'
 import { actions, formats, isActive, type Round } from '@idk/contracts'
 import {
   uid,
@@ -153,10 +153,12 @@ export default function Notes({
   const chat = useRef<HTMLDivElement>(null)
   const last = r?.chat?.at(-1)
   const latest = runFor(app.jobs, last?.ticket)
+  const scrollKey = `${r?.id ?? ''}:${last?.ticket ?? ''}:${latest?.status ?? ''}:${tab}:${allRounds ? 1 : 0}`
   useEffect(() => {
+    void scrollKey
     const el = chat.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [r?.id, last?.ticket, latest?.status, tab, allRounds])
+  }, [scrollKey])
 
   if (tab === 'thread') {
     const visibleRounds = allRounds
@@ -501,7 +503,7 @@ export default function Notes({
                               title="개인 선호로 저장"
                               onClick={() => remember(rawValue)}
                             >
-                              <Plus size={14} />
+                              <BookmarkPlus size={14} />
                             </button>
                           )}
                           <button

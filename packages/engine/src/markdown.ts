@@ -44,6 +44,15 @@ function isTableDelimiter(line: string, headerCount: number): boolean {
   return cols.length > 0 && cols.length === headerCount && cols.every((c) => /^:?-+:?$/.test(c.trim()))
 }
 
+const INLINE_MARKDOWN_SYNTAX_RE = /[*_`~[!<\\&]/
+
+function renderTableCellText(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (!INLINE_MARKDOWN_SYNTAX_RE.test(trimmed)) return normalizeWhitespace(trimmed)
+  return visibleText(trimmed)
+}
+
 function renderGfmTable(raw: string, inBlockquote: boolean): string | undefined {
   const lines = raw
     .split(/\r?\n/)
@@ -53,17 +62,17 @@ function renderGfmTable(raw: string, inBlockquote: boolean): string | undefined 
   if (!isTableDelimiter(lines[1], header.length)) return
   const parts: string[] = []
   for (const cell of header) {
-    const text = visibleText(cell.trim())
+    const text = renderTableCellText(cell)
     if (text) parts.push(text)
   }
   for (const row of lines.slice(2)) {
     if (row.includes('|')) {
       for (const cell of splitTableRow(row)) {
-        const text = visibleText(cell.trim())
+        const text = renderTableCellText(cell)
         if (text) parts.push(text)
       }
     } else {
-      const text = visibleText(row)
+      const text = renderTableCellText(row)
       if (text) parts.push(text)
     }
   }

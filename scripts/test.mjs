@@ -1,7 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import { globSync } from 'node:fs'
 
-const paths = globSync(['packages/*/test/*.test.ts', 'apps/*/test/*.test.ts', 'tests/*/*.test.ts']).sort()
+const paths = globSync([
+  'packages/*/test/*.test.ts',
+  'apps/*/test/*.test.{ts,tsx}',
+  'tests/*/*.test.ts',
+]).sort()
 if (!paths.length) throw Error('No tests discovered')
 const report = process.env.IDK_TEST_REPORT
 const coverage = process.argv.includes('--coverage') || process.env.IDK_TEST_COVERAGE === '1'

@@ -25,6 +25,7 @@ const runner = join(work, name)
 const version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version
 const archive = name + '-' + version + '-' + process.platform + '-' + process.arch + '.tar.gz'
 const staged = join(output, '.' + archive + '.' + process.pid + '.tmp')
+/** @param {string} file @param {string[]} args @param {string} [cwd] */
 const go = async (file, args, cwd = root) => {
   const r = await execute(file, args, { cwd, timeout: 180000, maxBuffer: 1024 * 1024 * 8 })
   if (r.stderr) process.stderr.write(r.stderr)

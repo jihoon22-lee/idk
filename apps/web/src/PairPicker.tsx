@@ -527,10 +527,11 @@ function PickSession({
         return
       }
       if (ctx.finished) return
-      if (key === '1' || key === 'ArrowLeft') {
+      const insideCard = e.target instanceof HTMLElement && !!e.target.closest('.pair-card')
+      if (key === '1' || (key === 'ArrowLeft' && !insideCard)) {
         e.preventDefault()
         ctx.vote('left')
-      } else if (key === '2' || key === 'ArrowRight') {
+      } else if (key === '2' || (key === 'ArrowRight' && !insideCard)) {
         e.preventDefault()
         ctx.vote('right')
       } else if (key === 'b' || key === 'B') {
@@ -881,7 +882,7 @@ function PickSession({
                 type="button"
                 aria-pressed={activeCriterion === ''}
                 className={classNames(
-                  'rounded-full border px-2 py-0.5 font-semibold transition-colors',
+                  'min-h-6 rounded-full border px-2.5 py-0.5 font-semibold transition-colors',
                   activeCriterion === ''
                     ? 'border-accent bg-accent-soft text-link'
                     : 'border-edge bg-panel text-muted hover:text-ink',
@@ -896,7 +897,7 @@ function PickSession({
                   type="button"
                   aria-pressed={activeCriterion === crit}
                   className={classNames(
-                    'rounded-full border px-2 py-0.5 font-semibold transition-colors',
+                    'min-h-6 rounded-full border px-2.5 py-0.5 font-semibold transition-colors',
                     activeCriterion === crit
                       ? 'border-accent bg-accent-soft text-link'
                       : 'border-edge bg-panel text-muted hover:text-ink',
@@ -946,7 +947,7 @@ function PickSession({
                 (review.criteria?.length ?? 0) < MAX_CRITERIA && (
                   <button
                     type="button"
-                    className="inline-flex items-center gap-0.5 rounded-full border border-dashed border-edge px-2 py-0.5 font-medium text-muted hover:border-accent hover:text-link"
+                    className="inline-flex min-h-6 items-center gap-0.5 rounded-full border border-dashed border-edge px-2.5 py-0.5 font-medium text-muted hover:border-accent hover:text-link"
                     onClick={() => setAddingCriterion(true)}
                   >
                     <Plus size={10} />

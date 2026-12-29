@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2024"],
+    "types": ["node"],
+    "noUncheckedIndexedAccess": true
+  },
+  "include": ["packages/contracts/src/**/*.ts", "packages/engine/src/match.ts"],
+  "exclude": ["**/dist/**", "**/node_modules/**"]
+}

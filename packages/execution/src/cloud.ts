@@ -30,7 +30,7 @@ export class CloudBox implements Box {
     this.opts.signal.throwIfAborted()
     this.starting = true
     try {
-      this.sandbox = await this.create({
+      const created = await this.create({
         ...this.cfg.cloud,
         signal: this.opts.signal,
         image: 'vercel/sandbox/node:24',
@@ -40,7 +40,17 @@ export class CloudBox implements Box {
         timeout: this.cfg.timeoutMs,
         env: { CI: '1' },
       })
-    } catch {
+      if (this.opts.signal.aborted) {
+        await created.stop({ signal: AbortSignal.timeout(10_000) }).catch(() => {})
+        await created
+          .delete({ deleteOrphanSnapshots: true, signal: AbortSignal.timeout(10_000) })
+          .catch(() => {})
+        this.starting = false
+        throw new Error('Cloud sandbox creation aborted')
+      }
+      this.sandbox = created
+    } catch (err) {
+      if (this.opts.signal.aborted) throw err
       throw new Error('Could not start the cloud sandbox. Check account access and quotas.')
     }
   }

@@ -26,42 +26,46 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 
 아래 경로는 모두 `/api` 아래에 있다. 본문은 일반적으로 UTF-8 JSON이다. 오류의 형태는 `{code,error}`이며 `error`는 화면에 보여 줄 메시지다. 로그인 없이 볼 수 있는 상태 확인, 세션 조회, 정적 페이지와 격리된 미리보기 셸 외의 작업에는 계정이 필요하다.
 
-| 메서드와 경로                                   | 동작                                                                                                                 |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `GET /health`                                   | DB 확인 후 `{ok:true,release,protocol}`                                                                              |
-| `GET /ready`                                    | 정상 종료 드레인 중이면 `503`, DB 확인 후 `{ok:true,release,protocol}`                                               |
-| `GET /session`                                  | `{user,mode,canRegister,openrouter}`. 비로그인 시 `user:null`                                                        |
-| `POST /auth/register`, `POST /auth/login`       | `{email,password}`를 받아 세션 발급                                                                                  |
-| `POST /auth/logout`                             | 현재 세션 폐기 후 204                                                                                                |
-| `GET /usage`                                    | 현재 계정의 일일 한도, 저장·실행 현황과 UTC 기준 최근 30일의 공급자 보고 합계                                        |
-| `GET /options`                                  | 현재 연결에서 사용 가능한 공급자, 기능, 서버·개인 실행기 상태                                                        |
-| `GET /preferences`, `PUT /preferences`          | `{items:string[]}` 조회·전체 교체. 빈 배열로 지울 수 있음                                                            |
-| `POST /oauth/openrouter`                        | `{url}`로 연결 시작. `GET /oauth/openrouter/callback`에서 교환 후 앱으로 복귀                                        |
-| `DELETE /oauth/openrouter`                      | 연결 해제 후 204                                                                                                     |
-| `POST /runner/pair`, `DELETE /runner/pair`      | 토큰 재발급 `{token,origin}` 또는 등록 해제                                                                          |
-| `GET /runner/socket`                            | 개인 실행기의 WebSocket 업그레이드. 서버 수신 메시지당 최대 48 MiB                                                   |
-| `GET /projects`                                 | `{projects,nextCursor?}`. 최신순 목록. `bucket=active`(기본)·`archive`·`trash`·`all`, `limit=1..200`과 `cursor` 지원 |
-| `POST /find`                                    | `{q,limit?,cursor?}`로 프로젝트와 최근 탐색 검색. 휴지통 제외, `items`, `more`, `nextCursor?` 반환                   |
-| `POST /projects`                                | `{title,state}`로 생성. `creationReceipt` UUID를 지정하면 상태 본문을 제외한 메타데이터만 반환                       |
-| `GET /projects/created/:id`                     | 같은 계정의 생성 영수증으로 서버에 등록된 프로젝트 메타데이터 확인                                                   |
-| `GET /projects/:id`                             | 저장한 프로젝트 전체                                                                                                 |
-| `PUT /projects/:id`                             | `{title,state,revision}` 조건부 교체. 동시 수정은 409 `REVISION_CONFLICT`                                            |
-| `PATCH /projects/:id`                           | `{title,revision,receipt,edits}` 조건부 변경. 전체 상태를 제외한 최신 메타데이터 반환                                |
-| `PATCH /projects/:id/filing`                    | `{starred}`로 즐겨찾기 변경 또는 `{bucket,revision}`으로 보관·휴지통·복원                                            |
-| `DELETE /projects/:id`                          | 휴지통의 최신 `{revision}`으로만 영구 삭제. 진행 중인 실행이나 버전 충돌이 있으면 409                                |
-| `GET /projects/:id/checkpoints`                 | 저장 지점 메타데이터 목록                                                                                            |
-| `POST /projects/:id/checkpoints`                | `{name,revision}`으로 현재 지점 저장. 충돌 사본은 `local:{title,state}`도 포함                                       |
-| `POST /projects/:id/checkpoints/:point/restore` | `{revision}` 검증 후 복원 직전 사본을 남기고 프로젝트를 교체                                                         |
-| `DELETE /projects/:id/checkpoints/:point`       | 지정한 저장 지점만 제거                                                                                              |
-| `GET /uploads`, `POST /uploads`                 | `{uploads}` 조회. 단일 `file` 필드의 multipart 업로드는 `{id,name,mimeType,size}`와 201                              |
-| `GET /uploads/:id`, `DELETE /uploads/:id`       | 소유자 다운로드 또는 해당 파일 삭제                                                                                  |
-| `POST /projects/:id/runs`                       | `{payload,idempotencyKey}` 등록. 대기·실행 중이면 실행 정보와 202                                                    |
-| `GET /projects/:id/runs`                        | `{runs,nextCursor?}`. 기본 50개, `limit=1..100`. 큰 결과가 있으면 더 적게 반환하므로 `cursor=nextCursor`로 계속 조회 |
-| `GET /runs/:id`                                 | 요청, 상태, 로그, 결과 또는 오류가 있는 실행 정보                                                                    |
-| `GET /runs/:id/events`                          | SSE로 현재 실행 상태, 실시간 토큰·추론 `delta` 이벤트와 이후 변경을 전송                                             |
-| `POST /runs/:id/cancel`                         | 중단 요청을 기록하고 현재 상태를 반환                                                                                |
-| `GET /runs/:id/artifact`                        | 성공한 실행의 `{projectId,ticket,artifact}`만 반환. 후보 내보내기에 사용                                             |
-| `GET /runs/:id/archive`                         | 원래 실행기에 남아 있는 작업 사본을 ZIP으로 다운로드                                                                 |
+| 메서드와 경로                                                                | 동작                                                                                                                     |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `GET /health`                                                                | DB 확인 후 `{ok:true,release,protocol}`                                                                                  |
+| `GET /ready`                                                                 | 정상 종료 드레인 중이면 `503`, DB·`StreamBus` 상태와 풀 대기 수(`db`, `streamBus`) 반환                                  |
+| `GET /metrics`                                                               | Prometheus 텍스트 형식 메트릭. `IDK_METRICS_TOKEN`(Bearer) 또는 셀프 호스팅 인증 사용자만 허용(PII 미포함)               |
+| `GET /session`                                                               | `{user,mode,canRegister,openrouter}`. 비로그인 시 `user:null`                                                            |
+| `POST /auth/register`, `POST /auth/login`                                    | `{email,password}`를 받아 세션 발급                                                                                      |
+| `POST /auth/logout`                                                          | 현재 세션 폐기 후 204                                                                                                    |
+| `GET /usage`                                                                 | 일일 한도, 저장·실행 현황과 `?period=7\|30` 기준 모델별(`byModel`)·프로젝트별(`byProject`)·캐시 입력(`cachedInput`) 집계 |
+| `GET /options`                                                               | 현재 연결에서 사용 가능한 공급자, 동적 카탈로그 모델·단가, 서버·개인 실행기 상태                                         |
+| `POST /providers/probe`                                                      | 토큰을 소비하지 않는 공급자·실행기 연결 점검(서버 직접 키 점검 또는 실행기 WS `probe` 중계)                              |
+| `GET /presets`, `POST /presets`, `PATCH /presets/:id`, `DELETE /presets/:id` | 계정별 개인 탐색 프리셋 CRUD(최대 32개, 명시적 선택 시에만 적용)                                                         |
+| `GET /preferences`, `PUT /preferences`                                       | `{items:string[]}` 조회·전체 교체. 빈 배열로 지울 수 있음                                                                |
+| `POST /oauth/openrouter`                                                     | `{url}`로 연결 시작. `GET /oauth/openrouter/callback`에서 교환 후 앱으로 복귀                                            |
+| `DELETE /oauth/openrouter`                                                   | 연결 해제 후 204                                                                                                         |
+| `POST /runner/pair`, `DELETE /runner/pair`                                   | 토큰 재발급 `{token,origin}` 또는 등록 해제                                                                              |
+| `GET /runner/socket`                                                         | 개인 실행기의 WebSocket 업그레이드. 서버 수신 메시지당 최대 48 MiB                                                       |
+| `GET /projects`                                                              | `{projects,nextCursor?}`. 최신순 목록. `bucket=active`(기본)·`archive`·`trash`·`all`, `limit=1..200`과 `cursor` 지원     |
+| `POST /find`                                                                 | `{q,limit?,cursor?}`로 프로젝트와 최근 탐색 검색. 휴지통 제외, `items`, `more`, `nextCursor?` 반환                       |
+| `POST /projects`                                                             | `{title,state}`로 생성. `creationReceipt` UUID를 지정하면 상태 본문을 제외한 메타데이터만 반환                           |
+| `GET /projects/created/:id`                                                  | 같은 계정의 생성 영수증으로 서버에 등록된 프로젝트 메타데이터 확인                                                       |
+| `GET /projects/:id`                                                          | 저장한 프로젝트 전체                                                                                                     |
+| `PUT /projects/:id`                                                          | `{title,state,revision}` 조건부 교체. 동시 수정은 409 `REVISION_CONFLICT`                                                |
+| `PATCH /projects/:id`                                                        | `{title,revision,receipt,edits}` 조건부 변경. 전체 상태를 제외한 최신 메타데이터 반환                                    |
+| `PATCH /projects/:id/filing`                                                 | `{starred}`로 즐겨찾기 변경 또는 `{bucket,revision}`으로 보관·휴지통·복원                                                |
+| `DELETE /projects/:id`                                                       | 휴지통의 최신 `{revision}`으로만 영구 삭제. 진행 중인 실행이나 버전 충돌이 있으면 409                                    |
+| `GET /projects/:id/checkpoints`                                              | 저장 지점 메타데이터 목록                                                                                                |
+| `POST /projects/:id/checkpoints`                                             | `{name,revision}`으로 현재 지점 저장. 충돌 사본은 `local:{title,state}`도 포함                                           |
+| `POST /projects/:id/checkpoints/:point/restore`                              | `{revision}` 검증 후 복원 직전 사본을 남기고 프로젝트를 교체                                                             |
+| `DELETE /projects/:id/checkpoints/:point`                                    | 지정한 저장 지점만 제거                                                                                                  |
+| `GET /uploads`, `POST /uploads`                                              | `{uploads}` 조회. 단일 `file` 필드의 multipart 업로드는 `{id,name,mimeType,size}`와 201                                  |
+| `GET /uploads/:id`, `DELETE /uploads/:id`                                    | 소유자 다운로드 또는 해당 파일 삭제                                                                                      |
+| `POST /projects/:id/runs`                                                    | `{payload,idempotencyKey}` 등록. 대기·실행 중이면 실행 정보와 202                                                        |
+| `GET /projects/:id/runs`                                                     | `{runs,nextCursor?}`. 기본 50개, `limit=1..100`. 큰 결과가 있으면 더 적게 반환하므로 `cursor=nextCursor`로 계속 조회     |
+| `GET /runs/:id`                                                              | 요청, 상태, 로그, 결과 또는 오류가 있는 실행 정보                                                                        |
+| `GET /runs/:id/events`                                                       | SSE로 현재 실행 상태, 실시간 토큰·추론 `delta` 이벤트와 이후 변경을 전송                                                 |
+| `GET /projects/:id/runs/events`                                              | 프로젝트 내 모든 활성 실행의 상태·`delta`를 단일 SSE 연결로 멀티플렉싱 전송(백프레셔 보호 포함)                          |
+| `POST /runs/:id/cancel`                                                      | 중단 요청을 기록하고 현재 상태를 반환                                                                                    |
+| `GET /runs/:id/artifact`                                                     | 성공한 실행의 `{projectId,ticket,artifact}`만 반환. 후보 내보내기에 사용                                                 |
+| `GET /runs/:id/archive`                                                      | 원래 실행기에 남아 있는 작업 사본을 ZIP으로 다운로드                                                                     |
 
 잘못된 요청은 400, 세션이 없으면 401, 허용하지 않은 출처는 403, 크기 초과는 413이다. 예산·동의 조건에 맞지 않는 요청은 422, 요청·저장·실행 한도 초과는 429 `QUOTA`다. 저장소에 문제가 있으면 503 `BLOB_UNAVAILABLE`이 반환될 수 있다.
 
@@ -127,6 +131,7 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 | `IDK_ORIGIN`           | 기본 `http://localhost:4310`. 지정한 포트를 반영                                                  |
 | `IDK_TRUST_PROXY`      | 신뢰할 리버스 프록시 홉 수(`1..64`) 또는 쉼표로 구분한 IP/CIDR 목록. 기본 비활성                  |
 | `IDK_LOG_LEVEL`        | Pino 로그 수준(`fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`)                      |
+| `IDK_METRICS_TOKEN`    | 선택적 `/api/metrics` 스크랩용 Bearer 토큰(최소 16바이트). 공개 모드에서 메트릭 접근에 필요       |
 | `IDK_DATA_DIR`         | 기본 `$XDG_DATA_HOME/idk-explore` 또는 `~/.local/share/idk-explore`. Compose에서는 `/var/lib/idk` |
 | `IDK_WEB_DIR`          | 기본 `apps/web/dist`. `-`로 지정하면 정적 웹 제공 생략                                            |
 

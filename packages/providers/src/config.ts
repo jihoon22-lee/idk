@@ -1,6 +1,7 @@
 import { accessSync, constants, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { delimiter, isAbsolute, join } from 'node:path'
+import { supportsImageModel } from '@idk/contracts'
 import { builtinPricing } from './pricing.ts'
 import {
   ids,
@@ -98,7 +99,70 @@ function prices(source: string | undefined, models: string[]): Pricing | undefin
   }
 }
 
+const ENV_CACHE_TTL_MS = 30_000
+const ENV_CACHE_MAX = 32
+const envConfigCache = new Map<string, { expiresAt: number; value: ProviderConfig }>()
+
+function envFingerprint(env: NodeJS.ProcessEnv): string {
+  const keys = Object.keys(env)
+    .filter(
+      (k) =>
+        k.startsWith('IDK_') ||
+        k === 'OPENAI_API_KEY' ||
+        k === 'ANTHROPIC_API_KEY' ||
+        k === 'GEMINI_API_KEY' ||
+        k === 'OPENROUTER_API_KEY' ||
+        k === 'PATH' ||
+        k === 'HOME' ||
+        k === 'LANG' ||
+        k === 'TZ' ||
+        k === 'SSL_CERT_FILE' ||
+        k === 'NODE_EXTRA_CA_CERTS' ||
+        k.startsWith('XDG_') ||
+        k === 'CODEX_HOME' ||
+        k === 'CLAUDE_CONFIG_DIR' ||
+        k === 'OPENCODE_CONFIG_DIR' ||
+        k === 'PI_CODING_AGENT_DIR' ||
+        k === 'OMP_DIR',
+    )
+    .sort()
+  let out = ''
+  for (const k of keys) out += `${k}=${env[k] ?? ''}\0`
+  return out
+}
+
+function cloneProviderConfig(cfg: ProviderConfig): ProviderConfig {
+  const connections: ProviderConfig['connections'] = {}
+  for (const [id, conn] of Object.entries(cfg.connections)) {
+    if (!conn) continue
+    const pricing: Pricing | undefined = conn.pricing
+      ? Object.assign(
+          Object.create(null) as Pricing,
+          Object.fromEntries(Object.entries(conn.pricing).map(([m, p]) => [m, { ...p }])),
+        )
+      : undefined
+    connections[id as ProviderId] = {
+      ...conn,
+      models: [...conn.models],
+      ...(conn.args ? { args: [...conn.args] } : {}),
+      ...(conn.env ? { env: { ...conn.env } } : {}),
+      ...(pricing ? { pricing } : {}),
+    }
+  }
+  return { ...cfg, connections }
+}
+
+export function clearConfigCache() {
+  envConfigCache.clear()
+}
+
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ProviderConfig {
+  const fp = envFingerprint(env)
+  const now = Date.now()
+  const hit = envConfigCache.get(fp)
+  if (hit && hit.expiresAt > now) {
+    return cloneProviderConfig(hit.value)
+  }
   const connections: ProviderConfig['connections'] = {}
   const enabled = csv(env.IDK_HARNESSES)
   for (const id of ids) {
@@ -230,12 +294,18 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ProviderCon
     timeoutMs,
     Number.isSafeInteger(rawIdle) && rawIdle > 0 ? rawIdle : DEFAULT_IDLE_TIMEOUT_MS,
   )
-  return {
+  const result: ProviderConfig = {
     connections,
     timeoutMs,
     ttfbTimeoutMs,
     idleTimeoutMs,
   }
+  if (envConfigCache.size >= ENV_CACHE_MAX) {
+    const oldest = envConfigCache.keys().next().value
+    if (oldest !== undefined) envConfigCache.delete(oldest)
+  }
+  envConfigCache.set(fp, { expiresAt: now + ENV_CACHE_TTL_MS, value: cloneProviderConfig(result) })
+  return result
 }
 
 export const DEFAULT_TTFB_TIMEOUT_MS = 30_000
@@ -270,16 +340,27 @@ export function capabilitiesFor(id: ProviderId): Capabilities {
   }
 }
 
+export function supportsImageGeneration(providerId: string, model: string): boolean {
+  return supportsImageModel(providerId, model)
+}
+
 export function listProviders(config: ProviderConfig): ProviderInfo[] {
   return ids.map((id) => {
     const connection = config.connections[id]
+    const caps = capabilitiesFor(id)
+    const models = [...(connection?.models ?? [])]
+    const modelCapabilities: Record<string, Partial<Capabilities>> | undefined =
+      caps.imageGeneration && models.length
+        ? Object.fromEntries(models.map((m) => [m, { imageGeneration: supportsImageGeneration(id, m) }]))
+        : undefined
     return {
       id,
       name: names[id],
       kind: id in apis ? 'api' : 'harness',
       available: !!connection,
-      models: [...(connection?.models ?? [])],
-      capabilities: capabilitiesFor(id),
+      models,
+      capabilities: caps,
+      ...(modelCapabilities ? { modelCapabilities } : {}),
       ...(connection?.pricing ? { pricing: connection.pricing } : {}),
     }
   })

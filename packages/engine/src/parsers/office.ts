@@ -5,6 +5,7 @@ import { assertSafeZip } from '@idk/contracts/zip'
 const MAX_ENTRY_BYTES = 10_000_000
 const MAX_TOTAL_BYTES = 20_000_000
 const MAX_OUTPUT_CHARS = 50_000
+const MAX_CELL_CHARS = 32_768
 const MAX_SLIDES = 200
 
 const XML_ENTITY_RE = /&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g
@@ -88,17 +89,20 @@ export function safeUnzip(
   return entries
 }
 
-function extractWordXml(xml: string): string[] {
+function extractWordXml(xml: string, budgetChars = MAX_OUTPUT_CHARS): string[] {
   const lines: string[] = []
   type TableFrame = { cells: string[]; inCell: boolean; cellParts: string[] }
   const tables: TableFrame[] = []
   let inParagraph = false
   let inText = false
   let paragraphBuf = ''
+  let totalChars = 0
+  let stopped = false
 
   const parser = new Parser(
     {
       onopentag(name) {
+        if (stopped) return
         if (name === 'w:tbl') {
           tables.push({ cells: [], inCell: false, cellParts: [] })
         } else if (name === 'w:tr') {
@@ -115,16 +119,24 @@ function extractWordXml(xml: string): string[] {
           paragraphBuf = ''
         } else if (name === 'w:t') {
           inText = true
-        } else if (name === 'w:tab' && inParagraph) {
+        } else if (name === 'w:tab' && inParagraph && paragraphBuf.length < MAX_CELL_CHARS) {
           paragraphBuf += '\t'
-        } else if ((name === 'w:br' || name === 'w:cr') && inParagraph) {
+        } else if (
+          (name === 'w:br' || name === 'w:cr') &&
+          inParagraph &&
+          paragraphBuf.length < MAX_CELL_CHARS
+        ) {
           paragraphBuf += '\n'
         }
       },
       ontext(data) {
-        if (inParagraph && inText) paragraphBuf += decodeXmlEntities(data)
+        if (stopped || !inParagraph || !inText || paragraphBuf.length >= MAX_CELL_CHARS) return
+        const decoded = decodeXmlEntities(data)
+        const room = MAX_CELL_CHARS - paragraphBuf.length
+        paragraphBuf += decoded.length > room ? decoded.slice(0, room) : decoded
       },
       onclosetag(name) {
+        if (stopped) return
         if (name === 'w:t') {
           inText = false
         } else if (name === 'w:p') {
@@ -134,6 +146,11 @@ function extractWordXml(xml: string): string[] {
             if (cleaned) top.cellParts.push(cleaned)
           } else if (cleaned) {
             lines.push(cleaned)
+            totalChars += cleaned.length + 1
+            if (totalChars >= budgetChars) {
+              stopped = true
+              parser.pause()
+            }
           }
           inParagraph = false
           inText = false
@@ -141,14 +158,21 @@ function extractWordXml(xml: string): string[] {
         } else if (name === 'w:tc') {
           const top = tables.at(-1)
           if (top) {
-            top.cells.push(top.cellParts.join(' ').replace(/\s+/g, ' ').trim())
+            const cell = top.cellParts.join(' ').replace(/\s+/g, ' ').trim().slice(0, MAX_CELL_CHARS)
+            top.cells.push(cell)
             top.cellParts = []
             top.inCell = false
           }
         } else if (name === 'w:tr') {
           const top = tables.at(-1)
           if (top && top.cells.some((c) => c.length > 0)) {
-            lines.push(top.cells.join(' | '))
+            const rowText = top.cells.join(' | ')
+            lines.push(rowText)
+            totalChars += rowText.length + 1
+            if (totalChars >= budgetChars) {
+              stopped = true
+              parser.pause()
+            }
           }
           if (top) top.cells = []
         } else if (name === 'w:tbl') {
@@ -160,7 +184,7 @@ function extractWordXml(xml: string): string[] {
   )
 
   parser.write(xml)
-  parser.end()
+  if (!stopped) parser.end()
   return lines
 }
 
@@ -191,7 +215,9 @@ export function parseDocx(bytes: Uint8Array): string {
   let totalChars = 0
 
   for (const key of [...headers, docKey, ...footers]) {
-    const lines = extractWordXml(decoder.decode(entries[key]))
+    const remaining = MAX_OUTPUT_CHARS - totalChars
+    if (remaining <= 0) break
+    const lines = extractWordXml(decoder.decode(entries[key]), remaining)
     if (!lines.length) continue
     const block = lines.join('\n')
     sections.push(block)
@@ -202,35 +228,49 @@ export function parseDocx(bytes: Uint8Array): string {
   return sections.join('\n\n').slice(0, MAX_OUTPUT_CHARS)
 }
 
-function extractDrawingText(xml: string): string[] {
+function extractDrawingText(xml: string, budgetChars = MAX_OUTPUT_CHARS): string[] {
   const lines: string[] = []
   let inParagraph = false
   let inText = false
   let buf = ''
+  let totalChars = 0
+  let stopped = false
 
   const parser = new Parser(
     {
       onopentag(name) {
+        if (stopped) return
         if (name === 'a:p') {
           inParagraph = true
           buf = ''
         } else if (name === 'a:t') {
           inText = true
-        } else if (name === 'a:br' && inParagraph) {
+        } else if (name === 'a:br' && inParagraph && buf.length < MAX_CELL_CHARS) {
           buf += '\n'
-        } else if (name === 'a:tab' && inParagraph) {
+        } else if (name === 'a:tab' && inParagraph && buf.length < MAX_CELL_CHARS) {
           buf += '\t'
         }
       },
       ontext(data) {
-        if (inParagraph && inText) buf += decodeXmlEntities(data)
+        if (stopped || !inParagraph || !inText || buf.length >= MAX_CELL_CHARS) return
+        const decoded = decodeXmlEntities(data)
+        const room = MAX_CELL_CHARS - buf.length
+        buf += decoded.length > room ? decoded.slice(0, room) : decoded
       },
       onclosetag(name) {
+        if (stopped) return
         if (name === 'a:t') {
           inText = false
         } else if (name === 'a:p') {
           const cleaned = buf.replace(/[ \t]+/g, ' ').trim()
-          if (cleaned) lines.push(cleaned)
+          if (cleaned) {
+            lines.push(cleaned)
+            totalChars += cleaned.length + 1
+            if (totalChars >= budgetChars) {
+              stopped = true
+              parser.pause()
+            }
+          }
           inParagraph = false
           inText = false
           buf = ''
@@ -241,7 +281,7 @@ function extractDrawingText(xml: string): string[] {
   )
 
   parser.write(xml)
-  parser.end()
+  if (!stopped) parser.end()
   return lines
 }
 
@@ -276,9 +316,11 @@ export function parsePptx(bytes: Uint8Array): string {
   let totalChars = 0
 
   for (const slide of slideEntries) {
-    const slideLines = extractDrawingText(decoder.decode(entries[slide.key]))
+    const remaining = MAX_OUTPUT_CHARS - totalChars
+    if (remaining <= 0) break
+    const slideLines = extractDrawingText(decoder.decode(entries[slide.key]), remaining)
     const noteKey = notesByNum.get(slide.num)
-    const noteLines = noteKey ? extractDrawingText(decoder.decode(entries[noteKey])) : []
+    const noteLines = noteKey ? extractDrawingText(decoder.decode(entries[noteKey]), remaining) : []
     if (!slideLines.length && !noteLines.length) continue
     const block = [
       `## 슬라이드 ${slide.num}`,

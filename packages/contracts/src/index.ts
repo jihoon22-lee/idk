@@ -3,38 +3,27 @@ export { applyEdits, editsBetween, allowedKey, type Edit } from './delta.ts'
 export { assertSafeZip, ZipValidationError, type ZipBounds } from './zip.ts'
 export { redactSensitive, type RedactOptions } from './redact.ts'
 export { PreflightError, PostProviderError, UncertainOutcomeError } from './errors.ts'
+export {
+  RELEASE,
+  VERSION,
+  WIRE_VERSION,
+  STATE_VERSION,
+  PORTABLE_VERSION,
+  PORTABLE_V2,
+  formats,
+  strategies,
+  actions,
+  ticketOf,
+  isActive,
+  bindExecution,
+  supportsImageModel,
+  type Format,
+  type Strategy,
+  type Action,
+} from './lite.ts'
+import { actions, formats, strategies, VERSION, type Action, type Format, type Strategy } from './lite.ts'
 import { z } from 'zod'
 
-// A release can change without requiring a new runner wire protocol.
-export const RELEASE = '0.2.0'
-export const VERSION = 1 as const
-export const WIRE_VERSION = VERSION
-export const STATE_VERSION = 1 as const
-export const PORTABLE_VERSION = 1 as const
-export const PORTABLE_V2 = 2 as const
-export const formats = {
-  idea: '아이디어',
-  plan: '제품 기획',
-  prototype: 'UI·UX',
-  document: '글쓰기',
-  research: '정보 조사',
-  decision: '비교·결정',
-  data: '데이터',
-  code: '개발',
-  image: '이미지',
-  diagram: '다이어그램',
-  slide: '슬라이드',
-} as const
-export type Format = keyof typeof formats
-export const strategies = {
-  varied: '여러 방향',
-  single: '단일 탐색',
-  models: '모델 비교',
-  team: '역할 분담',
-  opposing: '반대 관점',
-  converge: '세부 조정',
-} as const
-export type Strategy = keyof typeof strategies
 export const proposalSchema = z
   .object({
     format: z.enum(Object.keys(formats) as [Format, ...Format[]]),
@@ -46,22 +35,6 @@ export const proposalSchema = z
       (v.strategy === 'single') === (v.angles.length === 1) && new Set(v.angles).size === v.angles.length,
   )
 export type Proposal = z.infer<typeof proposalSchema>
-export const actions = {
-  propose: '탐색 방향 추천',
-  discuss: 'AI에게 질문',
-  new: '새 탐색',
-  refine: '이어서 개선',
-  other: '다른 거',
-  keep: '이것만 유지',
-  rethink: '전제부터 다시',
-  reset: '처음부터 다시',
-  branch: '분기',
-  mix: '조합',
-  implement: '구현',
-  repair: '오류 수정',
-  edit: '직접 편집',
-} as const
-export type Action = keyof typeof actions
 export type Location = 'local' | 'cloud'
 export type Source = { kind: 'local' | 'github'; ref: string }
 export type Via = 'server' | 'runner'
@@ -89,10 +62,18 @@ export type Connection = {
   available: boolean
   models: string[]
   capabilities: Record<CoreCapability, boolean> & Partial<Record<ExtendedCapability, boolean>>
+  modelCapabilities?: Record<string, Partial<Record<Capability, boolean>>>
   pricing?: Record<
     string,
     { input: number; output: number; cachedInput?: number; source?: 'env' | 'catalog' | 'builtin' }
   >
+}
+export type ProbeResult = {
+  id: string
+  available: boolean
+  version?: string
+  status: 'unconfigured' | 'configured' | 'handshake' | 'error'
+  detail?: string
 }
 export interface Options {
   release?: string
@@ -182,6 +163,9 @@ export const publicationSchema = z.object({
 })
 export type Publication = z.infer<typeof publicationSchema>
 export type A11yViolationSummary = { id: string; impact: string; help: string; count: number }
+export const captureStates = ['loading', 'empty', 'error', 'long'] as const
+export type CaptureState = (typeof captureStates)[number]
+export const captureStateSchema = z.enum(captureStates)
 export type Build = {
   publication?: Publication
   buildId: string
@@ -195,6 +179,7 @@ export type Build = {
   previewTruncated?: boolean
   error?: string
   screenshots?: { desktop?: string; mobile?: string }
+  stateScreenshots?: Partial<Record<CaptureState, string>>
   consoleErrors?: string[]
   brokenImages?: string[]
   a11yViolations?: A11yViolationSummary[]
@@ -351,6 +336,9 @@ export type Checkpoint = {
   revision: number
   kind: 'manual' | 'recovery' | 'automatic'
   rounds: number
+  candidates?: number
+  pins?: number
+  decisions?: number
 }
 export type ProjectMatch = {
   id: string
@@ -360,6 +348,23 @@ export type ProjectMatch = {
   candidateId?: string
 }
 
+export type ExplorationPresetConfig = {
+  format?: Format
+  strategy?: Strategy
+  count?: number
+  angles?: string[]
+  pairCriteria?: string[]
+  checkItems?: string[]
+}
+
+export type ExplorationPreset = {
+  id: string
+  name: string
+  config: ExplorationPresetConfig
+  createdAt: string
+  updatedAt: string
+}
+
 export type Project = ProjectInfo & { state: Workspace }
 export type Session = {
   user: { id: string; email: string } | null
@@ -367,8 +372,6 @@ export type Session = {
   canRegister: boolean
   openrouter: boolean
 }
-export const ticketOf = (run: Job) => String(run.payload.ticket ?? '')
-export const isActive = (run: Pick<Job, 'status'>) => run.status === 'queued' || run.status === 'running'
 const id = z.string().min(1).max(100)
 export const safeTextSchema = z.string().refine((s) => !s.includes('\0') && s.isWellFormed())
 export const safePathSchema = z
@@ -535,6 +538,7 @@ export const jobSchema = z.discriminatedUnion('kind', [
     files,
     cloudConsent: z.boolean(),
     checks: z.array(check).max(24).optional(),
+    captureStates: z.array(captureStateSchema).max(4).optional(),
     deletePaths: paths.optional(),
     commands: z
       .object({
@@ -583,31 +587,16 @@ export const jobSchema = z.discriminatedUnion('kind', [
       .max(6),
     urls: z.array(z.url({ protocol: /^https$/ }).max(2048)).max(6),
     search: z.boolean(),
+    imageSize: z
+      .string()
+      .regex(/^\d{2,4}x\d{2,4}$/)
+      .optional(),
     projectFiles: z.object({ source, paths, digest: id }).optional(),
     sourceConsent: z.boolean().optional(),
   }),
 ])
 export type Payload = z.infer<typeof jobSchema>
 export type ExecutionRequest = Extract<Payload, { kind: 'build' | 'apply' }>
-/** The enqueue transaction and client projection must advance the same immutable candidate. */
-export function bindExecution(state: Workspace, request: ExecutionRequest): Workspace | undefined {
-  const binding = request.binding
-  if (!binding || state?.active !== request.explorationId || !Array.isArray(state.rounds)) return
-  const round = state.rounds.find((r) => r?.id === state.active)
-  if (!round || !Array.isArray(round.candidates)) return
-  const candidate = round.candidates.find((c) => c?.id === binding.candidateId)
-  if (!candidate || candidate.rejected || (request.kind === 'apply' && !candidate.buildTicket)) return
-  const next =
-    request.kind === 'build'
-      ? { ...candidate, buildTicket: request.ticket, appliedTicket: undefined }
-      : { ...candidate, appliedTicket: request.ticket }
-  return {
-    ...state,
-    rounds: state.rounds.map((r) =>
-      r === round ? { ...r, candidates: r.candidates.map((c) => (c === candidate ? next : c)) } : r,
-    ),
-  }
-}
 export type Generation = Extract<Payload, { kind: 'generate' }>
 type Identity = 'ticket' | 'route' | 'via' | 'role' | 'angle'
 export type Dispatch = {
@@ -622,6 +611,20 @@ export type RunInput = {
   payload: Payload
   uploads: { name: string; mimeType: string; data: string }[]
 }
+export const presetConfigSchema = z.strictObject({
+  format: z.enum(Object.keys(formats) as [Format, ...Format[]]).optional(),
+  strategy: z.enum(Object.keys(strategies) as [Strategy, ...Strategy[]]).optional(),
+  count: z.number().int().min(1).max(6).optional(),
+  angles: z.array(safeTextSchema.trim().min(1).max(240)).max(6).optional(),
+  pairCriteria: z.array(safeTextSchema.trim().min(1).max(120)).max(12).optional(),
+  checkItems: z.array(safeTextSchema.trim().min(1).max(300)).max(30).optional(),
+})
+
+export const presetInputSchema = z.strictObject({
+  name: safeTextSchema.trim().min(1).max(80),
+  config: presetConfigSchema,
+})
+
 export type RunnerInfo = {
   release?: string
   protocol?: number

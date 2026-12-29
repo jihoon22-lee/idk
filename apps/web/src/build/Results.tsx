@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
@@ -9,9 +9,12 @@ import {
   CircleCheck,
   CircleHelp,
   CircleMinus,
+  Columns2,
   Copy,
+  Filter,
   ImageOff,
   LoaderCircle,
+  Maximize2,
   Monitor,
   Play,
   Search,
@@ -19,13 +22,72 @@ import {
   Smartphone,
   Terminal,
 } from 'lucide-react'
-import { isActive, type Build, type Check as Stage, type Job, type Payload } from '@idk/contracts'
+import {
+  isActive,
+  type Build,
+  type CaptureState,
+  type Check as Stage,
+  type Job,
+  type Payload,
+} from '@idk/contracts'
 import { baseJob, uid } from '@idk/engine'
 import { cancel } from '../api.ts'
-import { classNames, failText, Modal } from '../common.tsx'
+import { Busy, classNames, failText, Modal } from '../common.tsx'
 import { btn, ui } from '../ui/primitives.tsx'
 import type { BuildProps } from '../buildProps.ts'
 import { messages, sourceOf } from './shared.ts'
+
+const ImageWipeCompare = lazy(() =>
+  import('../formats/ImageView.tsx').then((m) => ({ default: m.ImageWipeCompare })),
+)
+
+const STATE_SHOT_LABELS: Record<CaptureState, string> = {
+  loading: '로딩',
+  empty: '빈 상태',
+  error: '오류',
+  long: '긴 텍스트',
+}
+
+type ShotTabKey = 'desktop' | 'mobile' | CaptureState
+
+const LOG_ERROR_RE =
+  /\b(?:error|err!|fail(?:ed|ure)?|exception|fatal|uncaught|typeerror|syntaxerror|referenceerror)\b|실패|오류/i
+
+async function computePixelDiffPercent(leftSrc: string, rightSrc: string): Promise<number | null> {
+  const load = (src: string) =>
+    new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image()
+      img.onload = () => resolve(img)
+      img.onerror = reject
+      img.src = src
+    })
+  try {
+    const [a, b] = await Promise.all([load(leftSrc), load(rightSrc)])
+    const w = Math.min(360, Math.max(1, Math.min(a.naturalWidth || 360, b.naturalWidth || 360)))
+    const h = Math.min(240, Math.max(1, Math.min(a.naturalHeight || 240, b.naturalHeight || 240)))
+    const c1 = document.createElement('canvas')
+    const c2 = document.createElement('canvas')
+    c1.width = c2.width = w
+    c1.height = c2.height = h
+    const ctx1 = c1.getContext('2d')
+    const ctx2 = c2.getContext('2d')
+    if (!ctx1 || !ctx2) return null
+    ctx1.drawImage(a, 0, 0, w, h)
+    ctx2.drawImage(b, 0, 0, w, h)
+    const d1 = ctx1.getImageData(0, 0, w, h).data
+    const d2 = ctx2.getImageData(0, 0, w, h).data
+    let changed = 0
+    const total = w * h
+    for (let i = 0; i < d1.length; i += 4) {
+      const delta =
+        Math.abs(d1[i] - d2[i]) + Math.abs(d1[i + 1] - d2[i + 1]) + Math.abs(d1[i + 2] - d2[i + 2])
+      if (delta > 28) changed++
+    }
+    return Math.round((changed / total) * 1000) / 10
+  } catch {
+    return null
+  }
+}
 
 const labels: Record<string, string> = {
   install: '의존성 준비',
@@ -183,6 +245,7 @@ function impactTone(impact: string) {
 
 export function Results({
   job,
+  previousBuildJob,
   openRun,
   repair,
   onError,
@@ -192,6 +255,7 @@ export function Results({
 }: {
   publication?: ReactNode
   job?: Job
+  previousBuildJob?: Job
   openRun: () => void
   repair: (note: string) => void
   onError: (message: string) => void
@@ -200,8 +264,12 @@ export function Results({
 }) {
   const [stopping, setStopping] = useState(false)
   const [logQuery, setLogQuery] = useState('')
+  const [errorsOnly, setErrorsOnly] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [shotTab, setShotTab] = useState<'desktop' | 'mobile'>('desktop')
+  const [shotTab, setShotTab] = useState<ShotTabKey>('desktop')
+  const [comparingPrev, setComparingPrev] = useState(false)
+  const [diffPercent, setDiffPercent] = useState<number | null>(null)
+  const [lightbox, setLightbox] = useState<{ src: string; label: string } | null>(null)
 
   const rawLogs = job ? job.logs.join('\n') : ''
   const parsedLogLines = useMemo(() => {
@@ -216,9 +284,63 @@ export function Results({
   const logNeedle = logQuery.trim().toLowerCase()
   const visibleLogLines = useMemo(
     () =>
-      logNeedle ? parsedLogLines.filter((l) => l.plain.toLowerCase().includes(logNeedle)) : parsedLogLines,
-    [parsedLogLines, logNeedle],
+      parsedLogLines.filter((l) => {
+        if (errorsOnly && !LOG_ERROR_RE.test(l.plain)) return false
+        if (logNeedle && !l.plain.toLowerCase().includes(logNeedle)) return false
+        return true
+      }),
+    [parsedLogLines, logNeedle, errorsOnly],
   )
+
+  const currentBuild = job?.result?.build
+  const prevBuild = previousBuildJob?.result?.build
+  const desktopShot = safeScreenshot(currentBuild?.screenshots?.desktop)
+  const mobileShot = safeScreenshot(currentBuild?.screenshots?.mobile)
+  const stateShotEntries = useMemo(() => {
+    const map = currentBuild?.stateScreenshots
+    if (!map) return [] as { key: CaptureState; label: string; src: string }[]
+    const out: { key: CaptureState; label: string; src: string }[] = []
+    for (const key of ['loading', 'empty', 'error', 'long'] as const) {
+      const safe = safeScreenshot(map[key])
+      if (safe) out.push({ key, label: STATE_SHOT_LABELS[key], src: safe })
+    }
+    return out
+  }, [currentBuild?.stateScreenshots])
+
+  const availableShots = useMemo(() => {
+    const out: { key: ShotTabKey; label: string; src: string }[] = []
+    if (desktopShot) out.push({ key: 'desktop', label: '데스크톱 1440×900', src: desktopShot })
+    if (mobileShot) out.push({ key: 'mobile', label: '모바일 390×844', src: mobileShot })
+    for (const st of stateShotEntries) {
+      out.push({ key: st.key, label: `상태 · ${st.label}`, src: st.src })
+    }
+    return out
+  }, [desktopShot, mobileShot, stateShotEntries])
+
+  const activeShot = availableShots.find((s) => s.key === shotTab) ?? availableShots[0]
+  const activeShotTab = activeShot?.key ?? 'desktop'
+  const activeShotSrc = activeShot?.src
+
+  const prevMatchingShot = useMemo(() => {
+    if (!prevBuild || !activeShot) return undefined
+    if (activeShot.key === 'desktop') return safeScreenshot(prevBuild.screenshots?.desktop)
+    if (activeShot.key === 'mobile') return safeScreenshot(prevBuild.screenshots?.mobile)
+    return safeScreenshot(prevBuild.stateScreenshots?.[activeShot.key])
+  }, [prevBuild, activeShot])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!activeShotSrc || !prevMatchingShot) {
+      setDiffPercent(null)
+      return
+    }
+    void computePixelDiffPercent(prevMatchingShot, activeShotSrc).then((pct) => {
+      if (!cancelled) setDiffPercent(pct)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [activeShotSrc, prevMatchingShot])
 
   if (!job)
     return (
@@ -233,7 +355,7 @@ export function Results({
       </div>
     )
 
-  const build = job.result?.build
+  const build = currentBuild
   const problem =
     build?.error ||
     job.error ||
@@ -243,12 +365,6 @@ export function Results({
   const brokenImages = build?.brokenImages ?? []
   const a11yViolations = build?.a11yViolations ?? []
   const hasDiagnostics = consoleErrors.length > 0 || brokenImages.length > 0 || a11yViolations.length > 0
-
-  const desktopShot = safeScreenshot(build?.screenshots?.desktop)
-  const mobileShot = safeScreenshot(build?.screenshots?.mobile)
-  const activeShotTab =
-    shotTab === 'desktop' ? (desktopShot ? 'desktop' : 'mobile') : mobileShot ? 'mobile' : 'desktop'
-  const activeShotSrc = activeShotTab === 'desktop' ? desktopShot : mobileShot
 
   const diagnosticParts: string[] = []
   if (failed.length) {
@@ -472,62 +588,124 @@ export function Results({
       )}
 
       {/* Visual verification screenshots */}
-      {(desktopShot || mobileShot) && (
+      {availableShots.length > 0 && (
         <details open className="rounded-md border border-line bg-panel overflow-hidden">
           <summary className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-soft cursor-pointer font-semibold text-[13px] text-ink list-none">
             <span className="inline-flex items-center gap-1.5">
               <Camera size={14} className="text-muted shrink-0" />
               브라우저 캡처
+              {diffPercent !== null && (
+                <span
+                  className={classNames(
+                    ui.pillBase,
+                    diffPercent > 1 ? ui.pillCaution : ui.pillGood,
+                    'text-[11px] py-0 px-1.5 tabular-nums',
+                  )}
+                >
+                  이전 빌드 대비 픽셀 차이 {diffPercent.toFixed(1)}%
+                </span>
+              )}
             </span>
-            <span className="text-xs font-normal text-muted">
-              {desktopShot && mobileShot
-                ? '1440×900 · 390×844'
-                : desktopShot
-                  ? '1440×900 데스크톱'
-                  : '390×844 모바일'}
-            </span>
+            <span className="text-xs font-normal text-muted">{availableShots.length}개 캡처</span>
           </summary>
           <div className="p-3 flex flex-col gap-3 border-t border-line">
-            {desktopShot && mobileShot && (
-              <div className={ui.segTrack + ' self-start'} role="group" aria-label="브라우저 캡처 화면 선택">
-                <button
-                  type="button"
-                  className={ui.segItem + ' min-h-7 px-2.5 text-xs'}
-                  aria-pressed={activeShotTab === 'desktop'}
-                  onClick={() => setShotTab('desktop')}
-                >
-                  <Monitor size={13} />
-                  데스크톱 1440×900
-                </button>
-                <button
-                  type="button"
-                  className={ui.segItem + ' min-h-7 px-2.5 text-xs'}
-                  aria-pressed={activeShotTab === 'mobile'}
-                  onClick={() => setShotTab('mobile')}
-                >
-                  <Smartphone size={13} />
-                  모바일 390×844
-                </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {availableShots.length > 1 && (
+                <div className={ui.segTrack + ' flex-wrap'} role="group" aria-label="브라우저 캡처 화면 선택">
+                  {availableShots.map((shot) => (
+                    <button
+                      key={shot.key}
+                      type="button"
+                      className={ui.segItem + ' min-h-7 px-2.5 text-xs'}
+                      aria-pressed={activeShotTab === shot.key}
+                      onClick={() => setShotTab(shot.key)}
+                    >
+                      {shot.key === 'desktop' && <Monitor size={13} />}
+                      {shot.key === 'mobile' && <Smartphone size={13} />}
+                      {shot.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center gap-1.5 ml-auto">
+                {prevMatchingShot && activeShotSrc && (
+                  <button
+                    type="button"
+                    aria-pressed={comparingPrev}
+                    className={btn(
+                      'secondary',
+                      'sm',
+                      'min-h-7 px-2 text-xs aria-pressed:border-accent aria-pressed:bg-accent-soft aria-pressed:text-link',
+                    )}
+                    onClick={() => setComparingPrev((v) => !v)}
+                  >
+                    <Columns2 size={13} />
+                    이전 빌드 비교
+                  </button>
+                )}
+                {activeShotSrc && (
+                  <button
+                    type="button"
+                    className={btn('secondary', 'sm', 'min-h-7 px-2 text-xs')}
+                    onClick={() =>
+                      setLightbox({
+                        src: activeShotSrc,
+                        label: activeShot?.label ?? '브라우저 캡처',
+                      })
+                    }
+                  >
+                    <Maximize2 size={13} />
+                    확대
+                  </button>
+                )}
               </div>
-            )}
+            </div>
             {activeShotSrc && (
               <div className="rounded-sm border border-line bg-soft p-2 flex items-center justify-center overflow-hidden">
-                <img
-                  src={activeShotSrc}
-                  alt={
-                    activeShotTab === 'desktop'
-                      ? '브라우저 캡처 · 데스크톱 1440×900'
-                      : '브라우저 캡처 · 모바일 390×844'
+                <button
+                  type="button"
+                  className="p-0 border-0 bg-transparent cursor-zoom-in rounded-xs focus-visible:outline-2 focus-visible:outline-accent"
+                  aria-label={`브라우저 캡처 확대 · ${activeShot?.label ?? ''}`}
+                  onClick={() =>
+                    setLightbox({
+                      src: activeShotSrc,
+                      label: activeShot?.label ?? '브라우저 캡처',
+                    })
                   }
-                  className={classNames(
-                    'block max-h-[380px] rounded-xs border border-line bg-white object-contain',
-                    activeShotTab === 'mobile' ? 'max-w-[260px]' : 'max-w-full',
-                  )}
-                />
+                >
+                  <img
+                    src={activeShotSrc}
+                    alt={`브라우저 캡처 · ${activeShot?.label ?? ''}`}
+                    className={classNames(
+                      'block max-h-[380px] rounded-xs border border-line bg-white object-contain',
+                      activeShotTab === 'mobile' ? 'max-w-[260px]' : 'max-w-full',
+                    )}
+                  />
+                </button>
               </div>
             )}
           </div>
         </details>
+      )}
+      {comparingPrev && prevMatchingShot && activeShotSrc && (
+        <Suspense fallback={<Busy text="비교 도구를 불러오는 중…" />}>
+          <ImageWipeCompare
+            left={{ label: '이전 빌드', title: '이전 캡처', src: prevMatchingShot }}
+            right={{ label: '현재 빌드', title: activeShot?.label ?? '현재 캡처', src: activeShotSrc }}
+            close={() => setComparingPrev(false)}
+          />
+        </Suspense>
+      )}
+      {lightbox && (
+        <Modal title={`브라우저 캡처 · ${lightbox.label}`} wide close={() => setLightbox(null)}>
+          <div className="flex items-center justify-center overflow-auto rounded-md border border-line bg-soft p-3 max-h-[75dvh]">
+            <img
+              src={lightbox.src}
+              alt={`브라우저 캡처 확대 · ${lightbox.label}`}
+              className="block max-w-full max-h-[70dvh] rounded-xs border border-line bg-white object-contain"
+            />
+          </div>
+        </Modal>
       )}
 
       {build && (
@@ -575,7 +753,20 @@ export function Results({
                   className="flex-1 min-w-0 bg-transparent text-xs text-ink placeholder:text-muted/80"
                 />
               </label>
-              {logNeedle && (
+              <button
+                type="button"
+                aria-pressed={errorsOnly}
+                className={btn(
+                  'secondary',
+                  'sm',
+                  'min-h-7 px-2 text-xs aria-pressed:border-error aria-pressed:bg-error-bg aria-pressed:text-error',
+                )}
+                onClick={() => setErrorsOnly((v) => !v)}
+              >
+                <Filter size={12} />
+                오류만
+              </button>
+              {(logNeedle || errorsOnly) && (
                 <span className="text-xs text-muted tabular-nums">
                   {visibleLogLines.length}/{parsedLogLines.length}줄
                 </span>
@@ -732,7 +923,7 @@ export function ApplyDialog({
           </button>
           <button
             type="button"
-            className={btn('primary', 'sm', 'primary')}
+            className={btn('primary', 'sm')}
             disabled={!confirmed || busy || !selection.length}
             onClick={() => void apply()}
           >

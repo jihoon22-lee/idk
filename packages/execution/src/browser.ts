@@ -8,9 +8,12 @@ import type {
   A11yViolationSummary,
   BrowserAuditResult,
   BrowserCheck,
+  CaptureState,
   Check,
   ExecutionOptions,
 } from './types.ts'
+
+const VALID_CAPTURE_STATES = new Set<CaptureState>(['loading', 'empty', 'error', 'long'])
 
 const MAX_CONSOLE_ERRORS = 200
 const MAX_CONSOLE_ERROR_CHARS = 1800
@@ -294,20 +297,19 @@ async function runOptionalAxe(frame: Frame, log?: (line: string) => void): Promi
   try {
     await frame.addScriptTag({ content: source })
     return await frame.evaluate(async () => {
-      const axe = (
-        globalThis as unknown as {
-          axe?: {
-            run: (
-              context: Document,
-              options: { preload: boolean; iframes: boolean },
-            ) => Promise<{
-              violations: { id: string; impact?: string | null; help?: string; nodes: unknown[] }[]
-            }>
-          }
+      const g = globalThis as unknown as {
+        document: unknown
+        axe?: {
+          run: (
+            context: unknown,
+            options: { preload: boolean; iframes: boolean },
+          ) => Promise<{
+            violations: { id: string; impact?: string | null; help?: string; nodes: unknown[] }[]
+          }>
         }
-      ).axe
-      if (!axe) return []
-      const res = await axe.run(document, { preload: false, iframes: false })
+      }
+      if (!g.axe) return []
+      const res = await g.axe.run(g.document, { preload: false, iframes: false })
       return res.violations.map((v) => ({
         id: v.id,
         impact: v.impact || 'moderate',
@@ -340,6 +342,7 @@ export async function browserAudit(
   checks: BrowserCheck[],
   opts: ExecutionOptions,
   preferred?: string,
+  captureStates?: CaptureState[],
 ): Promise<BrowserAuditResult> {
   opts.signal.throwIfAborted()
   const file = browserCommand(preferred)
@@ -353,8 +356,12 @@ export async function browserAudit(
         },
       ],
     }
+  const requestedStates = [
+    ...new Set((captureStates ?? []).filter((st): st is CaptureState => VALID_CAPTURE_STATES.has(st))),
+  ].slice(0, 4)
   const result: Check[] = []
   const screenshots: { desktop?: string; mobile?: string } = {}
+  const stateScreenshots: Partial<Record<CaptureState, string>> = {}
   const consoleErrors: string[] = []
   const brokenImages: string[] = []
   const a11yMap = new Map<string, A11yViolationSummary>()
@@ -364,6 +371,7 @@ export async function browserAudit(
     )
     const out: BrowserAuditResult = { checks: finalChecks }
     if (screenshots.desktop || screenshots.mobile) out.screenshots = screenshots
+    if (Object.keys(stateScreenshots).length) out.stateScreenshots = stateScreenshots
     if (consoleErrors.length) out.consoleErrors = consoleErrors
     if (brokenImages.length) out.brokenImages = brokenImages
     if (a11yViolations.length) out.a11yViolations = a11yViolations
@@ -397,232 +405,363 @@ export async function browserAudit(
     })
     signal.throwIfAborted()
     const assertionTimeout = Math.max(400, Math.min(3500, Math.floor(10_000 / Math.max(1, checks.length))))
-    for (const vp of VIEWPORTS) {
-      const { width, height } = vp
-      const name = 'browser ' + width + '×' + height
-      const context = await browser.newContext({
-        viewport: { width, height },
-        serviceWorkers: 'block',
-        acceptDownloads: false,
-        permissions: [],
-        offline: true,
-      })
-      const viewportPageErrors: string[] = []
-      const viewportConsoleErrors: string[] = []
-      try {
-        await context.route('**/*', (route) => route.abort())
-        await context.routeWebSocket('**/*', (socket) => socket.close())
-        const page = await context.newPage()
-        page.on('pageerror', (err) => {
-          const msg = cleanText(err?.message || String(err || 'Uncaught error'), MAX_CONSOLE_ERROR_CHARS)
-          if (!msg) return
-          viewportPageErrors.push(msg)
-          addUnique(consoleErrors, msg, MAX_CONSOLE_ERRORS)
+    type ViewportOutcome = {
+      key: (typeof VIEWPORTS)[number]['key']
+      check: Check
+      extraChecks: Check[]
+      screenshot?: string
+      stateShots?: Partial<Record<CaptureState, string>>
+      consoleErrors: string[]
+      brokenImages: string[]
+      a11y: A11yViolationSummary[]
+    }
+    const activeBrowser = browser
+    const outcomes: ViewportOutcome[] = await Promise.all(
+      VIEWPORTS.map(async (vp): Promise<ViewportOutcome> => {
+        const { width, height } = vp
+        const name = 'browser ' + width + '×' + height
+        const context = await activeBrowser.newContext({
+          viewport: { width, height },
+          serviceWorkers: 'block',
+          acceptDownloads: false,
+          permissions: [],
+          offline: true,
         })
-        page.on('console', (msg) => {
-          if (msg.type() !== 'error') return
-          const text = cleanText(msg.text() || 'Console error', MAX_CONSOLE_ERROR_CHARS)
-          if (!text) return
-          viewportConsoleErrors.push(text)
-          addUnique(consoleErrors, text, MAX_CONSOLE_ERRORS)
-        })
-        page.setDefaultTimeout(6500)
-        const origin = 'https://preview.invalid/'
-        await page.route(
-          origin,
-          (route) =>
-            route.fulfill({
-              status: 200,
-              contentType: 'text/html',
-              body: '<style>html,body,iframe{margin:0;border:0;display:block;width:100%;height:100%}</style><iframe sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe>',
-            }),
-          { times: 1 },
-        )
-        await page.goto(origin)
-        const el = await page.locator('iframe').elementHandle()
-        if (!el) throw new Error('No preview iframe')
-        await el.evaluate((element, markup) => {
-          ;(element as HTMLIFrameElement).srcdoc = markup
-        }, doc)
-        const frame = await el.contentFrame()
-        if (!frame) throw new Error('No preview frame')
-        await frame.waitForFunction(
-          () =>
-            location.href === 'about:srcdoc' &&
-            document.readyState === 'complete' &&
-            !!document.body &&
-            (document.body.innerText.trim() !== '' ||
-              document.body.querySelector('svg,img,canvas,input,button,textarea,video')),
-        )
+        const viewportPageErrors: string[] = []
+        const viewportConsoleErrors: string[] = []
+        const viewportAllErrors: string[] = []
+        const viewportBroken: string[] = []
+        const viewportA11yMap = new Map<string, A11yViolationSummary>()
+        let screenshot: string | undefined
+        const stateShots: Partial<Record<CaptureState, string>> = {}
+        const extraChecks: Check[] = []
+        try {
+          await context.route('**/*', (route) => route.abort())
+          await context.routeWebSocket('**/*', (socket) => socket.close())
+          const page = await context.newPage()
+          page.on('pageerror', (err) => {
+            const msg = cleanText(err?.message || String(err || 'Uncaught error'), MAX_CONSOLE_ERROR_CHARS)
+            if (!msg) return
+            viewportPageErrors.push(msg)
+            addUnique(viewportAllErrors, msg, MAX_CONSOLE_ERRORS)
+          })
+          page.on('console', (msg) => {
+            if (msg.type() !== 'error') return
+            const text = cleanText(msg.text() || 'Console error', MAX_CONSOLE_ERROR_CHARS)
+            if (!text) return
+            viewportConsoleErrors.push(text)
+            addUnique(viewportAllErrors, text, MAX_CONSOLE_ERRORS)
+          })
+          page.setDefaultTimeout(6500)
+          const origin = 'https://preview.invalid/'
+          await page.route(
+            origin,
+            (route) =>
+              route.fulfill({
+                status: 200,
+                contentType: 'text/html',
+                body: '<style>html,body,iframe{margin:0;border:0;display:block;width:100%;height:100%}</style><iframe sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe>',
+              }),
+            { times: 1 },
+          )
+          await page.goto(origin)
+          const el = await page.locator('iframe').elementHandle()
+          if (!el) throw new Error('No preview iframe')
+          await el.evaluate((element, markup) => {
+            ;(element as unknown as { srcdoc: string }).srcdoc = markup
+          }, doc)
+          const frame = await el.contentFrame()
+          if (!frame) throw new Error('No preview frame')
+          await frame.waitForFunction(() => {
+            const g = globalThis as unknown as {
+              location: { href: string }
+              document: {
+                readyState: string
+                body?: { innerText: string; querySelector: (s: string) => unknown }
+              }
+            }
+            return (
+              g.location.href === 'about:srcdoc' &&
+              g.document.readyState === 'complete' &&
+              !!g.document.body &&
+              // biome-ignore lint/performance/useDomNodeTextContent: innerText excludes hidden CSS text for visible render readiness
+              (g.document.body.innerText.trim() !== '' ||
+                g.document.body.querySelector('svg,img,canvas,input,button,textarea,video'))
+            )
+          })
 
-        const assertionFailures: string[] = []
-        for (const assertion of checks) {
-          let foundVisible = false
-          try {
-            const item = frame.locator('css=' + assertion.selector).first()
-            await item.waitFor({ state: 'visible', timeout: assertionTimeout })
-            foundVisible = true
-          } catch {
-            if (signal.aborted) throw new Error('Browser interrupted')
-            const state = await frame
-              .evaluate((selector) => {
-                try {
-                  return document.querySelector(selector) ? 'hidden' : 'missing'
-                } catch {
-                  return 'invalid'
-                }
-              }, assertion.selector)
-              .catch(() => 'missing')
-            const sel = cleanText(assertion.selector, 200)
-            if (state === 'invalid') assertionFailures.push(`Invalid selector: ${sel}`)
-            else if (state === 'hidden') assertionFailures.push(`Element not visible: ${sel}`)
-            else assertionFailures.push(`Missing element: ${sel}`)
-          }
-          if (foundVisible && assertion.text) {
+          const assertionFailures: string[] = []
+          for (const assertion of checks) {
+            let foundVisible = false
             try {
-              await frame.waitForFunction(
-                ({ selector, text }) => {
-                  const expected = text.replace(/\s+/g, ' ').trim()
-                  const nodes = Array.from(document.querySelectorAll(selector))
-                  return nodes.some((node) => {
-                    const raw = node instanceof HTMLElement ? node.innerText : (node.textContent ?? '')
-                    return (
-                      raw.includes(text) ||
-                      (expected !== '' && raw.replace(/\s+/g, ' ').trim().includes(expected))
-                    )
-                  })
-                },
-                { selector: assertion.selector, text: assertion.text },
-                { timeout: assertionTimeout },
-              )
+              const item = frame.locator('css=' + assertion.selector).first()
+              await item.waitFor({ state: 'visible', timeout: assertionTimeout })
+              foundVisible = true
             } catch {
               if (signal.aborted) throw new Error('Browser interrupted')
-              const actual = await frame
+              const state = await frame
                 .evaluate((selector) => {
-                  const node = document.querySelector(selector)
-                  return ((node instanceof HTMLElement ? node.innerText : node?.textContent) ?? '')
-                    .replace(/\s+/g, ' ')
-                    .trim()
-                    .slice(0, 100)
+                  const doc = (
+                    globalThis as unknown as { document: { querySelector: (s: string) => unknown } }
+                  ).document
+                  try {
+                    return doc.querySelector(selector) ? 'hidden' : 'missing'
+                  } catch {
+                    return 'invalid'
+                  }
                 }, assertion.selector)
-                .catch(() => '')
+                .catch(() => 'missing')
               const sel = cleanText(assertion.selector, 200)
-              const exp = cleanText(assertion.text, 120)
-              assertionFailures.push(
-                `Text mismatch at ${sel}: expected "${exp}"` +
-                  (actual ? ` (got "${cleanText(actual, 80)}")` : ''),
-              )
+              if (state === 'invalid') assertionFailures.push(`Invalid selector: ${sel}`)
+              else if (state === 'hidden') assertionFailures.push(`Element not visible: ${sel}`)
+              else assertionFailures.push(`Missing element: ${sel}`)
+            }
+            if (foundVisible && assertion.text) {
+              try {
+                await frame.waitForFunction(
+                  ({ selector, text }) => {
+                    const g = globalThis as unknown as {
+                      document: { querySelectorAll: (s: string) => Iterable<unknown> }
+                      HTMLElement?: new () => { innerText: string }
+                    }
+                    const expected = text.replace(/\s+/g, ' ').trim()
+                    const nodes = Array.from(g.document.querySelectorAll(selector))
+                    return nodes.some((node) => {
+                      const elem = node as { innerText?: string; textContent?: string | null }
+                      const isEl = Boolean(g.HTMLElement && node instanceof g.HTMLElement)
+                      // biome-ignore lint/performance/useDomNodeTextContent: innerText verifies user-visible text rather than hidden DOM nodes
+                      const raw = (isEl ? elem.innerText : elem.textContent) ?? ''
+                      return (
+                        raw.includes(text) ||
+                        (expected !== '' && raw.replace(/\s+/g, ' ').trim().includes(expected))
+                      )
+                    })
+                  },
+                  { selector: assertion.selector, text: assertion.text },
+                  { timeout: assertionTimeout },
+                )
+              } catch {
+                if (signal.aborted) throw new Error('Browser interrupted')
+                const actual = await frame
+                  .evaluate((selector) => {
+                    const g = globalThis as unknown as {
+                      document: {
+                        querySelector: (
+                          s: string,
+                        ) => { innerText?: string; textContent?: string | null } | null
+                      }
+                      HTMLElement?: new () => { innerText: string }
+                    }
+                    const node = g.document.querySelector(selector)
+                    const isEl = Boolean(g.HTMLElement && node instanceof g.HTMLElement)
+                    // biome-ignore lint/performance/useDomNodeTextContent: innerText captures user-visible mismatch text for diagnostics
+                    const text = (isEl ? node?.innerText : node?.textContent) ?? ''
+                    return text.replace(/\s+/g, ' ').trim().slice(0, 100)
+                  }, assertion.selector)
+                  .catch(() => '')
+                const sel = cleanText(assertion.selector, 200)
+                const exp = cleanText(assertion.text, 120)
+                assertionFailures.push(
+                  `Text mismatch at ${sel}: expected "${exp}"` +
+                    (actual ? ` (got "${cleanText(actual, 80)}")` : ''),
+                )
+              }
             }
           }
-        }
 
-        const overflows = await frame.evaluate(
-          () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
-        )
+          const overflows = await frame.evaluate(() => {
+            const de = (
+              globalThis as unknown as {
+                document: { documentElement: { scrollWidth: number; clientWidth: number } }
+              }
+            ).document.documentElement
+            return de.scrollWidth > de.clientWidth + 1
+          })
 
-        const rawBroken = await detectBrokenImages(frame).catch(() => [] as string[])
-        const viewportBroken: string[] = []
-        for (const item of rawBroken) {
-          const safe = cleanText(item, MAX_BROKEN_IMAGE_CHARS)
-          if (!safe) continue
-          viewportBroken.push(safe)
-          addUnique(brokenImages, safe, MAX_BROKEN_IMAGES)
-        }
+          const rawBroken = await detectBrokenImages(frame).catch(() => [] as string[])
+          for (const item of rawBroken) {
+            const safe = cleanText(item, MAX_BROKEN_IMAGE_CHARS)
+            if (!safe) continue
+            addUnique(viewportBroken, safe, MAX_BROKEN_IMAGES)
+          }
 
-        try {
-          const buf = await page.screenshot({ type: 'jpeg', quality: 62, fullPage: false })
-          if (buf.length > 0 && buf.length <= MAX_SCREENSHOT_BYTES) {
-            screenshots[vp.key] = 'data:image/jpeg;base64,' + buf.toString('base64')
+          try {
+            const buf = await page.screenshot({ type: 'jpeg', quality: 62, fullPage: false })
+            if (buf.length > 0 && buf.length <= MAX_SCREENSHOT_BYTES) {
+              screenshot = 'data:image/jpeg;base64,' + buf.toString('base64')
+            }
+          } catch {
+            // Best-effort screenshot capture must not fail verification.
+          }
+
+          if (vp.key === 'desktop' && requestedStates.length) {
+            for (const st of requestedStates) {
+              if (signal.aborted) break
+              const errsBefore = viewportPageErrors.length
+              try {
+                await frame.evaluate((targetState) => {
+                  ;(
+                    globalThis as unknown as {
+                      window: { postMessage: (msg: unknown, targetOrigin: string) => void }
+                    }
+                  ).window.postMessage({ type: 'idk:state', state: targetState }, '*')
+                }, st)
+                await page.waitForTimeout(220)
+                const stateOverflows = await frame.evaluate(() => {
+                  const de = (
+                    globalThis as unknown as {
+                      document: { documentElement: { scrollWidth: number; clientWidth: number } }
+                    }
+                  ).document.documentElement
+                  return de.scrollWidth > de.clientWidth + 1
+                })
+                const stateBuf = await page.screenshot({ type: 'jpeg', quality: 56, fullPage: false })
+                if (stateBuf.length > 0 && stateBuf.length <= MAX_SCREENSHOT_BYTES) {
+                  stateShots[st] = 'data:image/jpeg;base64,' + stateBuf.toString('base64')
+                }
+                const newErrs = viewportPageErrors.length - errsBefore
+                const stateProblems: string[] = []
+                if (newErrs > 0) stateProblems.push(`JavaScript errors (${newErrs})`)
+                if (stateOverflows) stateProblems.push('Horizontal overflow')
+                extraChecks.push({
+                  name: `browser state:${st}`,
+                  status: stateProblems.length ? 'failed' : 'passed',
+                  detail: stateProblems.length
+                    ? stateProblems.join(' · ')
+                    : `Captured ${st} state at ${width}×${height}`,
+                })
+              } catch {
+                if (signal.aborted) throw new Error('Browser interrupted')
+                extraChecks.push({
+                  name: `browser state:${st}`,
+                  status: 'unknown',
+                  detail: `Could not capture ${st} state`,
+                })
+              }
+            }
+            // Restore default state before accessibility inspection so baseline audit matches default view.
+            await frame
+              .evaluate(() => {
+                ;(
+                  globalThis as unknown as {
+                    window: { postMessage: (msg: unknown, targetOrigin: string) => void }
+                  }
+                ).window.postMessage({ type: 'idk:state', state: 'default' }, '*')
+              })
+              .catch(() => {})
+            await page.waitForTimeout(80).catch(() => {})
+          }
+
+          const domViolations = await runDomA11yAudit(frame).catch(() => [] as A11yViolationSummary[])
+          for (const v of domViolations) mergeViolation(viewportA11yMap, v)
+          const axeViolations = await runOptionalAxe(frame, opts.onLog)
+          for (const v of axeViolations) mergeViolation(viewportA11yMap, v)
+          const viewportA11y = [...viewportA11yMap.values()].sort(
+            (a, b) =>
+              (IMPACT_ORDER[a.impact] ?? 9) - (IMPACT_ORDER[b.impact] ?? 9) || a.id.localeCompare(b.id),
+          )
+
+          const failures: string[] = []
+          if (viewportPageErrors.length) {
+            failures.push(
+              `JavaScript errors (${viewportPageErrors.length}): ${cleanText(viewportPageErrors[0], 200)}`,
+            )
+          }
+          if (assertionFailures.length) {
+            failures.push(
+              assertionFailures.slice(0, 3).join('; ') +
+                (assertionFailures.length > 3 ? ` (+${assertionFailures.length - 3} more)` : ''),
+            )
+          }
+          if (viewportBroken.length) {
+            failures.push(`Broken images (${viewportBroken.length}): ${cleanText(viewportBroken[0], 160)}`)
+          }
+          if (overflows) failures.push('Horizontal overflow')
+
+          const notes: string[] = []
+          if (viewportConsoleErrors.length) {
+            notes.push(
+              `console errors (${viewportConsoleErrors.length}): ${cleanText(viewportConsoleErrors[0], 160)}`,
+            )
+          }
+          if (viewportA11y.length) {
+            notes.push(
+              `${viewportA11y.length} a11y issues (${viewportA11y
+                .slice(0, 3)
+                .map((v) => v.id)
+                .join(', ')})`,
+            )
+          }
+
+          const check: Check = failures.length
+            ? {
+                name,
+                status: 'failed',
+                detail: cleanText([...failures, ...notes].join(' · '), 1200),
+              }
+            : {
+                name,
+                status: 'passed',
+                detail: cleanText(
+                  [
+                    'Rendered in Chromium',
+                    'no horizontal overflow',
+                    checks.length + ' element assertions',
+                    ...notes,
+                  ].join(' · '),
+                  1200,
+                ),
+              }
+          return {
+            key: vp.key,
+            check,
+            extraChecks,
+            screenshot,
+            stateShots: Object.keys(stateShots).length ? stateShots : undefined,
+            consoleErrors: viewportAllErrors,
+            brokenImages: viewportBroken,
+            a11y: viewportA11y,
           }
         } catch {
-          // Best-effort screenshot capture must not fail verification.
-        }
-
-        const viewportA11yMap = new Map<string, A11yViolationSummary>()
-        const domViolations = await runDomA11yAudit(frame).catch(() => [] as A11yViolationSummary[])
-        for (const v of domViolations) {
-          mergeViolation(viewportA11yMap, v)
-          mergeViolation(a11yMap, v)
-        }
-        const axeViolations = await runOptionalAxe(frame, opts.onLog)
-        for (const v of axeViolations) {
-          mergeViolation(viewportA11yMap, v)
-          mergeViolation(a11yMap, v)
-        }
-        const viewportA11y = [...viewportA11yMap.values()].sort(
-          (a, b) => (IMPACT_ORDER[a.impact] ?? 9) - (IMPACT_ORDER[b.impact] ?? 9) || a.id.localeCompare(b.id),
-        )
-
-        const failures: string[] = []
-        if (viewportPageErrors.length) {
-          failures.push(
-            `JavaScript errors (${viewportPageErrors.length}): ${cleanText(viewportPageErrors[0], 200)}`,
-          )
-        }
-        if (assertionFailures.length) {
-          failures.push(
-            assertionFailures.slice(0, 3).join('; ') +
-              (assertionFailures.length > 3 ? ` (+${assertionFailures.length - 3} more)` : ''),
-          )
-        }
-        if (viewportBroken.length) {
-          failures.push(`Broken images (${viewportBroken.length}): ${cleanText(viewportBroken[0], 160)}`)
-        }
-        if (overflows) failures.push('Horizontal overflow')
-
-        const notes: string[] = []
-        if (viewportConsoleErrors.length) {
-          notes.push(
-            `console errors (${viewportConsoleErrors.length}): ${cleanText(viewportConsoleErrors[0], 160)}`,
-          )
-        }
-        if (viewportA11y.length) {
-          notes.push(
-            `${viewportA11y.length} a11y issues (${viewportA11y
-              .slice(0, 3)
-              .map((v) => v.id)
-              .join(', ')})`,
-          )
-        }
-
-        if (failures.length) {
-          result.push({
-            name,
-            status: 'failed',
-            detail: cleanText([...failures, ...notes].join(' · '), 1200),
-          })
-        } else {
-          result.push({
-            name,
-            status: 'passed',
-            detail: cleanText(
-              [
-                'Rendered in Chromium',
-                'no horizontal overflow',
-                checks.length + ' element assertions',
-                ...notes,
-              ].join(' · '),
-              1200,
-            ),
-          })
-        }
-      } catch {
-        if (signal.aborted) throw new Error('Browser interrupted')
-        const detail = viewportPageErrors.length
-          ? cleanText(
-              `Render failed · JavaScript errors (${viewportPageErrors.length}): ${cleanText(viewportPageErrors[0], 240)}`,
-              1200,
-            )
-          : viewportConsoleErrors.length
+          if (signal.aborted) throw new Error('Browser interrupted')
+          const detail = viewportPageErrors.length
             ? cleanText(
-                `Render failed · console errors (${viewportConsoleErrors.length}): ${cleanText(viewportConsoleErrors[0], 240)}`,
+                `Render failed · JavaScript errors (${viewportPageErrors.length}): ${cleanText(viewportPageErrors[0], 240)}`,
                 1200,
               )
-            : 'Render failed or expected visible elements were missing'
-        result.push({ name, status: 'failed', detail })
-      } finally {
-        await context.close().catch(() => {})
+            : viewportConsoleErrors.length
+              ? cleanText(
+                  `Render failed · console errors (${viewportConsoleErrors.length}): ${cleanText(viewportConsoleErrors[0], 240)}`,
+                  1200,
+                )
+              : 'Render failed or expected visible elements were missing'
+          return {
+            key: vp.key,
+            check: { name, status: 'failed', detail },
+            extraChecks,
+            screenshot,
+            stateShots: Object.keys(stateShots).length ? stateShots : undefined,
+            consoleErrors: viewportAllErrors,
+            brokenImages: viewportBroken,
+            a11y: [...viewportA11yMap.values()],
+          }
+        } finally {
+          await context.close().catch(() => {})
+        }
+      }),
+    )
+    for (const outcome of outcomes) {
+      result.push(outcome.check)
+      if (outcome.extraChecks.length) result.push(...outcome.extraChecks)
+      if (outcome.screenshot) screenshots[outcome.key] = outcome.screenshot
+      if (outcome.stateShots) {
+        for (const [k, v] of Object.entries(outcome.stateShots)) {
+          if (v) stateScreenshots[k as CaptureState] = v
+        }
       }
+      for (const err of outcome.consoleErrors) addUnique(consoleErrors, err, MAX_CONSOLE_ERRORS)
+      for (const img of outcome.brokenImages) addUnique(brokenImages, img, MAX_BROKEN_IMAGES)
+      for (const v of outcome.a11y) mergeViolation(a11yMap, v)
     }
     return buildOutput(result)
   } catch {

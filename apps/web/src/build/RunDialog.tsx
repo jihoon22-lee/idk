@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Cloud, Laptop, Play, LoaderCircle, SlidersHorizontal, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { baseJob, uid } from '@idk/engine'
-import type { BuildPayload, Job, Location, Via } from '@idk/contracts'
+import type { BuildPayload, CaptureState, Job, Location, Via } from '@idk/contracts'
 import { buildBrowserChecks, type BuildProps } from '../buildProps.ts'
 import { failText, Modal } from '../common.tsx'
 import { btn, ui } from '../ui/primitives.tsx'
@@ -49,6 +49,11 @@ export default function RunDialog({
   const [previewChecks, setPreviewChecks] = useState(() =>
     buildBrowserChecks(artifact, state.pins, cached?.checks),
   )
+  const [captureStates, setCaptureStates] = useState<CaptureState[]>(() => cached?.captureStates ?? [])
+
+  function toggleCaptureState(st: CaptureState) {
+    setCaptureStates((prev) => (prev.includes(st) ? prev.filter((x) => x !== st) : [...prev, st]))
+  }
 
   const scheduledDeletes = useMemo(
     () => [
@@ -97,6 +102,7 @@ export default function RunDialog({
         cloudConsent: location === 'cloud' && cloudConsent,
         commands,
         checks,
+        captureStates: captureStates.length ? captureStates : undefined,
         deletePaths,
       }
       await onRun(request)
@@ -365,6 +371,38 @@ export default function RunDialog({
                 검사 추가
               </button>
             </div>
+            <div className="mt-2 border-t border-line pt-2.5">
+              <strong className="block text-xs font-semibold text-ink mb-1.5">
+                상태별 브라우저 검증 캡처 (선택)
+              </strong>
+              <p className="m-0 mb-2 text-[11px] text-muted break-keep">
+                선택한 상태를 미리보기에 전송해 오류·넘침을 확인하고 스크린샷을 함께 기록합니다.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {(
+                  [
+                    ['loading', '로딩 (loading)'],
+                    ['empty', '빈 상태 (empty)'],
+                    ['error', '오류 (error)'],
+                    ['long', '긴 텍스트 (long)'],
+                  ] as const
+                ).map(([st, label]) => (
+                  <label
+                    key={st}
+                    className="inline-flex items-center gap-1.5 rounded-sm border border-line bg-soft px-2.5 py-1.5 text-xs font-medium text-ink cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      className="h-3.5 w-3.5 accent-accent cursor-pointer"
+                      disabled={busy}
+                      checked={captureStates.includes(st)}
+                      onChange={() => toggleCaptureState(st)}
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </div>
           </div>
         </details>
         {location === 'cloud' && (
@@ -392,7 +430,7 @@ export default function RunDialog({
             취소
           </button>
           <button
-            className={btn('primary', 'sm', 'primary')}
+            className={btn('primary', 'sm')}
             type="button"
             onClick={() => void submit()}
             disabled={busy || unavailable || (location === 'cloud' && !cloudConsent)}

@@ -11,8 +11,15 @@ export type Piece = { candidateId: string; text: string }
 export type CodePiece = { candidateId: string; path: string; content: string }
 export type HtmlSection = { id: string; label: string; html: string; tag: string }
 export type SlidePiece = { candidateId: string; slide: SlideItem }
+export type DiagramBlock = {
+  id: string
+  label: string
+  kind: 'header' | 'subgraph' | 'section' | 'block'
+  code: string
+}
 export const bodyLimit = 300_000
 export const fileSizeLimit = 1_500_000
+const diagramLimit = 200_000
 const maxFiles = 180
 const maxSlides = 60
 const maxParents = 100
@@ -109,6 +116,7 @@ function checkSentencePinsInText(pins: Constraint[], haystacks: string[]) {
 }
 
 function checkElementPinsInFiles(pins: Constraint[], files: Record<string, string>, requireHtml: boolean) {
+  const parsedDocs = new Map<string, ReturnType<typeof parseDocument>>()
   for (const pin of pins) {
     if (!pin.element) continue
     const file = pin.element.file
@@ -119,7 +127,11 @@ function checkElementPinsInFiles(pins: Constraint[], files: Record<string, strin
     }
     const selector = pin.element.selector.trim()
     if (!selector) continue
-    const doc = parseDocument(files[file], { recognizeSelfClosing: true, lowerCaseAttributeNames: false })
+    let doc = parsedDocs.get(file)
+    if (!doc) {
+      doc = parseDocument(files[file], { recognizeSelfClosing: true, lowerCaseAttributeNames: false })
+      parsedDocs.set(file, doc)
+    }
     let matches: Tag[] = []
     try {
       matches = selectAll<AnyNode, Tag>(selector, doc.children)
@@ -645,4 +657,162 @@ export function composeSlides(
   ]
   checkSentencePinsInText(s.pins, slideHaystacks)
   return appendMixRound(s, current, parents, 'slide', '슬라이드 직접 조합', content)
+}
+
+const MERMAID_HEADER_RE =
+  /^(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|quadrantChart|requirementDiagram|gitGraph|mindmap|timeline|sankey-beta|xychart-beta|block-beta|packet-beta|kanban|architecture-beta|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment)\b/i
+
+/** Extract logical blocks (header, subgraphs, comment sections, statement groups) from Mermaid code. */
+export function extractMermaidBlocks(code: string): DiagramBlock[] {
+  if (typeof code !== 'string' || !code.trim() || code.length > diagramLimit) return []
+  const lines = code.replace(/\r\n?/g, '\n').split('\n')
+  const blocks: DiagramBlock[] = []
+  let seq = 0
+  let i = 0
+
+  // Skip leading blank/comment lines before header (preserve frontmatter/init directives with header)
+  const leading: string[] = []
+  while (i < lines.length && (!lines[i].trim() || /^\s*%%/.test(lines[i]))) {
+    if (lines[i].trim()) leading.push(lines[i])
+    i++
+  }
+  if (i < lines.length && MERMAID_HEADER_RE.test(lines[i].trim())) {
+    const headerLines = [...leading, lines[i]]
+    const headerLabel = lines[i].trim().slice(0, 48)
+    blocks.push({
+      id: `block-${++seq}`,
+      label: `선언 · ${headerLabel}`,
+      kind: 'header',
+      code: headerLines.join('\n').trimEnd(),
+    })
+    i++
+  } else {
+    i = 0
+  }
+
+  let currentLines: string[] = []
+  let currentLabel = ''
+  let currentKind: DiagramBlock['kind'] = 'block'
+
+  const flush = () => {
+    const joined = currentLines.join('\n').trim()
+    if (!joined) {
+      currentLines = []
+      currentLabel = ''
+      currentKind = 'block'
+      return
+    }
+    const firstNonEmpty =
+      currentLines
+        .map((l) => l.trim())
+        .find((l) => l && !l.startsWith('%%'))
+        ?.slice(0, 44) ?? joined.slice(0, 44)
+    blocks.push({
+      id: `block-${++seq}`,
+      label: currentLabel || firstNonEmpty || `블록 ${seq}`,
+      kind: currentKind,
+      code: currentLines.join('\n').trimEnd(),
+    })
+    currentLines = []
+    currentLabel = ''
+    currentKind = 'block'
+  }
+
+  while (i < lines.length) {
+    const line = lines[i]
+    const trimmed = line.trim()
+
+    if (!trimmed) {
+      flush()
+      i++
+      continue
+    }
+
+    // Group `subgraph ... end` (supporting nested subgraphs)
+    if (/^subgraph\b/i.test(trimmed)) {
+      flush()
+      const subLines = [line]
+      const rawTitle = trimmed.replace(/^subgraph\s*/i, '').trim()
+      const bracketTitle = rawTitle.match(/\[([^\]]+)\]/)?.[1] ?? rawTitle.replace(/^["']|["']$/g, '')
+      let depth = 1
+      i++
+      while (i < lines.length && depth > 0) {
+        const next = lines[i]
+        const nextTrim = next.trim()
+        if (/^subgraph\b/i.test(nextTrim)) depth++
+        else if (/^end\b/i.test(nextTrim)) depth--
+        subLines.push(next)
+        i++
+      }
+      blocks.push({
+        id: `block-${++seq}`,
+        label: `서브그래프 · ${(bracketTitle || `그룹 ${seq}`).slice(0, 42)}`,
+        kind: 'subgraph',
+        code: subLines.join('\n').trimEnd(),
+      })
+      continue
+    }
+
+    // Comment-headed section `%% ...` starts a new logical section
+    if (/^%%(?!\{)/.test(trimmed)) {
+      if (currentLines.length) flush()
+      const title = trimmed.replace(/^%+\s*/, '').trim()
+      currentKind = 'section'
+      currentLabel = title ? `구간 · ${title.slice(0, 42)}` : ''
+      currentLines.push(line)
+      i++
+      continue
+    }
+
+    currentLines.push(line)
+    i++
+  }
+  flush()
+
+  if (!blocks.length && code.trim()) {
+    blocks.push({
+      id: 'block-1',
+      label: '전체 다이어그램',
+      kind: 'block',
+      code: code.trim(),
+    })
+  }
+  return blocks
+}
+
+/** Deterministic diagram (Mermaid/SVG) mixer across any rounds. */
+export function composeDiagram(
+  s: Workspace,
+  jobs: Job[],
+  roundId: string,
+  title: string,
+  code: string,
+  parentIds: string[],
+  kind: 'mermaid' | 'svg' = 'mermaid',
+): Workspace {
+  const current = requireActiveRound(s, roundId)
+  const cleanTitle = validateTitle(title)
+  const cleanCode = typeof code === 'string' ? code.trim() : ''
+  if (
+    !cleanCode ||
+    !safeTextSchema.max(diagramLimit).safeParse(cleanCode).success ||
+    encoder.encode(cleanCode).byteLength > diagramLimit
+  )
+    throw new Error('다이어그램 코드는 200KB 이내의 올바른 텍스트여야 합니다.')
+  const { parents, sources } = resolveCrossRoundParents(s, jobs, parentIds, {
+    predicate: (doc) => Boolean(doc.diagram?.code.trim()),
+    errorMessage: '두 개 이상의 다이어그램 원문에서 요소를 골라 주세요.',
+  })
+  const fence = kind === 'mermaid' ? '```mermaid\n' + cleanCode + '\n```' : ''
+  const content: Artifact = {
+    title: cleanTitle,
+    summary: '다이어그램 직접 조합',
+    markdown: fence,
+    parts: [],
+    files: {},
+    sources,
+    diagram: { kind, code: cleanCode },
+  }
+  checkSentencePinsInText(s.pins, [normalizeWhitespace(cleanTitle), normalizeWhitespace(cleanCode)])
+  return appendMixRound(s, current, parents, 'diagram', '다이어그램 직접 조합', content)
 }

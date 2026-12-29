@@ -57,8 +57,30 @@ export function notebook(p: Pick<Project, 'state' | 'title'>, r: Round, jobs: Jo
   const conditions = active ? s : r
   const position = s.rounds.findIndex((v) => v.id === r.id) + 1
   const review = r.pairReview
+  const allById = new Map<string, { label: string; title: string; roundPos: number; key: string }>()
+  for (let ri = 0; ri < s.rounds.length; ri++) {
+    const round = s.rounds[ri]
+    for (let ci = 0; ci < round.candidates.length; ci++) {
+      const c = round.candidates[ci]
+      if (c.rejected) continue
+      const k = letter(ci)
+      allById.set(c.id, {
+        key: round.id === r.id ? k : `${ri + 1}차 ${k}`,
+        label: round.id === r.id ? k : `${ri + 1}차 ${k}`,
+        title: titleOf(c, jobs) ?? c.angle,
+        roundPos: ri + 1,
+      })
+    }
+  }
   const currentIds = r.candidates.filter((c) => !c.rejected).map((c) => c.id)
-  const scores = review && stillCurrent(review, currentIds) ? reviewScores(review) : []
+  const roundCandidateIds = new Set(r.candidates.map((c) => c.id))
+  const isCrossRound = Boolean(review?.ids.some((id) => !roundCandidateIds.has(id)))
+  const validReview =
+    review &&
+    (isCrossRound
+      ? review.ids.length >= 2 && review.ids.every((id) => allById.has(id))
+      : stillCurrent(review, currentIds))
+  const scores = validReview && review ? reviewScores(review) : []
   const rows = r.candidates.map((c, i) => {
     const name = titleOf(c, jobs) ?? c.angle
     const feedback = s.evaluations?.findLast((v) => v.candidateId === c.id)
@@ -108,7 +130,10 @@ export function notebook(p: Pick<Project, 'state' | 'title'>, r: Round, jobs: Jo
     const { score, feedback, build, applied } = item
     lines.push('### ' + item.key + ' · ' + line(item.name) + ' (' + item.label + ')')
     if (item.reason) lines.push('이유 · ' + block(item.reason))
-    if (score) lines.push('둘씩 고르기 · 비교 ' + score.seen + '회 중 ' + score.chosen + '회 선택')
+    if (score) {
+      const ratingNote = score.rating !== undefined ? ` · BT 평점 ${Math.round(score.rating)}` : ''
+      lines.push('둘씩 고르기 · 비교 ' + score.seen + '회 중 ' + score.chosen + '회 선택' + ratingNote)
+    }
     if (feedback)
       lines.push(
         [
@@ -131,13 +156,16 @@ export function notebook(p: Pick<Project, 'state' | 'title'>, r: Round, jobs: Jo
   }
   if (scores.length && review) {
     const pairs = pairOrder(review.ids)
-    const key = (id: string) => rows.find((item) => item.id === id)?.key ?? '—'
+    const key = (id: string) => rows.find((item) => item.id === id)?.key ?? allById.get(id)?.label ?? '—'
     section(
       '비교 기록',
-      review.answers.map((v, i) => {
-        const [a, b] = pairs[i].map(key)
+      review.answers.flatMap((v, i) => {
+        const pair: [string, string] | undefined = v.leftId && v.rightId ? [v.leftId, v.rightId] : pairs[i]
+        if (!pair) return []
+        const [a, b] = pair.map(key)
         const answer = v.choice === 'left' ? a : v.choice === 'right' ? b : votes[v.choice]
-        return [a + ' / ' + b + ' → ' + answer, v.note].filter(Boolean).join(' · ')
+        const prefix = v.criterion ? `[${v.criterion}] ` : ''
+        return [[prefix + a + ' / ' + b + ' → ' + answer, v.note].filter(Boolean).join(' · ')]
       }),
     )
   }

@@ -18,6 +18,7 @@ export interface ServerConfig {
   dbPoolMax: number
   secret: Buffer
   trustProxy?: number | string[]
+  metricsToken?: string
   admin?: { email: string; password: string }
   s3?: { bucket: string; endpoint?: string; region: string }
   quotas: {
@@ -117,6 +118,10 @@ export async function serverConfig(env: NodeJS.ProcessEnv = process.env): Promis
   if (env.IDK_SECRET !== undefined && Buffer.byteLength(env.IDK_SECRET.trim()) < 32) {
     throw new Error('IDK_SECRET must be a random value of at least 32 bytes')
   }
+  const metricsToken = env.IDK_METRICS_TOKEN?.trim() || undefined
+  if (metricsToken !== undefined && Buffer.byteLength(metricsToken) < 16) {
+    throw new Error('IDK_METRICS_TOKEN must be at least 16 bytes')
+  }
   if (
     Boolean(env.IDK_ADMIN_EMAIL) !== Boolean(env.IDK_ADMIN_PASSWORD) ||
     (mode === 'public' && env.IDK_ADMIN_EMAIL)
@@ -156,6 +161,7 @@ export async function serverConfig(env: NodeJS.ProcessEnv = process.env): Promis
     databaseUrl: env.DATABASE_URL || 'postgresql://127.0.0.1:5432/idk',
     dbPoolMax,
     trustProxy: parseTrustProxy(env.IDK_TRUST_PROXY),
+    metricsToken,
     secret: env.IDK_SECRET
       ? createHash('sha256').update(env.IDK_SECRET).digest()
       : await localSecret(dataDir),

@@ -528,3 +528,85 @@ test('runtime.run batches text and reasoning deltas at 120ms and flushes remaini
   assert.equal(deltas.map((d) => d.reasoning ?? '').join(''), '생각1-생각2-마무리')
   assert.ok(logs.some((l) => l.includes('결과 수신 중')))
 })
+
+test('readAttachment offloads >=128KB CSV to worker_threads and round search omits per-candidate angle', async (t) => {
+  const { readAttachment } = await import('../src/material.ts')
+  // >128KB CSV forces worker_threads offload path
+  const lines = ['name,score,date']
+  for (let i = 0; i < 6000; i++) {
+    lines.push(`item-${i},${i % 100},2026-01-${String((i % 28) + 1).padStart(2, '0')}`)
+  }
+  const bigCsv = Buffer.from(lines.join('\n'), 'utf8')
+  assert.ok(bigCsv.byteLength > 128 * 1024)
+  const extracted = await readAttachment({
+    name: 'metrics.csv',
+    mimeType: 'text/csv',
+    data: bigCsv.toString('base64'),
+  })
+  assert.match(extracted.text, /# metrics\.csv/)
+  assert.match(extracted.text, /최소 0, 최대 99/)
+
+  // Brave Search query omits per-candidate angle so parallel candidates share 1 cached search
+  const root = await mkdtemp(join(tmpdir(), 'idk-search-cache-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const runtime = createRuntime(
+    {
+      HOME: root,
+      IDK_EXECUTION_DIR: join(root, 'jobs'),
+      OPENAI_API_KEY: 'fixture-key',
+      IDK_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+      IDK_OPENAI_MODELS: 'gpt-fixture',
+      IDK_BRAVE_SEARCH_KEY: 'brave-test-key',
+    },
+    'personal',
+  )
+  const queries: string[] = []
+  const sse = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`
+  t.mock.method(globalThis, 'fetch', async (target: RequestInfo | URL) => {
+    const href = typeof target === 'string' ? target : target instanceof URL ? target.href : target.url
+    if (href.startsWith('https://api.search.brave.com/')) {
+      queries.push(new URL(href).searchParams.get('q') ?? '')
+      return new Response(
+        JSON.stringify({
+          web: {
+            results: [{ url: 'https://example.test/doc', title: 'Doc', description: 'Shared result' }],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    const payload = JSON.stringify({
+      title: '검색 공유',
+      summary: '요약',
+      markdown: '본문',
+      parts: [],
+      files: {},
+      sources: [],
+    })
+    return new Response(
+      sse({ type: 'response.output_text.delta', delta: payload }) +
+        sse({
+          type: 'response.completed',
+          response: { status: 'completed', usage: { input_tokens: 5, output_tokens: 5 } },
+        }),
+      { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } },
+    )
+  })
+
+  const { payloads } = createRound(
+    empty({
+      ...defaultSettings(),
+      count: 2,
+      route: { provider: 'openai', model: 'gpt-fixture', via: 'server' },
+    }),
+    { action: 'new', jobs: [], text: '공유 검색 주제', format: 'research', search: true },
+  )
+  assert.equal(payloads.length, 2)
+  assert.notEqual(payloads[0].angle, payloads[1].angle)
+
+  await Promise.all(
+    payloads.map((gen) => runtime.run(input(gen), { signal: new AbortController().signal, log: () => {} })),
+  )
+  assert.equal(queries.length, 1, 'parallel candidates should share a single Brave Search call')
+  assert.ok(!queries[0].includes(payloads[0].angle))
+})

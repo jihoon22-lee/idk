@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { audit } from './audit.ts'
+import { audit, auditFocusTrap, auditTargets } from './audit.ts'
 import { join } from 'node:path'
 
 test('the shell, examples, exploration controls and mobile notes pass automated accessibility checks', async ({
@@ -9,9 +9,11 @@ test('the shell, examples, exploration controls and mobile notes pass automated 
   await p.goto('/')
   await expect(p.locator('.example-card')).toHaveCount(3)
   await audit(p, 'home')
+  await auditTargets(p, 'home')
   await p.getByRole('button', { name: '직접 비교' }).click()
   await expect(p.locator('.direct-grid')).toBeVisible()
   await audit(p, 'direct')
+  await auditFocusTrap(p)
   await p.keyboard.press('Escape')
   await p.getByLabel('새 탐색 요청').fill('기획')
   await p.keyboard.press('Enter')
@@ -19,11 +21,12 @@ test('the shell, examples, exploration controls and mobile notes pass automated 
   await audit(p, 'plan')
   await p.keyboard.press('Escape')
   await p.getByRole('button', { name: '전체 보기' }).click()
-  await expect(p.locator('.example-card')).toHaveCount(6)
+  await expect(p.locator('.example-card')).toHaveCount(10)
   await audit(p, 'examples')
-  await p.locator('.example-card').last().click()
+  await p.locator('.example-card', { hasText: '산책에 관한 짧은 글' }).click()
   await expect(p.locator('.paper')).toHaveCount(3)
   await audit(p, 'workspace')
+  await auditTargets(p, 'workspace')
   await p.getByRole('button', { name: '작업 노트' }).click()
   await expect(p.locator('.notebook')).toBeVisible()
   await audit(p, 'notebook')
@@ -91,4 +94,27 @@ test('appearance respects system changes, persists an explicit choice and keeps 
   await p.emulateMedia({ colorScheme: 'dark' })
   await scheme('dark')
   expect(await styles()).toEqual(original)
+})
+
+test('v0.3.0 multimodal samples, graph map, reduced-motion and forced-colors remain accessible', async ({
+  page: p,
+}) => {
+  test.setTimeout(120000)
+  await p.emulateMedia({ reducedMotion: 'reduce' })
+  await p.goto('/#guest/arch')
+  await expect(p.locator('.candidate')).toHaveCount(3)
+  await audit(p, 'sample-arch')
+
+  await p.getByRole('button', { name: '탐색 지도', exact: true }).click()
+  await expect(p.getByRole('region', { name: '탐색 지도' })).toBeVisible()
+  await audit(p, 'graph-map')
+
+  await p.goto('/#guest/deck')
+  await expect(p.locator('.candidate')).toHaveCount(3)
+  await audit(p, 'sample-deck')
+
+  await p.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' })
+  await p.goto('/')
+  await expect(p.locator('.example-card')).toHaveCount(3)
+  await audit(p, 'home-forced-colors')
 })

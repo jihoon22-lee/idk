@@ -91,7 +91,7 @@ export function ConfirmHost() {
   if (req.kind === 'confirm') {
     const { title = '확인', message, confirmLabel = '확인', cancelLabel = '취소', danger = false } = req.opts
     return (
-      <Modal title={title} close={() => finish(false)}>
+      <Modal title={title} layer="confirm" close={() => finish(false)}>
         <p className="sub whitespace-pre-line">{message}</p>
         <div className="row end mt-4">
           <button type="button" className="ghost" onClick={() => finish(false)}>
@@ -122,7 +122,7 @@ export function ConfirmHost() {
   } = req.opts
 
   return (
-    <Modal title={title} description={message} close={() => finish(null)}>
+    <Modal title={title} description={message} layer="confirm" close={() => finish(null)}>
       <form
         className="form-stack"
         onSubmit={(e) => {

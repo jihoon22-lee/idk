@@ -165,6 +165,8 @@ test('screenshot to parallel proposals, pin a real element, mix, confirm, reload
   await button(candidate(p, 1), '선택').click()
   await button(candidate(p, 2), '이 방향 제외').click()
   await p.locator('.discovery-actions button.primary').click()
+  await expect(dialog(p).getByRole('heading', { name: '화면 섹션 조합' })).toBeVisible()
+  await button(dialog(p), 'AI 조합 검토').click()
   await dialog(p).getByLabel('탐색할 내용').fill('첫 화면의 장점을 하나로 조합')
   await start(p, 1)
   await expect(p.locator('.candidate')).toHaveCount(1)

@@ -771,12 +771,22 @@ test('toPreview inlines CSS as <style> without double-base64, supports extended 
 })
 
 const hasChromium = !!browserCommand()
+const requireBrowserAudit = process.env.IDK_REQUIRE_BROWSER_AUDIT === '1'
+const skipBrowserAudit = !hasChromium && !requireBrowserAudit
+function handleUnavailableBrowser(t: TestContext, checks: { name: string; status: string }[]): boolean {
+  if (!checks.some((c) => c.name === 'browser' && c.status === 'unknown')) return false
+  if (requireBrowserAudit) {
+    assert.fail('IDK_REQUIRE_BROWSER_AUDIT=1 requires working sandboxed Chromium for browserAudit')
+  }
+  t.skip('Sandboxed Chromium unavailable in this environment')
+  return true
+}
 const VALID_PIXEL_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 test(
   'browserAudit captures desktop & mobile JPEG screenshots on a clean accessible page and preserves browserChecks compatibility',
-  { skip: !hasChromium },
+  { skip: skipBrowserAudit },
   async (t) => {
     const doc =
       '<!doctype html><html lang="ko"><head><title>Clean Page</title></head>' +
@@ -784,10 +794,7 @@ test(
     const audit = await browserAudit(doc, [{ selector: '[data-idk="hero"]', text: '안녕하세요' }], {
       signal: AbortSignal.timeout(40_000),
     })
-    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
-      t.skip('Sandboxed Chromium unavailable in this environment')
-      return
-    }
+    if (handleUnavailableBrowser(t, audit.checks)) return
     assert.equal(audit.checks.length, 2)
     assert.ok(audit.checks.every((c) => c.status === 'passed'))
     assert.match(audit.screenshots?.desktop ?? '', /^data:image\/jpeg;base64,/)
@@ -806,16 +813,13 @@ test(
 
 test(
   'browserAudit captures console.error and fails on uncaught pageerror with actionable diagnostics',
-  { skip: !hasChromium },
+  { skip: skipBrowserAudit },
   async (t) => {
     const consoleOnlyDoc =
       '<!doctype html><html lang="en"><head><title>Console Only</title></head>' +
       '<body><h1>Loaded</h1><script>console.error("console-diag-123")</script></body></html>'
     const consoleAudit = await browserAudit(consoleOnlyDoc, [], { signal: AbortSignal.timeout(40_000) })
-    if (consoleAudit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
-      t.skip('Sandboxed Chromium unavailable in this environment')
-      return
-    }
+    if (handleUnavailableBrowser(t, consoleAudit.checks)) return
     assert.ok(consoleAudit.checks.every((c) => c.status === 'passed'))
     assert.deepEqual(consoleAudit.consoleErrors, ['console-diag-123'])
     assert.match(consoleAudit.checks[0].detail ?? '', /console errors \(1\): console-diag-123/)
@@ -834,7 +838,7 @@ test(
 
 test(
   'browserAudit detects broken images (naturalWidth === 0) while allowing valid images',
-  { skip: !hasChromium },
+  { skip: skipBrowserAudit },
   async (t) => {
     const doc =
       '<!doctype html><html lang="en"><head><title>Images</title></head><body>' +
@@ -843,10 +847,7 @@ test(
       '<img src="" alt="empty-img">' +
       '</body></html>'
     const audit = await browserAudit(doc, [], { signal: AbortSignal.timeout(40_000) })
-    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
-      t.skip('Sandboxed Chromium unavailable in this environment')
-      return
-    }
+    if (handleUnavailableBrowser(t, audit.checks)) return
     assert.ok(audit.checks.every((c) => c.status === 'failed'))
     assert.match(audit.checks[0].detail ?? '', /Broken images \(2\)/)
     assert.equal(audit.brokenImages?.length, 2)
@@ -858,7 +859,7 @@ test(
 
 test(
   'browserAudit runs built-in WCAG accessibility audit and aggregates unique violation counts',
-  { skip: !hasChromium },
+  { skip: skipBrowserAudit },
   async (t) => {
     const doc =
       '<!doctype html><html><head></head><body>' +
@@ -870,10 +871,7 @@ test(
       '<div id="dup">One</div><div id="dup">Two</div>' +
       '</body></html>'
     const audit = await browserAudit(doc, [], { signal: AbortSignal.timeout(40_000) })
-    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
-      t.skip('Sandboxed Chromium unavailable in this environment')
-      return
-    }
+    if (handleUnavailableBrowser(t, audit.checks)) return
     assert.ok(audit.checks.every((c) => c.status === 'passed'))
     const byId = new Map((audit.a11yViolations ?? []).map((v) => [v.id, v]))
     for (const expectedId of [
@@ -898,7 +896,7 @@ test(
 
 test(
   'browserAudit reports exact failing selector and missing vs text mismatch in Check.detail',
-  { skip: !hasChromium },
+  { skip: skipBrowserAudit },
   async (t) => {
     const doc =
       '<!doctype html><html lang="en"><head><title>Selectors</title></head>' +
@@ -911,10 +909,7 @@ test(
       ],
       { signal: AbortSignal.timeout(40_000) },
     )
-    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
-      t.skip('Sandboxed Chromium unavailable in this environment')
-      return
-    }
+    if (handleUnavailableBrowser(t, audit.checks)) return
     assert.ok(audit.checks.every((c) => c.status === 'failed'))
     for (const check of audit.checks) {
       assert.match(check.detail ?? '', /Missing element: \[data-idk="missing-cta"\]/)
@@ -930,7 +925,7 @@ test(
 
 test(
   'executor.build attaches browser screenshots, consoleErrors and a11yViolations onto BuildResult',
-  { skip: !hasChromium },
+  { skip: skipBrowserAudit },
   async (t) => {
     const { run } = await setup(t)
     const built = await run.build(
@@ -946,10 +941,7 @@ test(
       },
       { signal: AbortSignal.timeout(45_000) },
     )
-    if (built.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
-      t.skip('Sandboxed Chromium unavailable in this environment')
-      return
-    }
+    if (handleUnavailableBrowser(t, built.checks)) return
     assert.equal(built.checks.filter((c) => c.name.startsWith('browser ') && c.status === 'passed').length, 2)
     assert.match(built.screenshots?.desktop ?? '', /^data:image\/jpeg;base64,/)
     assert.match(built.screenshots?.mobile ?? '', /^data:image\/jpeg;base64,/)
@@ -1011,7 +1003,7 @@ test('extract rejects overlapping STORED ZIP bomb without memory expansion', () 
 
 test(
   'browserAudit loads axe-core and detects axe-only rules such as color-contrast',
-  { skip: !hasChromium },
+  { skip: skipBrowserAudit },
   async (t) => {
     const doc =
       '<!doctype html><html lang="en"><head><title>Contrast Test</title></head>' +
@@ -1024,10 +1016,7 @@ test(
       signal: AbortSignal.timeout(40_000),
       onLog: (line) => logs.push(line),
     })
-    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
-      t.skip('Sandboxed Chromium unavailable in this environment')
-      return
-    }
+    if (handleUnavailableBrowser(t, audit.checks)) return
     assert.deepEqual(logs, [], 'expected axe-core to run without warnings; got: ' + JSON.stringify(logs))
     assert.ok(
       audit.a11yViolations?.some((v) => v.id === 'color-contrast'),
@@ -1041,3 +1030,96 @@ test(
     )
   },
 )
+
+test('RegistryCache Singleflight deduplicates concurrent loads and registryFetch verifies packument SRI & ETag 304', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'idk-reg-sri-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const cache = new RegistryCache(dir, 2 * 1024 * 1024, 30)
+
+  // Singleflight deduplication
+  let loads = 0
+  const [a, b] = await Promise.all([
+    cache.fetchOnce('/same', async () => {
+      loads++
+      await new Promise((r) => setTimeout(r, 20))
+      return { status: 200, type: 'application/json', body: Buffer.from('{}') }
+    }),
+    cache.fetchOnce('/same', async () => {
+      loads++
+      return { status: 200, type: 'application/json', body: Buffer.from('{}') }
+    }),
+  ])
+  assert.equal(loads, 1)
+  assert.deepEqual(a.body, b.body)
+
+  // ETag 304 revalidation + packument dist.integrity SRI verification
+  const gzipHeader = Buffer.from([0x1f, 0x8b, 0x08, 0x00])
+  const goodTgz = Buffer.concat([gzipHeader, Buffer.from('good-tarball-payload')])
+  const tamperedTgz = Buffer.concat([gzipHeader, Buffer.from('tampered-payload')])
+  const goodSri = 'sha512-' + createHash('sha512').update(goodTgz).digest('base64')
+  const packument = Buffer.from(
+    JSON.stringify({
+      name: 'sri-pkg',
+      versions: {
+        '1.0.0': {
+          dist: {
+            tarball: 'https://registry.npmjs.org/sri-pkg/-/sri-pkg-1.0.0.tgz',
+            integrity: goodSri,
+          },
+        },
+      },
+    }),
+  )
+
+  let metaHits = 0
+  let sawIfNoneMatch = false
+  let serveTampered = false
+  const origFetch = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = origFetch
+  })
+  globalThis.fetch = (async (target: RequestInfo | URL, init?: RequestInit) => {
+    const href = typeof target === 'string' ? target : target instanceof URL ? target.href : target.url
+    if (href === 'https://registry.npmjs.org/sri-pkg') {
+      metaHits++
+      const headers = new Headers(init?.headers)
+      if (headers.get('if-none-match') === '"etag-v1"') {
+        sawIfNoneMatch = true
+        return new Response(null, { status: 304, headers: { etag: '"etag-v1"' } })
+      }
+      return new Response(packument, {
+        status: 200,
+        headers: { 'content-type': 'application/json', etag: '"etag-v1"' },
+      })
+    }
+    if (href === 'https://registry.npmjs.org/sri-pkg/-/sri-pkg-1.0.0.tgz') {
+      return new Response(serveTampered ? tamperedTgz : goodTgz, {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream' },
+      })
+    }
+    return origFetch(target, init)
+  }) as typeof fetch
+
+  const integrityMap = new Map<string, string>()
+  const meta1 = await registryFetch('/sri-pkg', AbortSignal.timeout(5000), cache, integrityMap)
+  assert.equal(meta1.status, 200)
+  assert.equal(integrityMap.get('/sri-pkg/-/sri-pkg-1.0.0.tgz'), goodSri)
+  // Wait past 30ms TTL -> triggers conditional If-None-Match -> 304 revalidation
+  await new Promise((r) => setTimeout(r, 50))
+  const meta2 = await registryFetch('/sri-pkg', AbortSignal.timeout(5000), cache, integrityMap)
+  assert.equal(meta2.status, 200)
+  assert.equal(sawIfNoneMatch, true)
+  assert.equal(metaHits, 2)
+
+  // Tampered tarball is NOT cached when expectedIntegrity fails
+  serveTampered = true
+  await registryFetch('/sri-pkg/-/sri-pkg-1.0.0.tgz', AbortSignal.timeout(5000), cache, integrityMap)
+  assert.equal(await cache.get('/sri-pkg/-/sri-pkg-1.0.0.tgz', goodSri), undefined)
+
+  // Valid tarball matches SRI and IS cached
+  serveTampered = false
+  await registryFetch('/sri-pkg/-/sri-pkg-1.0.0.tgz', AbortSignal.timeout(5000), cache, integrityMap)
+  const cachedTgz = await cache.get('/sri-pkg/-/sri-pkg-1.0.0.tgz', goodSri)
+  assert.ok(cachedTgz && cachedTgz.body.equals(goodTgz))
+})

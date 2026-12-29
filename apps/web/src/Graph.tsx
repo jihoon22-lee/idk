@@ -1,5 +1,5 @@
 import { useDark } from './Appearance.tsx'
-import { lazy, Suspense, useMemo, useRef, useState, useEffect } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useRef, useState, useEffect } from 'react'
 import {
   Background,
   Controls,
@@ -22,9 +22,13 @@ import {
   Pin,
   Columns2,
   CheckCheck,
+  CheckSquare,
   AlertTriangle,
   Ban,
   MapPin,
+  Merge,
+  Scale,
+  Square,
 } from 'lucide-react'
 import '@xyflow/react/dist/style.css'
 import {
@@ -32,11 +36,12 @@ import {
   formats,
   type Action,
   type Candidate,
+  type Format,
   type Job,
   type Round,
   type Workspace,
 } from '@idk/contracts'
-import { contentOf, setFocus, titleOf, visibleTickets } from '@idk/engine'
+import { contentOf, runFor, setFocus, titleOf, visibleTickets } from '@idk/engine'
 import { Busy, clean } from './common.tsx'
 import { useApp } from './state.tsx'
 import { btn, ui } from './ui/primitives.tsx'
@@ -227,27 +232,61 @@ export default function Graph({
   state,
   jobs,
   go,
+  onPairSelected,
+  onMixSelected,
 }: {
   state: Workspace
   jobs: Job[]
   go: (round: string, canId: string) => void
+  onPairSelected?: (ids: string[]) => void
+  onMixSelected?: (ids: string[]) => void
 }) {
   const app = useApp()
   const dark = useDark()
   const [query, search] = useState('')
   const [index, move] = useState(0)
   const [path, focus] = useState(false)
-  const [mode, filter] = useState<'all' | 'picked' | 'review' | 'noted'>('all')
+  const [mode, filter] = useState<'all' | 'picked' | 'review' | 'noted' | 'built' | 'useful'>('all')
+  const [formatFilter, setFormatFilter] = useState<Format | 'all'>('all')
   const [inspectedId, setInspectedId] = useState<string | null>(null)
+  const [checkedIds, setCheckedIds] = useState<string[]>([])
   const [compareCandidate, setCompareCandidate] = useState<Candidate | null>(null)
+  const [compareTarget, setCompareTarget] = useState<Candidate | null>(null)
   const flow = useRef<ReactFlowInstance | null>(null)
-  const { order, parents, children } = useMemo(() => lineage(state, jobs), [state.rounds, jobs])
+  const { order, parents, children } = useMemo(() => lineage(state, jobs), [state, jobs])
+  const availableFormats = useMemo(() => [...new Set(order.map((item) => item.r.format))], [order])
+  const passedBuildIds = useMemo(() => {
+    const set = new Set<string>()
+    for (const item of order) {
+      if (!item.c.buildTicket) continue
+      const buildJob = runFor(jobs, item.c.buildTicket)
+      const checks = buildJob?.result?.build?.checks
+      if (
+        buildJob?.status === 'succeeded' &&
+        checks?.length &&
+        checks.every((chk) => chk.status !== 'failed' && chk.status !== 'unknown')
+      ) {
+        set.add(item.id)
+      }
+    }
+    return set
+  }, [order, jobs])
+  const usefulIds = useMemo(() => {
+    const set = new Set<string>()
+    for (const ev of state.evaluations ?? []) {
+      if (ev.useful) set.add(ev.candidateId)
+    }
+    return set
+  }, [state.evaluations])
   const needle = query.trim().toLowerCase()
   const matches = useMemo(
     () =>
       order.filter(({ title, r, c, position, letter }) => {
+        if (formatFilter !== 'all' && r.format !== formatFilter) return false
         if (mode === 'picked' && !c.selected) return false
         if (mode === 'review' && !r.review) return false
+        if (mode === 'built' && !passedBuildIds.has(c.id)) return false
+        if (mode === 'useful' && !usefulIds.has(c.id)) return false
         if (
           mode === 'noted' &&
           !(
@@ -276,10 +315,25 @@ export default function Graph({
             .includes(needle)
         )
       }),
-    [mode, order, needle, state.evaluations],
+    [mode, formatFilter, order, needle, state.evaluations, passedBuildIds, usefulIds],
+  )
+  const validCheckedIds = useMemo(() => {
+    const valid = new Set(order.filter((i) => !i.c.rejected).map((i) => i.id))
+    return checkedIds.filter((id) => valid.has(id))
+  }, [checkedIds, order])
+
+  const toggleChecked = useCallback(
+    (id: string) => {
+      const item = order.find((x) => x.id === id)
+      if (!item || item.c.rejected) return
+      setCheckedIds((prev) =>
+        prev.includes(id) ? prev.filter((x) => x !== id) : prev.length < 16 ? [...prev, id] : prev,
+      )
+    },
+    [order],
   )
   const start = matches.findIndex((v) => v.r.id === state.active)
-  const offset = needle || mode !== 'all' ? 0 : Math.max(start, 0)
+  const offset = needle || mode !== 'all' || formatFilter !== 'all' ? 0 : Math.max(start, 0)
   const found = matches.length ? (offset + (index % matches.length) + matches.length) % matches.length : 0
   const target = matches[found]
   const activeAnchorId = inspectedId ?? target?.id
@@ -300,9 +354,12 @@ export default function Graph({
     [order, jobs],
   )
 
+  const visibleItems = useMemo(
+    () => (narrowed ? order.filter((item) => seen.has(item.id)) : order),
+    [narrowed, order, seen],
+  )
+  const { positions, visibleParents } = useMemo(() => computeHierarchicalLayout(visibleItems), [visibleItems])
   const { nodes, edges } = useMemo(() => {
-    const visibleItems = narrowed ? order.filter((item) => seen.has(item.id)) : order
-    const { positions, visibleParents } = computeHierarchicalLayout(visibleItems)
     const nodes: Node[] = []
     const edges: Edge[] = []
 
@@ -311,7 +368,12 @@ export default function Graph({
       const pos = positions.get(c.id) ?? { x: 0, y: 0 }
       const isFound = target?.id === c.id
       const isInspected = inspectedId === c.id
-      const meta = [c.rejected ? '제외' : c.selected ? '확정' : '', r.review ? '검토 필요' : '']
+      const isChecked = validCheckedIds.includes(c.id)
+      const meta = [
+        c.rejected ? '제외' : c.selected ? '확정' : '',
+        passedBuildIds.has(c.id) ? '빌드 통과' : '',
+        r.review ? '검토 필요' : '',
+      ]
         .filter(Boolean)
         .join(' · ')
       const connected = seen.has(c.id) && !!links.length
@@ -322,15 +384,36 @@ export default function Graph({
         targetPosition: Position.Left,
         sourcePosition: Position.Right,
         position: pos,
-        selected: isInspected,
+        selected: isInspected || isChecked,
         ariaLabel: position + '차 ' + letter + ' · ' + title,
         data: {
           rid: r.id,
           label: (
             <>
-              <small>
-                <b>{letter}</b>
-                {position}차 · {actions[r.action]}
+              <small className="flex items-center justify-between gap-1">
+                <span>
+                  <b>{letter}</b>
+                  {position}차 · {actions[r.action]}
+                </span>
+                {!c.rejected && (
+                  <button
+                    type="button"
+                    aria-label={`${position}차 ${letter} 다중 선택 ${isChecked ? '해제' : ''}`}
+                    aria-pressed={isChecked}
+                    className={
+                      'inline-grid h-5 w-5 place-items-center rounded-xs transition-colors ' +
+                      (isChecked
+                        ? 'bg-accent text-white'
+                        : 'text-muted hover:bg-surface-hover hover:text-ink')
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      toggleChecked(c.id)
+                    }}
+                  >
+                    {isChecked ? <CheckSquare size={12} /> : <Square size={12} />}
+                  </button>
+                )}
               </small>
               <strong title={title}>{clean(title, 30)}</strong>
               <span>
@@ -343,7 +426,7 @@ export default function Graph({
         className: [
           r.id === state.active ? 'here' : '',
           c.rejected ? 'dropped' : '',
-          isFound || isInspected ? 'found' : '',
+          isFound || isInspected || isChecked ? 'found' : '',
         ]
           .filter(Boolean)
           .join(' '),
@@ -377,16 +460,41 @@ export default function Graph({
       }
     }
     return { nodes, edges }
-  }, [state.active, narrowed, order, seen, target, inspectedId])
+  }, [
+    state.active,
+    visibleItems,
+    positions,
+    visibleParents,
+    seen,
+    target,
+    inspectedId,
+    validCheckedIds,
+    passedBuildIds,
+    toggleChecked,
+  ])
 
+  const targetId = target?.id
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
-      if (!narrowed && (needle || index || mode !== 'all') && target)
-        void flow.current?.fitView({ nodes: [{ id: target.id }], maxZoom: 1.12, padding: 0.4 })
+      if (!narrowed && (needle || index || mode !== 'all' || formatFilter !== 'all') && targetId)
+        void flow.current?.fitView({ nodes: [{ id: targetId }], maxZoom: 1.12, padding: 0.4 })
       else void flow.current?.fitView({ maxZoom: 1.06, padding: 0.23 })
     })
     return () => cancelAnimationFrame(frame)
-  }, [target?.id, needle, index, narrowed, mode])
+  }, [targetId, needle, index, narrowed, mode, formatFilter])
+
+  useEffect(() => {
+    if (!inspectedId) return
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !document.querySelector('.modal,[role=menu]')) {
+        e.preventDefault()
+        e.stopPropagation()
+        setInspectedId(null)
+      }
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [inspectedId])
 
   function branchFrom(item: GraphItem) {
     app.safe(async () => {
@@ -455,7 +563,7 @@ export default function Graph({
             <ChevronDown size={15} />
           </button>
         </label>
-        <div className="graph-actions flex items-center gap-2 max-[780px]:w-full max-[780px]:gap-1.5 max-[780px]:justify-between">
+        <div className="graph-actions flex items-center flex-wrap gap-2 max-[780px]:w-full max-[780px]:gap-1.5 max-[780px]:justify-between">
           <label className="flex items-center gap-1.5 max-[780px]:gap-1 text-[13px] font-semibold text-body">
             <Filter size={14} className="text-muted shrink-0" />
             <select
@@ -469,10 +577,30 @@ export default function Graph({
             >
               <option value="all">전체</option>
               <option value="picked">확정</option>
+              <option value="built">빌드 통과</option>
+              <option value="useful">유용 평가</option>
               <option value="review">검토 필요</option>
               <option value="noted">기록 있음</option>
             </select>
           </label>
+          {availableFormats.length > 1 && (
+            <select
+              className={ui.select + ' min-w-[78px] min-h-8 py-1 text-[13px]'}
+              aria-label="형식 필터"
+              value={formatFilter}
+              onChange={(e) => {
+                setFormatFilter(e.target.value as Format | 'all')
+                move(0)
+              }}
+            >
+              <option value="all">전체 형식</option>
+              {availableFormats.map((fmt) => (
+                <option key={fmt} value={fmt}>
+                  {formats[fmt]}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             className={btn(
@@ -519,12 +647,19 @@ export default function Graph({
             flow.current = f
           }}
           onPaneClick={() => setInspectedId(null)}
-          onNodeClick={(_, node) => setInspectedId(node.id)}
+          onNodeClick={(e, node) => {
+            if (e.shiftKey || e.metaKey || e.ctrlKey) {
+              toggleChecked(node.id)
+              return
+            }
+            setInspectedId(node.id)
+          }}
           onNodeDoubleClick={(_, node) => go(String(node.data.rid), node.id)}
         >
           <Background gap={18} color="var(--idk-edge-strong)" />
-          <Controls showInteractive={false} />
+          <Controls position="top-left" showInteractive={false} />
           <MiniMap
+            position="bottom-left"
             pannable
             zoomable
             nodeStrokeWidth={2}
@@ -554,7 +689,7 @@ export default function Graph({
         {inspected && (
           <aside
             aria-label="후보 상세 미리보기"
-            className="absolute top-3 right-3 bottom-3 z-10 flex w-[min(320px,calc(100%-24px))] flex-col overflow-hidden rounded-lg border border-edge bg-panel shadow-pop animate-[idk-fade_140ms_ease-out]"
+            className="absolute top-3 right-3 bottom-3 z-10 flex w-[min(320px,calc(100%-24px))] flex-col overflow-hidden rounded-lg border border-edge bg-panel shadow-pop animate-[idk-fade_140ms_ease-out] max-[640px]:inset-x-2 max-[640px]:top-auto max-[640px]:bottom-2 max-[640px]:w-auto max-[640px]:max-h-[60%]"
           >
             <div className="flex items-start justify-between gap-2 border-b border-line px-4 py-3">
               <div className="min-w-0">
@@ -663,15 +798,91 @@ export default function Graph({
               <button
                 type="button"
                 className={btn('secondary', 'sm')}
+                disabled={!!inspected.c.rejected}
+                aria-pressed={validCheckedIds.includes(inspected.id)}
+                onClick={() => toggleChecked(inspected.id)}
+              >
+                {validCheckedIds.includes(inspected.id) ? <CheckSquare size={14} /> : <Square size={14} />}
+                {validCheckedIds.includes(inspected.id) ? '선택됨' : '다중 선택'}
+              </button>
+              <button
+                type="button"
+                className={btn('secondary', 'sm')}
                 disabled={!!inspected.c.rejected || comparableCount < 2}
                 title={comparableCount < 2 ? '비교할 다른 후보가 필요합니다.' : '다른 버전과 비교'}
-                onClick={() => setCompareCandidate(inspected.c)}
+                onClick={() => {
+                  setCompareTarget(null)
+                  setCompareCandidate(inspected.c)
+                }}
               >
                 <Columns2 size={14} />
                 비교하기
               </button>
             </div>
           </aside>
+        )}
+        {validCheckedIds.length >= 2 && (
+          <div
+            role="toolbar"
+            aria-label="선택한 후보 일괄 작업"
+            className="absolute bottom-3 left-1/2 z-20 -translate-x-1/2 flex flex-wrap items-center justify-center gap-2 rounded-full border border-accent-edge bg-panel/95 px-3.5 py-2 shadow-pop backdrop-blur-sm max-w-[calc(100%-24px)]"
+          >
+            <span className="text-xs font-bold text-link tabular-nums px-1">
+              {validCheckedIds.length}개 선택됨
+            </span>
+            {onPairSelected && (
+              <button
+                type="button"
+                className={btn('primary', 'sm', 'min-h-8 rounded-full px-3 text-xs')}
+                onClick={() => {
+                  const ids = validCheckedIds.slice(0, 16)
+                  setCheckedIds([])
+                  onPairSelected(ids)
+                }}
+              >
+                <Scale size={14} />
+                둘씩 고르기
+              </button>
+            )}
+            {onMixSelected && (
+              <button
+                type="button"
+                className={btn('secondary', 'sm', 'min-h-8 rounded-full px-3 text-xs')}
+                onClick={() => {
+                  const ids = validCheckedIds.slice()
+                  setCheckedIds([])
+                  onMixSelected(ids)
+                }}
+              >
+                <Merge size={14} />
+                직접 조합
+              </button>
+            )}
+            <button
+              type="button"
+              className={btn('secondary', 'sm', 'min-h-8 rounded-full px-3 text-xs')}
+              onClick={() => {
+                const first = order.find((item) => item.id === validCheckedIds[0])?.c ?? null
+                const second = order.find((item) => item.id === validCheckedIds[1])?.c ?? null
+                if (first) {
+                  setCompareTarget(second)
+                  setCompareCandidate(first)
+                }
+              }}
+            >
+              <Columns2 size={14} />
+              버전 비교
+            </button>
+            <button
+              type="button"
+              className={btn('ghost', 'sm', 'min-h-8 rounded-full px-2 text-xs text-muted')}
+              aria-label="다중 선택 해제"
+              onClick={() => setCheckedIds([])}
+            >
+              <X size={14} />
+              해제
+            </button>
+          </div>
         )}
       </div>
       <div className="graph-status flex items-center justify-between gap-2 px-4 py-2 max-[780px]:px-3 max-[780px]:py-1.5 text-[13px] max-[780px]:text-xs text-muted bg-surface border-t border-line">
@@ -682,17 +893,41 @@ export default function Graph({
               ? target.position + '차 ' + target.letter + ' · ' + target.title
               : '모든 경로 표시'}
         </span>
-        <span className="shrink-0 tabular-nums">
-          후보 {nodes.length} · 연결 {edges.length}
-        </span>
+        <div className="flex items-center gap-3 shrink-0">
+          <span
+            className="hidden sm:inline-flex items-center gap-2.5 text-[11px] text-muted"
+            aria-hidden="true"
+          >
+            <span className="inline-flex items-center gap-1">
+              <i className="h-2.5 w-2.5 rounded-full bg-solid" />
+              현재
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <i className="h-2.5 w-2.5 rounded-full bg-accent" />
+              일치
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <i className="h-2.5 w-2.5 rounded-full bg-muted opacity-65" />
+              제외
+            </span>
+          </span>
+          <span className="tabular-nums">
+            후보 {nodes.length} · 연결 {edges.length}
+          </span>
+        </div>
       </div>
       {compareCandidate && (
         <Suspense fallback={<Busy />}>
           <Comparison
             base={compareCandidate}
-            close={() => setCompareCandidate(null)}
+            initialOtherId={compareTarget?.id}
+            close={() => {
+              setCompareCandidate(null)
+              setCompareTarget(null)
+            }}
             mix={(ids) => {
               setCompareCandidate(null)
+              setCompareTarget(null)
               const first = order.find((item) => item.id === ids[0])
               app.safe(async () => {
                 await app.update({ selection: ids })

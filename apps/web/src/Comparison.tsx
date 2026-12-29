@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { createTwoFilesPatch, diffChars, diffWordsWithSpace, parsePatch } from 'diff'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { createTwoFilesPatch } from 'diff'
 import {
   CodeXml,
   Eye,
@@ -11,130 +11,29 @@ import {
   Highlighter,
   ChevronUp,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react'
 import { type Candidate, type Artifact } from '@idk/contracts'
 import { activeRound, contentOf, titleOf, markdownFor, pin } from '@idk/engine'
 import { useApp } from './state.tsx'
 import { Modal, clean, Busy, failText, classNames } from './common.tsx'
+import { isSafeRasterDataImage } from './lib/sanitize.ts'
 import { PreviewFrame } from './Preview.tsx'
 import DocumentView from './Document.tsx'
-import { btn, ui } from './ui/primitives.tsx'
+import { btn, scrollBehavior, ui } from './ui/primitives.tsx'
+import { computeInlineDiffParts, DiffInlineText, parseUnifiedPatchRows } from './ui/CodeDiff.tsx'
+
+const ImageView = lazy(() => import('./formats/ImageView.tsx'))
+const ImageWipeCompare = lazy(() =>
+  import('./formats/ImageView.tsx').then((m) => ({ default: m.ImageWipeCompare })),
+)
+const DiagramView = lazy(() => import('./formats/DiagramView.tsx'))
+const SlideView = lazy(() => import('./formats/SlideView.tsx'))
 
 type Version = { c: Candidate; a: Artifact; label: string; format: string }
-type DiffLine = { n: number; text: string }
-type DiffRow = {
-  before?: DiffLine
-  after?: DiffLine
-  heading?: string
-  hunkIndex?: number
-  same?: boolean
-}
-type InlinePart = { text: string; changed: boolean }
 
 const files = (v: Version) => ({ ...v.a.files, '(문서)': markdownFor(v.a) }) as Record<string, string>
-
-function inlineDiffParts(before: string, after: string): { left: InlinePart[]; right: InlinePart[] } {
-  const parts =
-    before.length + after.length <= 800 ? diffChars(before, after) : diffWordsWithSpace(before, after)
-  const left: InlinePart[] = []
-  const right: InlinePart[] = []
-  for (const part of parts) {
-    if (part.removed) left.push({ text: part.value, changed: true })
-    else if (part.added) right.push({ text: part.value, changed: true })
-    else {
-      left.push({ text: part.value, changed: false })
-      right.push({ text: part.value, changed: false })
-    }
-  }
-  return { left, right }
-}
-
-function parseDiffRows(patchText: string): {
-  rows: DiffRow[]
-  added: number
-  removed: number
-  hunks: number
-} {
-  const rows: DiffRow[] = []
-  let added = 0
-  let removed = 0
-  let hunks = 0
-  let lineCount = 0
-  try {
-    const patches = parsePatch(patchText)
-    for (const p of patches) {
-      for (const block of p.hunks) {
-        const hunkIndex = hunks++
-        let left = block.oldStart
-        let right = block.newStart
-        rows.push({
-          heading: `@@ −${block.oldStart},${block.oldLines} +${block.newStart},${block.newLines} @@`,
-          hunkIndex,
-        })
-        let del: DiffLine[] = []
-        let ins: DiffLine[] = []
-        const flush = () => {
-          const len = Math.max(del.length, ins.length)
-          for (let i = 0; i < len; i++) {
-            rows.push({ before: del[i], after: ins[i] })
-          }
-          del = []
-          ins = []
-        }
-        for (const line of block.lines) {
-          if (++lineCount > 20_000) return { rows: [], added, removed, hunks: 0 }
-          if (line.startsWith('-')) {
-            removed++
-            del.push({ text: line.slice(1), n: left++ })
-          } else if (line.startsWith('+')) {
-            added++
-            ins.push({ text: line.slice(1), n: right++ })
-          } else if (line.startsWith(' ')) {
-            flush()
-            rows.push({
-              before: { text: line.slice(1), n: left++ },
-              after: { text: line.slice(1), n: right++ },
-              same: true,
-            })
-          }
-        }
-        flush()
-      }
-    }
-  } catch {
-    return { rows: [], added: 0, removed: 0, hunks: 0 }
-  }
-  return { rows, added, removed, hunks }
-}
-
-function InlineLine({
-  text,
-  parts,
-  tone,
-}: {
-  text: string
-  parts?: InlinePart[]
-  tone: 'removed' | 'added'
-}) {
-  if (!parts) return <>{text || ' '}</>
-  const markCls =
-    tone === 'removed'
-      ? 'rounded-[2px] bg-error/25 text-ink dark:bg-error/35'
-      : 'rounded-[2px] bg-good/25 text-ink dark:bg-good/35'
-  return (
-    <>
-      {parts.map((p, idx) =>
-        p.changed ? (
-          <mark key={idx} className={markCls}>
-            {p.text}
-          </mark>
-        ) : (
-          p.text
-        ),
-      )}
-    </>
-  )
-}
 
 function Changes({ left, right }: { left: Version; right: Version }) {
   const [path, pick] = useState('')
@@ -177,13 +76,15 @@ function Changes({ left, right }: { left: Version; right: Version }) {
     )
   }, [chosen, prev, next])
 
-  const parsed = useMemo(() => parseDiffRows(patch), [patch])
+  const parsed = useMemo(() => parseUnifiedPatchRows(patch), [patch])
   const rawLines = useMemo(() => patch.split('\n'), [patch])
 
+  const diffResetKey = `${chosen ?? ''}:${left.c.id}:${right.c.id}`
   useEffect(() => {
+    void diffResetKey
     setActiveHunk(0)
     setCount(400)
-  }, [chosen, left.c.id, right.c.id])
+  }, [diffResetKey])
 
   function jumpHunk(nextIdx: number) {
     if (!parsed.hunks) return
@@ -193,7 +94,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
     if (rowIdx >= count) setCount(rowIdx + 200)
     requestAnimationFrame(() => {
       const target = scroller.current?.querySelector(`[data-diff-hunk="${wrapped}"]`)
-      target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      target?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
     })
   }
 
@@ -325,7 +226,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                   }
                   const inline =
                     charHighlight && !r.same && r.before && r.after
-                      ? inlineDiffParts(r.before.text, r.after.text)
+                      ? computeInlineDiffParts(r.before.text, r.after.text)
                       : undefined
                   return (
                     <div className="grid grid-cols-2" key={i}>
@@ -341,7 +242,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                         </small>
                         <pre className="m-0 min-w-0 flex-1 px-2 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
                           {r.before ? (
-                            <InlineLine text={r.before.text} parts={inline?.left} tone="removed" />
+                            <DiffInlineText text={r.before.text} parts={inline?.left} tone="removed" />
                           ) : (
                             ' '
                           )}
@@ -359,7 +260,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                         </small>
                         <pre className="m-0 min-w-0 flex-1 px-2 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
                           {r.after ? (
-                            <InlineLine text={r.after.text} parts={inline?.right} tone="added" />
+                            <DiffInlineText text={r.after.text} parts={inline?.right} tone="added" />
                           ) : (
                             ' '
                           )}
@@ -404,7 +305,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                   }
                   const inline =
                     charHighlight && r.before && r.after
-                      ? inlineDiffParts(r.before.text, r.after.text)
+                      ? computeInlineDiffParts(r.before.text, r.after.text)
                       : undefined
                   return (
                     <div key={i}>
@@ -416,7 +317,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                           <small className="w-9 shrink-0 pr-1.5 select-none text-right text-[11px] leading-[21px] text-muted border-r border-line" />
                           <pre className="m-0 min-w-0 flex-1 px-2.5 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
                             {'− '}
-                            <InlineLine text={r.before.text} parts={inline?.left} tone="removed" />
+                            <DiffInlineText text={r.before.text} parts={inline?.left} tone="removed" />
                           </pre>
                         </div>
                       )}
@@ -428,7 +329,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
                           </small>
                           <pre className="m-0 min-w-0 flex-1 px-2.5 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
                             {'+ '}
-                            <InlineLine text={r.after.text} parts={inline?.right} tone="added" />
+                            <DiffInlineText text={r.after.text} parts={inline?.right} tone="added" />
                           </pre>
                         </div>
                       )}
@@ -473,10 +374,12 @@ function Changes({ left, right }: { left: Version; right: Version }) {
 
 export default function Comparison({
   base,
+  initialOtherId,
   close,
   mix,
 }: {
   base: Candidate
+  initialOtherId?: string
   close: () => void
   mix: (ids: string[]) => void
 }) {
@@ -499,9 +402,12 @@ export default function Comparison({
   )
   const [a, left] = useState(base.id)
   const [b, right] = useState(() =>
-    [...s.selection, ...(activeRound(s)?.parents ?? []), ...entries.map((v) => v.c.id)].find(
-      (id) => id !== a && entries.some((v) => v.c.id === id),
-    ),
+    [
+      ...(initialOtherId ? [initialOtherId] : []),
+      ...s.selection,
+      ...(activeRound(s)?.parents ?? []),
+      ...entries.map((v) => v.c.id),
+    ].find((id) => id !== a && entries.some((v) => v.c.id === id)),
   )
   const [view, show] = useState<'results' | 'diff' | 'docs'>('results')
   const [width, setWidth] = useState(0)
@@ -512,21 +418,51 @@ export default function Comparison({
   const after = second?.a ? { ...second, a: second.a } : undefined
   const [error, fail] = useState('')
   const [attempt, retry] = useState(0)
+  const firstTicket = first && !first.a ? first.c.ticket : undefined
+  const secondTicket = second && !second.a ? second.c.ticket : undefined
+  const hydrate = app.hydrate
   useEffect(() => {
     let pending = true
+    void attempt
     fail('')
-    if (first && second && (!first.a || !second.a)) {
-      void app.hydrate([first.c.ticket, second.c.ticket]).catch((err) => {
+    if (firstTicket || secondTicket) {
+      void hydrate([firstTicket, secondTicket]).catch((err) => {
         if (pending) fail(failText(err))
       })
     }
     return () => {
       pending = false
     }
-  }, [a, b, attempt])
+  }, [firstTicket, secondTicket, hydrate, attempt])
+
+  const [syncSlide, setSyncSlide] = useState(0)
+  const [wipeOpen, setWipeOpen] = useState(false)
+
+  const bothSafeImages = useMemo(() => {
+    if (!before || !after) return null
+    const leftImg = before.a.media?.find((m) => isSafeRasterDataImage(m.src))
+    const rightImg = after.a.media?.find((m) => isSafeRasterDataImage(m.src))
+    if (!leftImg || !rightImg) return null
+    return {
+      left: { label: '기준', title: before.a.title, src: leftImg.src },
+      right: { label: '비교', title: after.a.title, src: rightImg.src },
+    }
+  }, [before, after])
+
+  const maxSlides = useMemo(() => {
+    if (!before || !after) return 0
+    if (!before.a.slides?.length || !after.a.slides?.length) return 0
+    return Math.max(before.a.slides.length, after.a.slides.length)
+  }, [before, after])
 
   const render = (v: Version, side: string) => {
-    const html = v.a.files['index.html']
+    const html = v.format !== 'image' ? v.a.files['index.html'] : undefined
+    const hasMedia = Boolean(v.a.media?.length) && (v.format === 'image' || !html)
+    const hasDiagram = !html && !hasMedia && Boolean(v.a.diagram?.code.trim())
+    const hasSlides = !html && !hasMedia && !hasDiagram && Boolean(v.a.slides?.length)
+    const onPin = (p: Omit<import('@idk/contracts').Constraint, 'id'>) =>
+      app.safe(() => app.update((state) => pin(state, { ...p, candidateId: v.c.id })))
+
     return (
       <section
         key={v.c.id}
@@ -536,14 +472,28 @@ export default function Comparison({
         <strong className="flex-none truncate text-[13px] font-semibold text-ink px-3.5 py-2.5 border-b border-line bg-soft/60">
           {v.label}
         </strong>
-        {html && view === 'results' ? (
+        {view === 'results' && html ? (
           <PreviewFrame html={html} width={width} state={stage} />
+        ) : view === 'results' && hasMedia ? (
+          <Suspense fallback={<Busy />}>
+            <ImageView artifact={v.a} state={s} pin={onPin} />
+          </Suspense>
+        ) : view === 'results' && hasDiagram ? (
+          <Suspense fallback={<Busy />}>
+            <DiagramView artifact={v.a} state={s} pin={onPin} />
+          </Suspense>
+        ) : view === 'results' && hasSlides ? (
+          <Suspense fallback={<Busy />}>
+            <SlideView
+              artifact={v.a}
+              state={s}
+              pin={onPin}
+              slideIndex={maxSlides > 0 ? Math.min(syncSlide, (v.a.slides?.length ?? 1) - 1) : undefined}
+              onSlideIndex={maxSlides > 0 ? setSyncSlide : undefined}
+            />
+          </Suspense>
         ) : (
-          <DocumentView
-            artifact={v.a}
-            state={s}
-            pin={(p) => app.safe(() => app.update((state) => pin(state, { ...p, candidateId: v.c.id })))}
-          />
+          <DocumentView artifact={v.a} state={s} pin={onPin} />
         )}
       </section>
     )
@@ -648,6 +598,41 @@ export default function Comparison({
                   </select>
                 </div>
               )}
+              {view === 'results' && bothSafeImages && (
+                <button
+                  type="button"
+                  className={btn('secondary', 'sm', 'text-link border-accent-edge/70 hover:bg-accent-soft')}
+                  onClick={() => setWipeOpen(true)}
+                >
+                  <Columns2 size={14} />
+                  와이프 비교
+                </button>
+              )}
+              {view === 'results' && maxSlides > 0 && (
+                <div className="flex items-center gap-1 rounded-sm border border-line bg-soft px-2 py-1 text-xs">
+                  <button
+                    type="button"
+                    className={btn('ghost', 'sm', 'min-h-6 px-1.5 text-xs')}
+                    aria-label="비교 이전 슬라이드"
+                    disabled={syncSlide <= 0}
+                    onClick={() => setSyncSlide((n) => Math.max(0, n - 1))}
+                  >
+                    <ChevronLeft size={13} />
+                  </button>
+                  <span className="tabular-nums font-semibold text-body">
+                    {syncSlide + 1} / {maxSlides}
+                  </span>
+                  <button
+                    type="button"
+                    className={btn('ghost', 'sm', 'min-h-6 px-1.5 text-xs')}
+                    aria-label="비교 다음 슬라이드"
+                    disabled={syncSlide >= maxSlides - 1}
+                    onClick={() => setSyncSlide((n) => Math.min(maxSlides - 1, n + 1))}
+                  >
+                    <ChevronRight size={13} />
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 className={btn('primary', 'sm', 'primary max-[680px]:text-xs')}
@@ -689,6 +674,15 @@ export default function Comparison({
           </div>
         )}
       </div>
+      {wipeOpen && bothSafeImages && (
+        <Suspense fallback={<Busy />}>
+          <ImageWipeCompare
+            left={bothSafeImages.left}
+            right={bothSafeImages.right}
+            close={() => setWipeOpen(false)}
+          />
+        </Suspense>
+      )}
     </Modal>
   )
 }

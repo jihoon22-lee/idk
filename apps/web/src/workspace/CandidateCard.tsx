@@ -41,7 +41,8 @@ import Preview from '../Preview.tsx'
 import { RunPlaceholder } from '../RunPanel.tsx'
 import { useStreamForRun } from '../state/streams.tsx'
 import { btn, ui } from '../ui/primitives.tsx'
-import type { CandidatePair } from './ConfirmModal.tsx'
+import type { CandidatePair } from './FinalizeCandidateModal.tsx'
+import { PinStatusBadge } from './PinStatusBadge.tsx'
 
 const ImageView = lazy(() => import('../formats/ImageView.tsx'))
 const DiagramView = lazy(() => import('../formats/DiagramView.tsx'))
@@ -173,6 +174,9 @@ export const CandidateCard = memo(function CandidateCard({
             </small>
           )}
         </button>
+        {job?.result?.pinStatuses?.length ? (
+          <PinStatusBadge compact statuses={job.result.pinStatuses} />
+        ) : null}
         {job?.result?.warnings?.length ? (
           <button
             type="button"

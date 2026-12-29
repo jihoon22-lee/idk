@@ -13,9 +13,11 @@ import {
 } from 'lucide-react'
 import { isActive, ticketOf, type Job, type Candidate } from '@idk/contracts'
 import { useApp } from './state.tsx'
+import { extractPartialArtifact } from './state/partialJson.ts'
 import type { StreamPreview } from './state/types.ts'
 import { Busy, classNames, Empty, Pill, StatusBadge, relative, statusNames } from './common.tsx'
 import { btn, ui } from './ui/primitives.tsx'
+import { PinStatusBadge } from './workspace/PinStatusBadge.tsx'
 
 const kinds = {
   generate: '후보 생성',
@@ -285,11 +287,16 @@ export function RunPanel({
                     {new Date(job.updatedAt).toLocaleString('ko-KR')}
                   </small>
                   {u && (
-                    <p className="m-0 text-xs text-body">
-                      입력 {u.input ?? '미확인'} · 출력 {u.output ?? '미확인'} ·{' '}
+                    <p className="m-0 text-xs text-body tabular-nums">
+                      입력 {u.input ?? '미확인'} · 출력 {u.output ?? '미확인'}
+                      {u.cachedInput ? ` · 캐시 ${u.cachedInput.toLocaleString('ko-KR')}` : ''}
+                      {u.reasoningTokens ? ` · 추론 ${u.reasoningTokens.toLocaleString('ko-KR')}` : ''} ·{' '}
                       {u.costUsd === undefined ? '비용 미확인' : '$' + u.costUsd}
                     </p>
                   )}
+                  {job.result?.pinStatuses?.length ? (
+                    <PinStatusBadge statuses={job.result.pinStatuses} />
+                  ) : null}
                   {job.result?.build?.checks.map((c, i) => (
                     <div className="flex items-center gap-2 text-xs text-body" key={i}>
                       <Pill className={c.status}>{c.status}</Pill>
@@ -341,6 +348,7 @@ function formatElapsed(seconds: number) {
 function ElapsedTimer({ since }: { since: number }) {
   const [nowMs, setNowMs] = useState(() => Date.now())
   useEffect(() => {
+    void since
     setNowMs(Date.now())
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
     return () => window.clearInterval(timer)
@@ -365,22 +373,42 @@ export function RunPlaceholder({
 }) {
   const app = useApp()
   const [recovering, recover] = useState(false)
+  const [showRawStream, setShowRawStream] = useState(false)
   const previewRef = useRef<HTMLPreElement>(null)
   const previewStick = useRef(true)
   const reasoningRef = useRef<HTMLPreElement>(null)
   const reasoningStick = useRef(true)
   const active = !!job && isActive(job)
-  const previewText = active && stream?.text ? tailDisplay(stream.text) : ''
+  const rawStreamText = active && stream?.text ? stream.text : ''
+  const previewText = rawStreamText ? tailDisplay(rawStreamText) : ''
+  const partial = useMemo(
+    () => (rawStreamText ? extractPartialArtifact(rawStreamText) : null),
+    [rawStreamText],
+  )
   const reasoningText = active && stream?.reasoning ? tailDisplay(stream.reasoning) : ''
 
   useEffect(() => {
+    void previewText
     const el = previewRef.current
-    if (el && previewStick.current) el.scrollTop = el.scrollHeight
+    if (!el || !previewStick.current) return
+    const raf = requestAnimationFrame(() => {
+      if (previewRef.current && previewStick.current) {
+        previewRef.current.scrollTop = previewRef.current.scrollHeight
+      }
+    })
+    return () => cancelAnimationFrame(raf)
   }, [previewText])
 
   useEffect(() => {
+    void reasoningText
     const el = reasoningRef.current
-    if (el && reasoningStick.current) el.scrollTop = el.scrollHeight
+    if (!el || !reasoningStick.current) return
+    const raf = requestAnimationFrame(() => {
+      if (reasoningRef.current && reasoningStick.current) {
+        reasoningRef.current.scrollTop = reasoningRef.current.scrollHeight
+      }
+    })
+    return () => cancelAnimationFrame(raf)
   }, [reasoningText])
 
   if (!job) {
@@ -438,20 +466,71 @@ export function RunPlaceholder({
         {active && <ElapsedTimer since={startedAt} />}
       </div>
       {active && previewText && (
-        <pre
-          ref={previewRef}
-          role="region"
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region must be keyboard-focusable for WCAG 2.1
-          tabIndex={0}
-          className="stream-preview w-full max-h-52 overflow-auto text-left rounded-md border border-line bg-soft px-3.5 py-2.5 my-2 font-mono text-xs leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere] [scrollbar-width:thin]"
-          aria-label="실시간 생성 미리보기"
-          onScroll={(e) => {
-            const el = e.currentTarget
-            previewStick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
-          }}
-        >
-          {previewText}
-        </pre>
+        <div className="w-full my-2 text-left">
+          {partial && (
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span className="text-[11px] font-semibold text-link">실시간 구조화 미리보기</span>
+              <button
+                type="button"
+                className="text-[11px] font-medium text-muted hover:text-ink underline"
+                onClick={() => setShowRawStream((v) => !v)}
+              >
+                {showRawStream ? '구조화 미리보기' : '원문 스트림 보기'}
+              </button>
+            </div>
+          )}
+          {partial && !showRawStream ? (
+            <div
+              role="region"
+              aria-label="실시간 생성 미리보기"
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region must be keyboard-focusable for WCAG 2.1
+              tabIndex={0}
+              className="stream-preview w-full max-h-56 overflow-auto rounded-md border border-line bg-panel px-3.5 py-3 text-left shadow-card [scrollbar-width:thin] space-y-2"
+            >
+              {partial.title && (
+                <h4 className="m-0 text-sm font-bold text-ink leading-snug">{partial.title}</h4>
+              )}
+              {partial.summary && (
+                <p className="m-0 text-xs leading-relaxed text-body whitespace-pre-wrap">{partial.summary}</p>
+              )}
+              {partial.diagramCode && (
+                <pre className="m-0 rounded-sm border border-line bg-soft px-2.5 py-2 font-mono text-[11px] leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {tailDisplay(partial.diagramCode)}
+                </pre>
+              )}
+              {partial.slides && partial.slides.length > 0 && (
+                <ol className="m-0 pl-4 space-y-1 text-xs text-body">
+                  {partial.slides.slice(0, 8).map((sl, idx) => (
+                    <li key={idx}>
+                      <strong className="font-semibold text-ink">{sl.title || `슬라이드 ${idx + 1}`}</strong>
+                      {sl.body ? <span className="ml-1.5 text-muted">{sl.body.slice(0, 72)}</span> : null}
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {!partial.diagramCode && !partial.slides?.length && partial.markdown && (
+                <div className="border-t border-line pt-2 text-xs leading-relaxed text-body whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {tailDisplay(partial.markdown)}
+                </div>
+              )}
+            </div>
+          ) : (
+            <pre
+              ref={previewRef}
+              role="region"
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region must be keyboard-focusable for WCAG 2.1
+              tabIndex={0}
+              className="stream-preview w-full max-h-52 overflow-auto text-left rounded-md border border-line bg-soft px-3.5 py-2.5 font-mono text-xs leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere] [scrollbar-width:thin]"
+              aria-label="실시간 생성 미리보기"
+              onScroll={(e) => {
+                const el = e.currentTarget
+                previewStick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+              }}
+            >
+              {previewText}
+            </pre>
+          )}
+        </div>
       )}
       {active && reasoningText && (
         <details className="stream-disclosure w-full text-left my-1.5">

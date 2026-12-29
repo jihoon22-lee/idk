@@ -9,6 +9,7 @@ import {
   builtinPricing,
   capabilitiesFor,
   clearCatalogCache,
+  clearProviderCooldowns,
   configFromEnv,
   discoverCatalog,
   generate,
@@ -708,6 +709,7 @@ test('httpError classifies 402/404/413, Retry-After seconds and HTTP-date, and s
     connections: { openai: { baseURL, apiKey: testKey, models: ['m'] } },
   }
   for (const c of cases) {
+    clearProviderCooldowns()
     await assert.rejects(
       generate(config, { ...body, provider: 'openai' }, { signal: signal() }),
       (e: unknown) => {
@@ -945,7 +947,7 @@ test('prompt caching and structured outputs serialize correctly for Anthropic, O
     assert.equal(res.text, '한글')
   }
 
-  // Anthropic: ephemeral cache_control on system and cachePrefix block before prompt + images
+  // Anthropic: ephemeral cache_control on system and images + cachePrefix block before variable prompt
   assert.deepEqual(captured.anthropic.system, [
     { type: 'text', text: body.system, cache_control: { type: 'ephemeral' } },
   ])
@@ -953,14 +955,14 @@ test('prompt caching and structured outputs serialize correctly for Anthropic, O
     {
       role: 'user',
       content: [
+        { type: 'image', source: { type: 'base64', media_type: img.mimeType, data: img.data } },
         { type: 'text', text: cachePrefix, cache_control: { type: 'ephemeral' } },
         { type: 'text', text: body.prompt },
-        { type: 'image', source: { type: 'base64', media_type: img.mimeType, data: img.data } },
       ],
     },
   ])
 
-  // OpenAI: prompt_cache_key, joined prefix+prompt, and text.format json_schema with strict: false
+  // OpenAI: prompt_cache_key, cachePrefix + images before variable prompt, and text.format json_schema with strict: false
   assert.equal(captured.openai.prompt_cache_key, cacheKey)
   assert.deepEqual(captured.openai.text, {
     format: {
@@ -971,7 +973,9 @@ test('prompt caching and structured outputs serialize correctly for Anthropic, O
     },
   })
   const oaiInput = captured.openai.input as Array<{ content: Array<{ type: string; text?: string }> }>
-  assert.equal(oaiInput[0].content[0].text, `${cachePrefix}\n\n${body.prompt}`)
+  assert.equal(oaiInput[0].content[0].text, cachePrefix)
+  assert.equal(oaiInput[0].content[1].type, 'input_image')
+  assert.equal(oaiInput[0].content[2].text, body.prompt)
 
   // Gemini: responseMimeType + sanitized responseSchema (no additionalProperties / $schema, nullable converted)
   const gemCfg = captured.gemini.generationConfig as Record<string, unknown>
@@ -986,18 +990,28 @@ test('prompt caching and structured outputs serialize correctly for Anthropic, O
   const gemContents = captured.gemini.contents as Array<{ parts: Array<{ text?: string }> }>
   assert.equal(gemContents[0].parts.at(-1)?.text, `${cachePrefix}\n\n${body.prompt}`)
 
-  // OpenRouter: response_format json_schema + joined prompt
+  // OpenRouter: response_format json_schema + prefix before images before variable prompt
   assert.deepEqual(captured.openrouter.response_format, {
     type: 'json_schema',
     json_schema: { name: schema.name, schema: schema.schema },
   })
-  const orMsgs = captured.openrouter.messages as Array<{ role: string; content: Array<{ text?: string }> }>
-  assert.equal(orMsgs[1].content[0].text, `${cachePrefix}\n\n${body.prompt}`)
+  const orMsgs = captured.openrouter.messages as Array<{
+    role: string
+    content: Array<{ type?: string; text?: string }>
+  }>
+  assert.equal(orMsgs[1].content[0].text, cachePrefix)
+  assert.equal(orMsgs[1].content[1].type, 'image_url')
+  assert.equal(orMsgs[1].content[2].text, body.prompt)
 
-  // Compatible: joined prompt, NO response_format because structuredOutput capability is false
+  // Compatible: prefix before images before variable prompt, NO response_format
   assert.equal('response_format' in captured.compatible, false)
-  const compMsgs = captured.compatible.messages as Array<{ role: string; content: Array<{ text?: string }> }>
-  assert.equal(compMsgs[1].content[0].text, `${cachePrefix}\n\n${body.prompt}`)
+  const compMsgs = captured.compatible.messages as Array<{
+    role: string
+    content: Array<{ type?: string; text?: string }>
+  }>
+  assert.equal(compMsgs[1].content[0].text, cachePrefix)
+  assert.equal(compMsgs[1].content[1].type, 'image_url')
+  assert.equal(compMsgs[1].content[2].text, body.prompt)
 })
 
 test('sanitizeGeminiSchema strips unsupported keywords and converts unions, const, refs and empty objects', () => {
@@ -1470,4 +1484,73 @@ test('imageGeneration supports OpenAI, Gemini, and OpenRouter without retrying f
     (e: unknown) => e instanceof ProviderError && e.code === 'transport' && !String(e).includes(testKey),
   )
   assert.equal(failOnceCalls, 1)
+})
+
+test('OpenRouter sends ephemeral cache_control for Anthropic/Gemini models and provider cooldown fast-fails without charging', async (t) => {
+  let capturedBody: Record<string, unknown> | undefined
+  let rateHits = 0
+  let mode: 'cache' | 'rate' = 'cache'
+  const baseURL = await server(t, (_req, res, raw) => {
+    if (mode === 'rate') {
+      rateHits++
+      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '1' })
+      res.end(JSON.stringify({ error: { message: 'too many requests' } }))
+      return
+    }
+    capturedBody = JSON.parse(raw) as Record<string, unknown>
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+    res.end(streams.compatible.map(evt).join('') + 'data: [DONE]\n\n')
+  })
+  const config: ProviderConfig = {
+    timeoutMs: 4000,
+    connections: {
+      openrouter: { baseURL, apiKey: testKey, models: ['anthropic/claude-sonnet-4-6'] },
+    },
+  }
+  const res = await generate(
+    config,
+    {
+      ...body,
+      provider: 'openrouter',
+      model: 'anthropic/claude-sonnet-4-6',
+      images: [img],
+      cachePrefix: 'SHARED_CTX',
+    },
+    { signal: signal() },
+  )
+  assert.equal(res.text, '한글')
+  const msgs = capturedBody?.messages as Array<{ role: string; content: unknown }>
+  assert.deepEqual(msgs[0], {
+    role: 'system',
+    content: [{ type: 'text', text: body.system, cache_control: { type: 'ephemeral' } }],
+  })
+  assert.deepEqual(msgs[1], {
+    role: 'user',
+    content: [
+      { type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.data}` } },
+      { type: 'text', text: 'SHARED_CTX', cache_control: { type: 'ephemeral' } },
+      { type: 'text', text: body.prompt },
+    ],
+  })
+
+  // Trigger 429 Retry-After cooldown -> second call fast-fails with notCharged: true and 0 extra upstream hits
+  mode = 'rate'
+  await assert.rejects(
+    generate(
+      config,
+      { ...body, provider: 'openrouter', model: 'anthropic/claude-sonnet-4-6' },
+      { signal: signal() },
+    ),
+    (e: unknown) => e instanceof ProviderError && e.code === 'rate_limit',
+  )
+  assert.equal(rateHits, 1)
+  await assert.rejects(
+    generate(
+      config,
+      { ...body, provider: 'openrouter', model: 'anthropic/claude-sonnet-4-6' },
+      { signal: signal() },
+    ),
+    (e: unknown) => e instanceof ProviderError && e.code === 'rate_limit' && e.notCharged === true,
+  )
+  assert.equal(rateHits, 1)
 })

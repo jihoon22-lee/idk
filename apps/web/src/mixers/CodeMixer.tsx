@@ -19,6 +19,7 @@ import { Modal, useLeaveWarning, useNarrow, clean, failText, classNames } from '
 import { askConfirm } from '../ConfirmDialog.tsx'
 import { useApp } from '../state.tsx'
 import { ui } from '../ui/primitives.tsx'
+import { CodeDiffRows } from '../ui/CodeDiff.tsx'
 
 export type CodeMixerCandidate = {
   id: string
@@ -419,7 +420,7 @@ export default function CodeMixer({ candidates, roundId, headerExtra, close, rev
                       className={classNames(
                         'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold transition-colors',
                         onlyConflicts
-                          ? 'bg-caution text-white'
+                          ? 'bg-caution-solid text-white'
                           : 'bg-caution-bg text-caution hover:opacity-90',
                       )}
                       onClick={() => setOnlyConflicts((v) => !v)}
@@ -664,105 +665,7 @@ export default function CodeMixer({ candidates, roundId, headerExtra, close, rev
                               </span>
                             </span>
                           </div>
-                          {splitDiff && !compact ? (
-                            <div>
-                              {diffData.rows.slice(0, 600).map((r, idx) =>
-                                r.heading ? (
-                                  <div
-                                    key={idx}
-                                    className="border-y border-line/60 bg-soft px-3 py-0.5 text-[11px] text-muted"
-                                  >
-                                    {r.heading}
-                                  </div>
-                                ) : (
-                                  <div key={idx} className="grid grid-cols-2">
-                                    <div
-                                      className={classNames(
-                                        'flex min-w-0',
-                                        !r.same && r.before && 'bg-error-bg/80 text-error',
-                                      )}
-                                    >
-                                      <small className="w-8 shrink-0 select-none border-r border-line pr-1.5 text-right text-[10px] text-muted">
-                                        {r.before?.n}
-                                      </small>
-                                      <pre className="m-0 min-w-0 flex-1 px-2 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
-                                        {r.before?.text ?? ' '}
-                                      </pre>
-                                    </div>
-                                    <div
-                                      className={classNames(
-                                        'flex min-w-0 border-l border-line',
-                                        !r.same && r.after && 'bg-good-bg/80 text-good',
-                                      )}
-                                    >
-                                      <small className="w-8 shrink-0 select-none border-r border-line pr-1.5 text-right text-[10px] text-muted">
-                                        {r.after?.n}
-                                      </small>
-                                      <pre className="m-0 min-w-0 flex-1 px-2 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
-                                        {r.after?.text ?? ' '}
-                                      </pre>
-                                    </div>
-                                  </div>
-                                ),
-                              )}
-                            </div>
-                          ) : (
-                            <div>
-                              {diffData.rows.slice(0, 600).map((r, idx) => {
-                                if (r.heading) {
-                                  return (
-                                    <div
-                                      key={idx}
-                                      className="border-y border-line/60 bg-soft px-3 py-0.5 text-[11px] text-muted"
-                                    >
-                                      {r.heading}
-                                    </div>
-                                  )
-                                }
-                                if (r.same && r.before) {
-                                  return (
-                                    <div key={idx} className="flex min-w-0">
-                                      <small className="w-8 shrink-0 select-none border-r border-line pr-1.5 text-right text-[10px] text-muted">
-                                        {r.before.n}
-                                      </small>
-                                      <small className="w-8 shrink-0 select-none border-r border-line pr-1.5 text-right text-[10px] text-muted">
-                                        {r.after?.n}
-                                      </small>
-                                      <pre className="m-0 min-w-0 flex-1 px-2 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
-                                        {'  ' + r.before.text}
-                                      </pre>
-                                    </div>
-                                  )
-                                }
-                                return (
-                                  <div key={idx}>
-                                    {r.before && (
-                                      <div className="flex min-w-0 bg-error-bg/80 text-error">
-                                        <small className="w-8 shrink-0 select-none border-r border-line pr-1.5 text-right text-[10px] text-muted">
-                                          {r.before.n}
-                                        </small>
-                                        <small className="w-8 shrink-0 select-none border-r border-line pr-1.5 text-right text-[10px] text-muted" />
-                                        <pre className="m-0 min-w-0 flex-1 px-2 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
-                                          {'− ' + r.before.text}
-                                        </pre>
-                                      </div>
-                                    )}
-                                    {r.after && (
-                                      <div className="flex min-w-0 bg-good-bg/80 text-good">
-                                        <small className="w-8 shrink-0 select-none border-r border-line pr-1.5 text-right text-[10px] text-muted" />
-                                        <small className="w-8 shrink-0 select-none border-r border-line pr-1.5 text-right text-[10px] text-muted">
-                                          {r.after.n}
-                                        </small>
-                                        <pre className="m-0 min-w-0 flex-1 px-2 whitespace-pre-wrap [overflow-wrap:anywhere] font-[inherit]">
-                                          {'+ ' + r.after.text}
-                                        </pre>
-                                      </div>
-                                    )}
-                                  </div>
-                                )
-                              })}
-                            </div>
-                          )}
+                          <CodeDiffRows rows={diffData.rows} split={splitDiff && !compact} limit={600} />
                         </div>
                       ) : (
                         <pre className="m-0 p-3 whitespace-pre-wrap [overflow-wrap:anywhere]">

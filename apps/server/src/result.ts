@@ -46,6 +46,14 @@ const build = z.object({
       mobile: safeTextSchema.max(4_000_000).optional(),
     })
     .optional(),
+  stateScreenshots: z
+    .object({
+      loading: safeTextSchema.max(4_000_000).optional(),
+      empty: safeTextSchema.max(4_000_000).optional(),
+      error: safeTextSchema.max(4_000_000).optional(),
+      long: safeTextSchema.max(4_000_000).optional(),
+    })
+    .optional(),
   consoleErrors: z.array(safeTextSchema.max(2000)).max(200).optional(),
   brokenImages: z.array(safeTextSchema.max(2048)).max(200).optional(),
   a11yViolations: z.array(a11yViolation).max(200).optional(),
@@ -104,7 +112,7 @@ export function verifiedOutcome(payload: Payload, value: unknown): Outcome {
       (payload.format === 'prototype' && !a.files['index.html']?.trim()) ||
       (payload.format === 'code' && !Object.keys(a.files).length) ||
       (['data', 'decision'].includes(payload.format) && !a.table) ||
-      (payload.format === 'image' && !a.media?.length) ||
+      (payload.format === 'image' && !a.media?.length && !a.markdown.trim()) ||
       (payload.format === 'diagram' && !a.diagram?.code.trim()) ||
       (payload.format === 'slide' && !a.slides?.length)
     ) {

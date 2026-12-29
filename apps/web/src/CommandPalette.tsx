@@ -106,7 +106,8 @@ function setAppearance(mode: 'light' | 'dark' | 'system') {
 export default function CommandPalette() {
   const app = useApp()
   const [q, setQ] = useState('')
-  const [found, setFound] = useState<{ items: ProjectMatch[]; more: boolean }>()
+  const [found, setFound] = useState<{ items: ProjectMatch[]; more: boolean; nextCursor?: string }>()
+  const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState('')
   const [cursor, setCursor] = useState(0)
   const needle = q.trim()
@@ -119,7 +120,7 @@ export default function CommandPalette() {
     const ctl = new AbortController()
     const timer = window.setTimeout(() => {
       void api
-        .api<{ items: ProjectMatch[]; more: boolean }>('find', 'POST', { q: needle }, ctl.signal)
+        .findPage(needle, undefined, ctl.signal)
         .then((data) => {
           if (!ctl.signal.aborted) setFound(data)
         })
@@ -132,6 +133,30 @@ export default function CommandPalette() {
       ctl.abort()
     }
   }, [needle, app.signed])
+
+  async function loadMoreFind() {
+    if (!needle || !found?.nextCursor || loadingMore) return
+    setLoadingMore(true)
+    try {
+      const next = await api.findPage(needle, found.nextCursor)
+      setFound((prev) => {
+        if (!prev) return next
+        const seen = new Set(prev.items.map((m) => `${m.id}:${m.roundId ?? ''}:${m.candidateId ?? ''}`))
+        return {
+          items: [
+            ...prev.items,
+            ...next.items.filter((m) => !seen.has(`${m.id}:${m.roundId ?? ''}:${m.candidateId ?? ''}`)),
+          ],
+          more: next.more,
+          nextCursor: next.nextCursor,
+        }
+      })
+    } catch (e) {
+      setError(failText(e))
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   const localSources = useMemo(() => {
     const map = new Map<string, Project>()
@@ -487,6 +512,16 @@ export default function CommandPalette() {
             </div>
           ))}
         </div>
+        {found?.more && found.nextCursor && (
+          <button
+            type="button"
+            className="secondary small mx-auto flex"
+            disabled={loadingMore}
+            onClick={() => void loadMoreFind()}
+          >
+            {loadingMore ? '불러오는 중…' : '검색 결과 더 보기'}
+          </button>
+        )}
         {!flatItems.length && !searching && (
           <p className="py-3 text-center text-[13px] text-muted">
             일치하는 작업이나 명령이 없습니다. 검색어를 바꿔 보세요.

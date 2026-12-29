@@ -46,7 +46,11 @@ const organization = z.union([
 ])
 const meta = `id,title,starred,bucket,overview AS info,revision::integer,updated_at AS "updatedAt"`
 const shape = `${meta},state`
-const checkpointMeta = `id,name,kind,rounds,revision::integer,created_at AS "createdAt"`
+const checkpointMeta = `id,name,kind,rounds,revision::integer,created_at AS "createdAt",
+  (SELECT coalesce(sum(jsonb_array_length(coalesce(r->'candidates','[]'::jsonb))),0)::int
+   FROM jsonb_array_elements(coalesce(state->'rounds','[]'::jsonb)) r) AS candidates,
+  jsonb_array_length(coalesce(state->'pins','[]'::jsonb))::int AS pins,
+  jsonb_array_length(coalesce(state->'decisions','[]'::jsonb))::int AS decisions`
 const checkpointName = z.string().trim().min(1).max(90)
 const checkpointParams = z.object({ id: z.uuid(), point: z.uuid() })
 const cursorTimestamp = z
@@ -91,8 +95,9 @@ function summarize(state: Record<string, unknown>): ProjectSummary {
   const count = (v: unknown) => (Array.isArray(v) ? v.length : 0)
   const phrase = [current?.change, current?.goal].find((x) => typeof x === 'string' && x.trim())
   const todo = Array.isArray(current?.followUp?.items)
-    ? current.followUp.items.find((item: any) => item?.done === false && typeof item?.label === 'string')
-        ?.label
+    ? (current.followUp.items as { done?: unknown; label?: unknown }[]).find(
+        (item) => item?.done === false && typeof item?.label === 'string',
+      )?.label
     : undefined
   const next = todo ?? current?.followUp?.note
   const format =
@@ -132,7 +137,8 @@ async function requireIdle(db: PoolClient, user: string, project: string) {
 }
 
 async function locked(db: PoolClient, user: string, id: string, includeTrash = false) {
-  await db.query('SELECT id FROM idk_users WHERE id=$1 FOR UPDATE', [user])
+  // Lock only the target project row so concurrent edits to different projects by the same user
+  // never block one another; checkHistory atomically updates idk_user_usage at admission.
   const result = await db.query(
     `SELECT ${shape},receipt,receipt_digest,
       (pg_column_size(state)+coalesce(pg_column_size(catalog),0)+coalesce(pg_column_size(overview),0))::bigint AS row_bytes
@@ -287,6 +293,10 @@ function registerCheckpoints(app: FastifyInstance, s: Services, capacity: number
   })
 }
 
+function escapeLike(raw: string): string {
+  return '%' + raw.toLowerCase().replace(/[\\%_]/g, (c) => '\\' + c) + '%'
+}
+
 export function projectRoutes(app: FastifyInstance, s: Services, historyBytes: number) {
   registerCheckpoints(app, s, historyBytes)
   app.post('/api/find', async (req) => {
@@ -294,40 +304,34 @@ export function projectRoutes(app: FastifyInstance, s: Services, historyBytes: n
     const { q, limit, cursor } = findBodySchema.parse(req.body)
     const decoded = cursor ? decodeCursor(cursor, findCursorSchema) : undefined
     const pageSize = limit ?? 40
-    // Only entries still reachable from this project's workspace are searchable.
+    const pattern = escapeLike(q)
+    // Query normalized search index table so lower(label) LIKE hits pg_trgm GIN index directly.
     const matches = await s.sql.query(
-      `WITH matches AS (
-      SELECT id,title,updated_at,0::bigint AS pos,title AS label,NULL AS rid,NULL AS cid
-        FROM idk_projects WHERE user_id=$1 AND bucket<>'trash' AND strpos(lower(title),lower($2))>0
-      UNION ALL
-      SELECT p.id,p.title,p.updated_at,entry.ord::bigint AS pos,
-        concat_ws(' · ',left(coalesce(j.overview->>'title',j.result#>>'{artifact,title}'),180),
-          nullif(entry.e->>'l',''),left(coalesce(j.overview->>'summary',j.result#>>'{artifact,summary}'),200)),entry.e->>'r',entry.e->>'c'
-      FROM idk_projects p
-      CROSS JOIN LATERAL jsonb_array_elements(coalesce(p.catalog,idk_catalog(p.state))) WITH ORDINALITY AS entry(e,ord)
-      LEFT JOIN idk_runs j ON j.project_id=p.id AND j.user_id=p.user_id AND j.payload->>'ticket'=entry.e->>'t'
-      WHERE p.user_id=$1 AND p.bucket<>'trash'
-    ) SELECT id,title,label,rid AS "roundId",cid AS "candidateId",
-        updated_at::text AS "_cursorAt",pos AS "_pos"
-      FROM matches
-      WHERE strpos(lower(label),lower($2))>0
-      AND ($3::integer IS NULL OR (
-        (CASE WHEN pos = 0 THEN 0 ELSE 1 END) > $3
-        OR (
-          (CASE WHEN pos = 0 THEN 0 ELSE 1 END) = $3
-          AND (
-            updated_at < $4::timestamptz
-            OR (
-              updated_at = $4::timestamptz
-              AND (id > $5::uuid OR (id = $5::uuid AND pos > $6::bigint))
+      `SELECT s.project_id AS id, p.title, s.label,
+        s.round_id AS "roundId", s.candidate_id AS "candidateId",
+        s.updated_at::text AS "_cursorAt", s.pos AS "_pos"
+      FROM idk_project_search s
+      JOIN idk_projects p ON p.id = s.project_id AND p.user_id = s.user_id
+      WHERE s.user_id = $1 AND p.bucket <> 'trash'
+        AND lower(s.label) LIKE $2 ESCAPE '\\'
+        AND ($3::integer IS NULL OR (
+          (CASE WHEN s.pos = 0 THEN 0 ELSE 1 END) > $3
+          OR (
+            (CASE WHEN s.pos = 0 THEN 0 ELSE 1 END) = $3
+            AND (
+              s.updated_at < $4::timestamptz
+              OR (
+                s.updated_at = $4::timestamptz
+                AND (s.project_id > $5::uuid OR (s.project_id = $5::uuid AND s.pos > $6::bigint))
+              )
             )
           )
-        )
-      ))
-      ORDER BY (pos=0) DESC,updated_at DESC,id,pos LIMIT $7`,
+        ))
+      ORDER BY (s.pos = 0) DESC, s.updated_at DESC, s.project_id, s.pos
+      LIMIT $7`,
       [
         user,
-        q,
+        pattern,
         decoded ? decoded.r : null,
         decoded ? decoded.t : null,
         decoded ? decoded.id : null,
@@ -377,9 +381,24 @@ export function projectRoutes(app: FastifyInstance, s: Services, historyBytes: n
     const nextCursor = hasMore && last ? encodeCursor({ t: last._cursorAt, id: last.id }) : undefined
     return { projects, ...(nextCursor ? { nextCursor } : {}) }
   })
-  app.get('/api/projects/:id', async (req) => {
+  app.get('/api/projects/:id', async (req, reply) => {
     const user = await s.requireUser(req)
-    return s.getProject(user.id, objectId(req.params))
+    const id = objectId(req.params)
+    const ifNoneMatch = req.headers['if-none-match']
+    if (typeof ifNoneMatch === 'string' && ifNoneMatch.includes('W/"v')) {
+      const rev = await s.sql.query(
+        "SELECT revision FROM idk_projects WHERE user_id=$1 AND id=$2 AND bucket<>'trash'",
+        [user.id, id],
+      )
+      if (!rev.rowCount) throw notFound()
+      const etag = `W/"v${rev.rows[0].revision}"`
+      if (ifNoneMatch.split(',').some((tag) => tag.trim() === etag)) {
+        return reply.header('ETag', etag).header('Cache-Control', 'private, no-cache').code(304).send()
+      }
+    }
+    const project = await s.getProject(user.id, id)
+    reply.header('ETag', `W/"v${project.revision}"`).header('Cache-Control', 'private, no-cache')
+    return project
   })
   app.get('/api/projects/created/:id', async (req) => {
     const { id: user } = await s.requireUser(req)

@@ -64,8 +64,19 @@ type Dialog = 'run' | 'source' | 'apply'
 // their in-memory artifact and never enter shared or persistent browser storage.
 const drafts = new WeakMap<Artifact, Artifact['files']>()
 // Carry source-repo file deletions across candidate revision saves so RunDialog
-// can review or restore them before launching a build.
+// can review or restore them before launching a build (bounded LRU to prevent unbounded growth).
+const MAX_PENDING_DELETES = 20
 const pendingDeletes = new Map<string, string[]>()
+
+function rememberPendingDeletes(candidateId: string, paths: string[]) {
+  pendingDeletes.delete(candidateId)
+  if (!paths.length) return
+  pendingDeletes.set(candidateId, paths)
+  if (pendingDeletes.size > MAX_PENDING_DELETES) {
+    const oldest = pendingDeletes.keys().next().value
+    if (oldest !== undefined) pendingDeletes.delete(oldest)
+  }
+}
 
 function baseName(filePath: string) {
   const idx = filePath.lastIndexOf('/')
@@ -138,6 +149,23 @@ function BuildSession(props: BuildProps) {
     runFor(jobs, candidate.appliedTicket)
   const output = job?.result?.build
   const applyJob = app?.payload.buildId === output?.buildId ? app : undefined
+  const previousBuildJob = useMemo(() => {
+    const parentBuild = parent?.buildTicket ? runFor(jobs, parent.buildTicket) : undefined
+    if (
+      parentBuild &&
+      parentBuild.id !== job?.id &&
+      (parentBuild.result?.build?.screenshots || parentBuild.result?.build?.stateScreenshots)
+    ) {
+      return parentBuild
+    }
+    return jobs.find(
+      (j) =>
+        j.id !== job?.id &&
+        j.payload.kind === 'build' &&
+        (!job || j.createdAt <= job.createdAt) &&
+        Boolean(j.result?.build?.screenshots || j.result?.build?.stateScreenshots),
+    )
+  }, [parent?.buildTicket, jobs, job])
   const running = !!(job && isActive(job))
   const changing = !!(applyJob && isActive(applyJob))
   const source = state.settings.source
@@ -337,8 +365,7 @@ function BuildSession(props: BuildProps) {
             (p) => !Object.hasOwn(files, p) && (!sourcePathSet.size || sourcePathSet.has(p)),
           )
         : []
-      if (carryDeletes.length) pendingDeletes.set(candidate.id, carryDeletes)
-      else pendingDeletes.delete(candidate.id)
+      rememberPendingDeletes(candidate.id, carryDeletes)
       await props.onSave({ ...artifact, files })
       drafts.delete(artifact)
       onToast(
@@ -478,7 +505,11 @@ function BuildSession(props: BuildProps) {
               title="실시간 미리보기"
               aria-label="실시간 미리보기"
               aria-pressed={live}
-              onClick={() => setLive(!live)}
+              onClick={() => {
+                const next = !live
+                setLive(next)
+                if (next && window.innerWidth < 1100) setSidebarOpen(false)
+              }}
             >
               <Monitor size={16} />
             </button>
@@ -622,7 +653,7 @@ function BuildSession(props: BuildProps) {
                           aria-label={tabPath + ' 탭 닫기'}
                           onClick={() => closeTab(tabPath)}
                           className={classNames(
-                            'inline-grid place-items-center h-5 w-5 mr-1 rounded-xs text-muted hover:bg-inset hover:text-ink transition-opacity shrink-0',
+                            'inline-grid place-items-center h-6 w-6 min-h-6 min-w-6 mr-1 rounded-xs text-muted hover:bg-inset hover:text-ink transition-opacity shrink-0 [@media(hover:none)]:opacity-85',
                             isCurrent
                               ? 'opacity-80 hover:opacity-100'
                               : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
@@ -741,6 +772,7 @@ function BuildSession(props: BuildProps) {
       {pane === 'results' && (
         <Results
           job={job}
+          previousBuildJob={previousBuildJob}
           openRun={openRun}
           repair={handleRepair}
           onError={onToast}

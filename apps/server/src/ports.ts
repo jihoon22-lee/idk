@@ -1,24 +1,12 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Pool } from 'pg'
-import type { StreamDelta } from '@idk/contracts'
+import type { ProjectInfo as ContractProjectInfo, Session, StreamDelta } from '@idk/contracts'
+import type { StreamBus } from './stream-bus.ts'
 
-export type ServerMode = 'self' | 'public'
-export interface User {
-  id: string
-  email: string
-}
-export interface Session {
-  user: User | null
-  mode: ServerMode
-  canRegister: boolean
-  openrouter: boolean
-}
-export interface ProjectInfo {
-  id: string
-  title: string
-  revision: number
-  updatedAt: string
-}
+export type ServerMode = Session['mode']
+export type User = NonNullable<Session['user']>
+export type { Session }
+export type ProjectInfo = Pick<ContractProjectInfo, 'id' | 'title' | 'revision' | 'updatedAt'>
 export interface Project extends ProjectInfo {
   state: Record<string, unknown>
 }
@@ -71,8 +59,9 @@ export interface LogSink {
   error(obj: Record<string, unknown>, msg: string): void
   warn(obj: Record<string, unknown>, msg: string): void
 }
+
 export interface Integration {
-  register(app: FastifyInstance, svc: Services): Promise<void>
+  register(app: FastifyInstance, svc: Services, streamBus?: StreamBus): Promise<void>
   run(ctx: RunContext, payload: Record<string, unknown>): Promise<unknown>
   close?(): void | Promise<void>
 }

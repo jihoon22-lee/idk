@@ -9,7 +9,10 @@ export const RUN_EVENTS_CHANNEL = 'idk_run_events'
 const MAX_CHUNKS_PER_RUN = 512
 const MAX_BYTES_PER_RUN = 256 * 1024
 const CLEANUP_DELAY_MS = 60_000
+const ORPHAN_TTL_MS = 10 * 60_000
 const MAX_DELTA_CHARS = 16_384
+// Stay safely under PostgreSQL's 8,000-byte pg_notify payload ceiling even for multi-byte UTF-8.
+const NOTIFY_SLICE_BYTES = 5_400
 const RECONNECT_INITIAL_MS = 1_000
 const RECONNECT_MAX_MS = 30_000
 
@@ -22,37 +25,66 @@ export type StreamChunk = {
 export type StreamEvent = { kind: 'delta'; chunk: StreamChunk } | { kind: 'update' } | { kind: 'done' }
 
 export type StreamListener = (event: StreamEvent) => void
+export type ProjectRunListener = (runId: string, event: StreamEvent) => void
 
 export interface StreamBusOptions {
   databaseUrl?: string
   pool?: Pool
   onWake?: () => void
   onCancel?: (runId: string) => void
+  onRunnerRevoke?: (userId: string) => void
+  onSessionRevoke?: (tokenHash: string) => void
   logger?: Pick<LogSink, 'warn' | 'error'>
 }
 
 type RunBuffer = {
   nextSeq: number
   chunks: StreamChunk[]
+  head: number
   bytes: number
   finished: boolean
+  projectId?: string
   cleanupTimer?: NodeJS.Timeout
+  orphanTimer?: NodeJS.Timeout
 }
 
 function chunkBytes(chunk: StreamChunk): number {
   return Buffer.byteLength(chunk.text ?? '') + Buffer.byteLength(chunk.reasoning ?? '')
 }
 
+function splitUtf8Slices(str: string, maxBytes: number): string[] {
+  if (Buffer.byteLength(str) <= maxBytes) return [str]
+  const out: string[] = []
+  let start = 0
+  while (start < str.length) {
+    let end = Math.min(str.length, start + Math.max(1, Math.floor(maxBytes / 3)))
+    while (end < str.length && Buffer.byteLength(str.slice(start, end + 1)) <= maxBytes) {
+      end++
+    }
+    if (end === start) end = Math.min(str.length, start + 1)
+    // Avoid splitting a surrogate pair in half.
+    const lastCode = str.charCodeAt(end - 1)
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff && end < str.length) end++
+    out.push(str.slice(start, end))
+    start = end
+  }
+  return out
+}
+
 export class StreamBus {
-  private readonly instanceId = randomUUID()
+  readonly instanceId = randomUUID()
   private readonly databaseUrl?: string
   private readonly pool?: Pool
   private readonly log?: Pick<LogSink, 'warn' | 'error'>
   private onWake?: () => void
   private onCancel?: (runId: string) => void
+  private onRunnerRevoke?: (userId: string) => void
+  private onSessionRevoke?: (tokenHash: string) => void
 
   private buffers = new Map<string, RunBuffer>()
+  private runProjects = new Map<string, string>()
   private subscribers = new Map<string, Set<StreamListener>>()
+  private projectSubscribers = new Map<string, Set<ProjectRunListener>>()
   private pendingNotifies = new Set<Promise<unknown>>()
 
   private client?: Client
@@ -66,12 +98,45 @@ export class StreamBus {
     this.pool = options.pool
     this.onWake = options.onWake
     this.onCancel = options.onCancel
+    this.onRunnerRevoke = options.onRunnerRevoke
+    this.onSessionRevoke = options.onSessionRevoke
     this.log = options.logger
   }
 
-  setHandlers(handlers: { onWake?: () => void; onCancel?: (runId: string) => void }) {
-    this.onWake = handlers.onWake
-    this.onCancel = handlers.onCancel
+  setHandlers(handlers: {
+    onWake?: () => void
+    onCancel?: (runId: string) => void
+    onRunnerRevoke?: (userId: string) => void
+    onSessionRevoke?: (tokenHash: string) => void
+  }) {
+    if (handlers.onWake !== undefined) this.onWake = handlers.onWake
+    if (handlers.onCancel !== undefined) this.onCancel = handlers.onCancel
+    if (handlers.onRunnerRevoke !== undefined) this.onRunnerRevoke = handlers.onRunnerRevoke
+    if (handlers.onSessionRevoke !== undefined) this.onSessionRevoke = handlers.onSessionRevoke
+  }
+
+  isListening(): boolean {
+    return !this.closed && Boolean(this.client)
+  }
+
+  stats() {
+    let runSubscribers = 0
+    for (const set of this.subscribers.values()) runSubscribers += set.size
+    let projectSubscribers = 0
+    for (const set of this.projectSubscribers.values()) projectSubscribers += set.size
+    return {
+      listening: this.isListening(),
+      activeBuffers: this.buffers.size,
+      runSubscribers,
+      projectSubscribers,
+      pendingNotifies: this.pendingNotifies.size,
+    }
+  }
+
+  associateProject(runId: string, projectId: string) {
+    this.runProjects.set(runId, projectId)
+    const buf = this.buffers.get(runId)
+    if (buf) buf.projectId = projectId
   }
 
   start(): Promise<void> {
@@ -111,15 +176,41 @@ export class StreamBus {
         return
       }
       if (!parsed || typeof parsed !== 'object') return
-      const ev = parsed as { t?: unknown; id?: unknown; src?: unknown }
+      const ev = parsed as {
+        t?: unknown
+        id?: unknown
+        pid?: unknown
+        src?: unknown
+        tx?: unknown
+        rs?: unknown
+      }
       if (ev.src === this.instanceId) return
       if (ev.t === 'wake') {
         this.onWake?.()
+        if (typeof ev.id === 'string' && typeof ev.pid === 'string') {
+          this.associateProject(ev.id, ev.pid)
+          this.emit(ev.id, { kind: 'update' })
+        }
       } else if (ev.t === 'cancel' && typeof ev.id === 'string') {
         this.onCancel?.(ev.id)
         this.emit(ev.id, { kind: 'update' })
       } else if (ev.t === 'update' && typeof ev.id === 'string') {
+        if (typeof ev.pid === 'string') this.associateProject(ev.id, ev.pid)
         this.emit(ev.id, { kind: 'update' })
+      } else if (ev.t === 'done' && typeof ev.id === 'string') {
+        if (typeof ev.pid === 'string') this.associateProject(ev.id, ev.pid)
+        this.finishLocal(ev.id)
+      } else if (ev.t === 'delta' && typeof ev.id === 'string') {
+        if (typeof ev.pid === 'string') this.associateProject(ev.id, ev.pid)
+        const delta: StreamDelta = {
+          ...(typeof ev.tx === 'string' ? { text: ev.tx } : {}),
+          ...(typeof ev.rs === 'string' ? { reasoning: ev.rs } : {}),
+        }
+        this.pushDeltaLocal(ev.id, delta)
+      } else if (ev.t === 'runner_revoke' && typeof ev.id === 'string') {
+        this.onRunnerRevoke?.(ev.id)
+      } else if (ev.t === 'session_revoke' && typeof ev.id === 'string') {
+        this.onSessionRevoke?.(ev.id)
       }
     })
     try {
@@ -157,21 +248,50 @@ export class StreamBus {
 
   private emit(runId: string, event: StreamEvent) {
     const listeners = this.subscribers.get(runId)
-    if (!listeners || listeners.size === 0) return
-    for (const listener of Array.from(listeners)) {
-      try {
-        listener(event)
-      } catch {
-        // Isolate subscriber errors so one broken listener never disrupts other clients.
+    if (listeners && listeners.size > 0) {
+      for (const listener of Array.from(listeners)) {
+        try {
+          listener(event)
+        } catch {
+          // Isolate subscriber errors so one broken listener never disrupts other clients.
+        }
+      }
+    }
+    const projectId = this.buffers.get(runId)?.projectId ?? this.runProjects.get(runId)
+    if (projectId) {
+      const pListeners = this.projectSubscribers.get(projectId)
+      if (pListeners && pListeners.size > 0) {
+        for (const listener of Array.from(pListeners)) {
+          try {
+            listener(runId, event)
+          } catch {
+            // Isolate subscriber errors.
+          }
+        }
       }
     }
   }
 
-  private broadcast(payload: { t: 'wake' | 'cancel' | 'update'; id?: string }) {
-    if (this.closed || !this.pool) return
-    const raw = JSON.stringify({ ...payload, src: this.instanceId })
-    const p = this.pool
-      .query('SELECT pg_notify($1, $2)', [RUN_EVENTS_CHANNEL, raw])
+  private broadcast(payload: Record<string, unknown>) {
+    this.broadcastBatch([payload])
+  }
+
+  private broadcastBatch(payloads: Record<string, unknown>[]) {
+    if (this.closed || !this.pool || !payloads.length) return
+    const encoded: string[] = []
+    for (const payload of payloads) {
+      const raw = JSON.stringify({ ...payload, src: this.instanceId })
+      if (Buffer.byteLength(raw) <= 7_900) encoded.push(raw)
+    }
+    if (!encoded.length) return
+    const p = (
+      encoded.length === 1
+        ? this.pool.query('SELECT pg_notify($1, $2)', [RUN_EVENTS_CHANNEL, encoded[0]])
+        : this.pool.query(
+            'SELECT pg_notify($1, v) FROM unnest($2::text[]) WITH ORDINALITY AS t(v, ord) ORDER BY ord',
+            [RUN_EVENTS_CHANNEL, encoded],
+          )
+    )
       .catch(() => {})
       .finally(() => {
         this.pendingNotifies.delete(p)
@@ -179,7 +299,25 @@ export class StreamBus {
     this.pendingNotifies.add(p)
   }
 
-  pushDelta(runId: string, delta: StreamDelta): StreamChunk | undefined {
+  private scheduleOrphanExpiry(runId: string, buf: RunBuffer) {
+    if (buf.orphanTimer) clearTimeout(buf.orphanTimer)
+    buf.orphanTimer = setTimeout(() => {
+      this.deleteBuffer(runId)
+    }, ORPHAN_TTL_MS)
+    buf.orphanTimer.unref()
+  }
+
+  private deleteBuffer(runId: string) {
+    const buf = this.buffers.get(runId)
+    if (buf) {
+      if (buf.cleanupTimer) clearTimeout(buf.cleanupTimer)
+      if (buf.orphanTimer) clearTimeout(buf.orphanTimer)
+      this.buffers.delete(runId)
+    }
+    this.runProjects.delete(runId)
+  }
+
+  private pushDeltaLocal(runId: string, delta: StreamDelta, projectId?: string): StreamChunk | undefined {
     if (this.closed) return undefined
     const text =
       typeof delta.text === 'string' && delta.text.length > 0
@@ -193,12 +331,23 @@ export class StreamBus {
 
     let buf = this.buffers.get(runId)
     if (!buf) {
-      buf = { nextSeq: 0, chunks: [], bytes: 0, finished: false }
+      buf = {
+        nextSeq: 0,
+        chunks: [],
+        head: 0,
+        bytes: 0,
+        finished: false,
+        projectId: projectId ?? this.runProjects.get(runId),
+      }
       this.buffers.set(runId, buf)
-    } else if (buf.cleanupTimer) {
-      clearTimeout(buf.cleanupTimer)
-      buf.cleanupTimer = undefined
+    } else {
+      if (projectId && !buf.projectId) buf.projectId = projectId
+      if (buf.cleanupTimer) {
+        clearTimeout(buf.cleanupTimer)
+        buf.cleanupTimer = undefined
+      }
     }
+    this.scheduleOrphanExpiry(runId, buf)
 
     const chunk: StreamChunk = {
       seq: ++buf.nextSeq,
@@ -209,23 +358,53 @@ export class StreamBus {
     buf.chunks.push(chunk)
     buf.bytes += size
 
+    // O(1) amortized head-pointer eviction instead of O(N) Array.shift().
     while (
-      buf.chunks.length > MAX_CHUNKS_PER_RUN ||
-      (buf.chunks.length > 1 && buf.bytes > MAX_BYTES_PER_RUN)
+      buf.chunks.length - buf.head > MAX_CHUNKS_PER_RUN ||
+      (buf.chunks.length - buf.head > 1 && buf.bytes > MAX_BYTES_PER_RUN)
     ) {
-      const evicted = buf.chunks.shift()!
+      const evicted = buf.chunks[buf.head++]!
       buf.bytes -= chunkBytes(evicted)
+    }
+    if (buf.head >= 256 && buf.head * 2 >= buf.chunks.length) {
+      buf.chunks = buf.chunks.slice(buf.head)
+      buf.head = 0
     }
 
     this.emit(runId, { kind: 'delta', chunk })
     return chunk
   }
 
+  pushDelta(runId: string, delta: StreamDelta, projectId?: string): StreamChunk | undefined {
+    const chunk = this.pushDeltaLocal(runId, delta, projectId)
+    if (!chunk || !this.pool) return chunk
+    const pid = projectId ?? this.buffers.get(runId)?.projectId ?? this.runProjects.get(runId)
+    // Propagate delta across server instances in safe <= 5.4 KiB UTF-8 chunks in strict FIFO order.
+    const frames: Record<string, unknown>[] = []
+    if (chunk.text) {
+      for (const slice of splitUtf8Slices(chunk.text, NOTIFY_SLICE_BYTES)) {
+        frames.push({ t: 'delta', id: runId, ...(pid ? { pid } : {}), tx: slice })
+      }
+    }
+    if (chunk.reasoning) {
+      for (const slice of splitUtf8Slices(chunk.reasoning, NOTIFY_SLICE_BYTES)) {
+        frames.push({ t: 'delta', id: runId, ...(pid ? { pid } : {}), rs: slice })
+      }
+    }
+    this.broadcastBatch(frames)
+    return chunk
+  }
+
   replay(runId: string, afterSeq = 0): StreamChunk[] {
     const buf = this.buffers.get(runId)
-    if (!buf || buf.chunks.length === 0) return []
+    if (!buf || buf.head >= buf.chunks.length) return []
     const minSeq = Number.isFinite(afterSeq) && afterSeq > 0 ? afterSeq : 0
-    return buf.chunks.filter((chunk) => chunk.seq > minSeq)
+    const out: StreamChunk[] = []
+    for (let i = buf.head; i < buf.chunks.length; i++) {
+      const chunk = buf.chunks[i]!
+      if (chunk.seq > minSeq) out.push(chunk)
+    }
+    return out
   }
 
   isFinished(runId: string): boolean {
@@ -247,38 +426,88 @@ export class StreamBus {
     }
   }
 
-  notifyUpdate(runId: string) {
-    if (this.closed) return
-    this.emit(runId, { kind: 'update' })
-    this.broadcast({ t: 'update', id: runId })
+  subscribeProject(projectId: string, listener: ProjectRunListener): () => void {
+    let set = this.projectSubscribers.get(projectId)
+    if (!set) {
+      set = new Set()
+      this.projectSubscribers.set(projectId, set)
+    }
+    set.add(listener)
+    return () => {
+      const current = this.projectSubscribers.get(projectId)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) this.projectSubscribers.delete(projectId)
+    }
   }
 
-  finish(runId: string) {
+  notifyUpdate(runId: string, projectId?: string) {
+    if (this.closed) return
+    if (projectId) this.associateProject(runId, projectId)
+    const pid = projectId ?? this.runProjects.get(runId)
+    this.emit(runId, { kind: 'update' })
+    this.broadcast({ t: 'update', id: runId, ...(pid ? { pid } : {}) })
+  }
+
+  private finishLocal(runId: string) {
     if (this.closed) return
     let buf = this.buffers.get(runId)
     if (!buf) {
-      buf = { nextSeq: 0, chunks: [], bytes: 0, finished: true }
+      buf = {
+        nextSeq: 0,
+        chunks: [],
+        head: 0,
+        bytes: 0,
+        finished: true,
+        projectId: this.runProjects.get(runId),
+      }
       this.buffers.set(runId, buf)
     } else {
       buf.finished = true
     }
+    if (buf.orphanTimer) {
+      clearTimeout(buf.orphanTimer)
+      buf.orphanTimer = undefined
+    }
     if (buf.cleanupTimer) clearTimeout(buf.cleanupTimer)
     buf.cleanupTimer = setTimeout(() => {
-      this.buffers.delete(runId)
+      this.deleteBuffer(runId)
     }, CLEANUP_DELAY_MS)
     buf.cleanupTimer.unref()
     this.emit(runId, { kind: 'done' })
   }
 
-  publishWake(runId?: string) {
+  finish(runId: string, projectId?: string) {
     if (this.closed) return
-    this.broadcast({ t: 'wake', ...(runId ? { id: runId } : {}) })
+    if (projectId) this.associateProject(runId, projectId)
+    const pid = projectId ?? this.runProjects.get(runId)
+    this.finishLocal(runId)
+    this.broadcast({ t: 'done', id: runId, ...(pid ? { pid } : {}) })
+  }
+
+  publishWake(runId?: string, projectId?: string) {
+    if (this.closed) return
+    if (runId && projectId) {
+      this.associateProject(runId, projectId)
+      this.emit(runId, { kind: 'update' })
+    }
+    this.broadcast({ t: 'wake', ...(runId ? { id: runId } : {}), ...(projectId ? { pid: projectId } : {}) })
   }
 
   publishCancel(runId: string) {
     if (this.closed) return
     this.emit(runId, { kind: 'update' })
     this.broadcast({ t: 'cancel', id: runId })
+  }
+
+  publishRunnerRevoke(userId: string) {
+    if (this.closed) return
+    this.broadcast({ t: 'runner_revoke', id: userId })
+  }
+
+  publishSessionRevoke(tokenHash: string) {
+    if (this.closed) return
+    this.broadcast({ t: 'session_revoke', id: tokenHash })
   }
 
   async close(): Promise<void> {
@@ -289,9 +518,12 @@ export class StreamBus {
     }
     for (const buf of this.buffers.values()) {
       if (buf.cleanupTimer) clearTimeout(buf.cleanupTimer)
+      if (buf.orphanTimer) clearTimeout(buf.orphanTimer)
     }
     this.buffers.clear()
+    this.runProjects.clear()
     this.subscribers.clear()
+    this.projectSubscribers.clear()
     if (this.connecting) {
       await this.connecting.catch(() => {})
     }
