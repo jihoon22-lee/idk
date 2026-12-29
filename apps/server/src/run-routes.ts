@@ -9,8 +9,10 @@ import { objectId, overQuota, notFound } from './errors.ts'
 type Progress = Omit<Run, 'payload' | 'result'> & { progress: true }
 type Update = Run | Progress
 
-const SAFETY_CHECK_MS = 4_000
+const SAFETY_CHECK_MS = 15_000
 const KEEPALIVE_MS = 15_000
+const MAX_TOTAL_SSE = 256
+const MAX_USER_SSE = 18
 
 // Clients that already have the request only need the mutable fields during execution.
 // Keep terminal events complete, including evidence, even after a reconnect.
@@ -50,13 +52,38 @@ function formatDelta(runId: string, chunk: StreamChunk): string {
   return `id: ${chunk.seq}\nevent: delta\ndata: ${JSON.stringify(payload)}\n\n`
 }
 
-/** Event-driven SSE stream backed by StreamBus with delta replay and a 4s safety fallback. */
+/** Event-driven SSE stream backed by StreamBus with drain-replay backpressure recovery
+ * and O(1) per-user client accounting. Supports both single-run and multiplexed project streams. */
 class Streams {
   private clients = new Map<FastifyReply['raw'], string>()
+  private userCounts = new Map<string, number>()
+
+  private register(res: FastifyReply['raw'], userId: string): boolean {
+    const userCount = this.userCounts.get(userId) ?? 0
+    if (this.clients.size >= MAX_TOTAL_SSE || userCount >= MAX_USER_SSE) {
+      throw overQuota('열려 있는 실시간 연결이 너무 많습니다.')
+    }
+    if (res.destroyed) return false
+    this.clients.set(res, userId)
+    this.userCounts.set(userId, userCount + 1)
+    return true
+  }
+
+  private unregister(res: FastifyReply['raw']) {
+    const userId = this.clients.get(res)
+    if (!userId) return
+    this.clients.delete(res)
+    const next = (this.userCounts.get(userId) ?? 1) - 1
+    if (next <= 0) this.userCounts.delete(userId)
+    else this.userCounts.set(userId, next)
+  }
+
   close() {
     for (const res of this.clients.keys()) res.end()
     this.clients.clear()
+    this.userCounts.clear()
   }
+
   send(
     req: FastifyRequest,
     reply: FastifyReply,
@@ -66,15 +93,8 @@ class Streams {
     stamp: string,
     streamBus?: StreamBus,
   ) {
-    if (
-      this.clients.size >= 256 ||
-      Array.from(this.clients.values()).filter((u) => u === user.id).length >= 18
-    ) {
-      throw overQuota('열려 있는 실시간 연결이 너무 많습니다.')
-    }
     const res = reply.raw
-    if (res.destroyed) return
-    this.clients.set(res, user.id)
+    if (!this.register(res, user.id)) return
     reply.hijack()
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -86,6 +106,7 @@ class Streams {
     let last = stamp
     let lastSent = Date.now()
     let lastDeltaSeq = parseLastEventId(req.headers['last-event-id'])
+    let paused = false
     let timer: NodeJS.Timeout | undefined
     let unsubscribe: (() => void) | undefined
     let checking = false
@@ -93,7 +114,7 @@ class Streams {
     let pendingForce = false
 
     const cleanup = () => {
-      this.clients.delete(res)
+      this.unregister(res)
       clearTimeout(timer)
       timer = undefined
       unsubscribe?.()
@@ -112,11 +133,44 @@ class Streams {
       if (!active(run)) endStream()
     }
 
+    const flushReplay = () => {
+      if (!streamBus || res.destroyed || res.writableEnded) return
+      for (const chunk of streamBus.replay(first.id, lastDeltaSeq)) {
+        if (res.destroyed || res.writableEnded) return
+        if (res.writableNeedDrain) {
+          scheduleDrainReplay()
+          return
+        }
+        res.write(formatDelta(first.id, chunk))
+        lastDeltaSeq = chunk.seq
+        lastSent = Date.now()
+      }
+    }
+
+    const scheduleDrainReplay = () => {
+      if (paused || res.destroyed || res.writableEnded) return
+      if (Date.now() - lastSent > 60_000) {
+        res.destroy()
+        return
+      }
+      paused = true
+      res.once('drain', () => {
+        paused = false
+        flushReplay()
+        if (pendingCheck && !checking && !res.destroyed && !res.writableEnded) {
+          const nextForce = pendingForce
+          pendingCheck = false
+          pendingForce = false
+          void check(false, nextForce)
+        }
+      })
+    }
+
     const writeDelta = (chunk: StreamChunk) => {
       if (res.destroyed || res.writableEnded) return
       if (chunk.seq <= lastDeltaSeq) return
-      if (res.writableNeedDrain) {
-        if (Date.now() - lastSent > 60_000) res.destroy()
+      if (paused || res.writableNeedDrain) {
+        scheduleDrainReplay()
         return
       }
       res.write(formatDelta(first.id, chunk))
@@ -133,9 +187,10 @@ class Streams {
       }
       checking = true
       try {
-        // Wait for network backpressure before constructing another potentially large snapshot.
         if (res.writableNeedDrain) {
-          if (Date.now() - lastSent > 60_000) res.destroy()
+          pendingCheck = true
+          if (force) pendingForce = true
+          scheduleDrainReplay()
           return
         }
         if ((await s.requireUser(req)).id !== user.id) {
@@ -161,7 +216,7 @@ class Streams {
         endStream()
       } finally {
         checking = false
-        if (pendingCheck && !res.destroyed && !res.writableEnded) {
+        if (pendingCheck && !paused && !res.destroyed && !res.writableEnded) {
           const nextForce = pendingForce
           pendingCheck = false
           pendingForce = false
@@ -185,10 +240,7 @@ class Streams {
     if (!active(first) || res.destroyed || res.writableEnded) return
 
     if (streamBus) {
-      for (const chunk of streamBus.replay(first.id, lastDeltaSeq)) {
-        if (res.destroyed || res.writableEnded) return
-        writeDelta(chunk)
-      }
+      flushReplay()
       unsubscribe = streamBus.subscribe(first.id, (ev) => {
         if (res.destroyed || res.writableEnded) return
         if (ev.kind === 'delta') {
@@ -202,6 +254,194 @@ class Streams {
       if (streamBus.isFinished(first.id)) {
         void check(false, true)
       }
+    }
+    scheduleSafety()
+  }
+
+  /** Multiplexed SSE endpoint: streams updates and live token deltas for ALL active runs
+   * in a project over a single EventSource connection (eliminating HTTP/1.1 4-stream caps). */
+  sendProject(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    projectId: string,
+    initialRuns: Array<{ run: Update; stamp: string }>,
+    user: User,
+    s: Services,
+    streamBus?: StreamBus,
+  ) {
+    const res = reply.raw
+    if (!this.register(res, user.id)) return
+    reply.hijack()
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, no-transform',
+      'X-Accel-Buffering': 'no',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    })
+    const compact = compactView(req.query)
+    const stamps = new Map<string, string>()
+    const lastDeltaSeqs = new Map<string, number>()
+    const dirtyRuns = new Set<string>()
+    let paused = false
+    let lastSent = Date.now()
+    let timer: NodeJS.Timeout | undefined
+    let unsubscribe: (() => void) | undefined
+    let checking = false
+
+    const cleanup = () => {
+      this.unregister(res)
+      clearTimeout(timer)
+      timer = undefined
+      unsubscribe?.()
+      unsubscribe = undefined
+    }
+
+    const endStream = () => {
+      cleanup()
+      if (!res.destroyed && !res.writableEnded) res.end()
+    }
+
+    const scheduleDrain = () => {
+      if (paused || res.destroyed || res.writableEnded) return
+      if (Date.now() - lastSent > 60_000) {
+        res.destroy()
+        return
+      }
+      paused = true
+      res.once('drain', () => {
+        paused = false
+        if (streamBus) {
+          for (const runId of stamps.keys()) {
+            const after = lastDeltaSeqs.get(runId) ?? 0
+            for (const chunk of streamBus.replay(runId, after)) {
+              if (res.destroyed || res.writableEnded) return
+              if (res.writableNeedDrain) {
+                scheduleDrain()
+                return
+              }
+              res.write(formatDelta(runId, chunk))
+              lastDeltaSeqs.set(runId, chunk.seq)
+              lastSent = Date.now()
+            }
+          }
+        }
+        if (dirtyRuns.size > 0) void flushDirty()
+      })
+    }
+
+    const writeSnapshot = (run: Update, stamp: string) => {
+      if (res.destroyed || res.writableEnded) return
+      res.write(`data: ${JSON.stringify(run)}\n\n`)
+      lastSent = Date.now()
+      if (active(run)) stamps.set(run.id, stamp)
+      else {
+        stamps.delete(run.id)
+        lastDeltaSeqs.delete(run.id)
+      }
+    }
+
+    const writeDelta = (runId: string, chunk: StreamChunk) => {
+      if (res.destroyed || res.writableEnded) return
+      const prev = lastDeltaSeqs.get(runId) ?? 0
+      if (chunk.seq <= prev) return
+      if (paused || res.writableNeedDrain) {
+        scheduleDrain()
+        return
+      }
+      res.write(formatDelta(runId, chunk))
+      lastDeltaSeqs.set(runId, chunk.seq)
+      lastSent = Date.now()
+    }
+
+    const flushDirty = async (fullSweep = false) => {
+      if (checking || res.destroyed || res.writableEnded) return
+      if (paused || res.writableNeedDrain) {
+        scheduleDrain()
+        return
+      }
+      checking = true
+      try {
+        if ((await s.requireUser(req)).id !== user.id) {
+          endStream()
+          return
+        }
+        const ids = new Set<string>(dirtyRuns)
+        dirtyRuns.clear()
+        if (fullSweep) {
+          const activeQ = await s.sql.query(
+            `SELECT id, updated_at::text AS stamp FROM idk_runs
+             WHERE user_id=$1 AND project_id=$2 AND status IN ('queued','running')`,
+            [user.id, projectId],
+          )
+          for (const row of activeQ.rows) {
+            if (stamps.get(row.id) !== row.stamp) ids.add(row.id)
+          }
+          for (const trackedId of stamps.keys()) {
+            if (!activeQ.rows.some((r) => r.id === trackedId)) ids.add(trackedId)
+          }
+        }
+        let emitted = false
+        for (const runId of ids) {
+          if (res.destroyed || res.writableEnded) return
+          const version = await liveVersion(s.sql, user.id, runId)
+          if (!version) {
+            stamps.delete(runId)
+            continue
+          }
+          const snap = await snapshot(s, user.id, runId, compact)
+          if (snap.projectId !== projectId) continue
+          if (stamps.get(runId) !== version || !active(snap)) {
+            writeSnapshot(snap, version)
+            emitted = true
+          }
+        }
+        if (!emitted && fullSweep && Date.now() - lastSent >= KEEPALIVE_MS) {
+          res.write(compact ? 'event: alive\ndata: 1\n\n' : ': keepalive\n\n')
+          lastSent = Date.now()
+        }
+      } catch {
+        endStream()
+      } finally {
+        checking = false
+        if (dirtyRuns.size > 0 && !paused && !res.destroyed && !res.writableEnded) {
+          void flushDirty(false)
+        }
+      }
+    }
+
+    const scheduleSafety = () => {
+      clearTimeout(timer)
+      if (res.destroyed || res.writableEnded) return
+      timer = setTimeout(() => {
+        void flushDirty(true).finally(() => {
+          scheduleSafety()
+        })
+      }, SAFETY_CHECK_MS)
+    }
+
+    res.once('close', cleanup)
+    for (const item of initialRuns) {
+      writeSnapshot(item.run, item.stamp)
+      if (streamBus && active(item.run)) {
+        streamBus.associateProject(item.run.id, projectId)
+        for (const chunk of streamBus.replay(item.run.id, 0)) {
+          writeDelta(item.run.id, chunk)
+        }
+      }
+    }
+    if (res.destroyed || res.writableEnded) return
+
+    if (streamBus) {
+      unsubscribe = streamBus.subscribeProject(projectId, (runId, ev) => {
+        if (res.destroyed || res.writableEnded) return
+        if (ev.kind === 'delta') {
+          writeDelta(runId, ev.chunk)
+        } else {
+          dirtyRuns.add(runId)
+          void flushDirty(false)
+        }
+      })
     }
     scheduleSafety()
   }
@@ -226,11 +466,12 @@ export function runRoutes(
   app.addHook('preClose', async () => streams.close())
   app.post('/api/projects/:id/runs', async (req, reply) => {
     const user = await svc.requireUser(req)
-    const run = await jobs.enqueue(user.id, objectId(req.params), req.body)
+    const projectId = objectId(req.params)
+    const run = await jobs.enqueue(user.id, projectId, req.body)
     if (active(run)) {
       reply.code(202)
       worker?.wake()
-      streamBus?.publishWake(run.id)
+      streamBus?.publishWake(run.id, projectId)
     }
     return run
   })
@@ -238,20 +479,61 @@ export function runRoutes(
     const user = await svc.requireUser(req)
     return jobs.list(user.id, objectId(req.params), req.query)
   })
-  app.get('/api/runs/:id/artifact', async (req) => {
+  app.get('/api/projects/:id/events', async (req, reply) => {
     const user = await svc.requireUser(req)
+    const projectId = objectId(req.params)
+    const exists = await svc.sql.query(
+      "SELECT 1 FROM idk_projects WHERE user_id=$1 AND id=$2 AND bucket<>'trash'",
+      [user.id, projectId],
+    )
+    if (!exists.rowCount) throw notFound()
+    const compact = compactView(req.query)
+    const activeQ = await svc.sql.query(
+      `SELECT id, updated_at::text AS stamp FROM idk_runs
+       WHERE user_id=$1 AND project_id=$2 AND status IN ('queued','running')
+       ORDER BY created_at ASC`,
+      [user.id, projectId],
+    )
+    const initialRuns: Array<{ run: Update; stamp: string }> = []
+    for (const row of activeQ.rows) {
+      const snap = await snapshot(svc, user.id, row.id, compact)
+      initialRuns.push({ run: snap, stamp: row.stamp })
+    }
+    streams.sendProject(req, reply, projectId, initialRuns, user, svc, streamBus)
+  })
+  app.get('/api/runs/:id/artifact', async (req, reply) => {
+    const user = await svc.requireUser(req)
+    const id = objectId(req.params)
+    const etag = `"art-${id}"`
+    if (req.headers['if-none-match'] === etag) {
+      return reply
+        .header('ETag', etag)
+        .header('Cache-Control', 'private, max-age=31536000, immutable')
+        .code(304)
+        .send()
+    }
     const result = await svc.sql.query(
       `SELECT j.project_id AS "projectId",j.payload->>'ticket' AS ticket,j.result->'artifact' AS artifact
       FROM idk_runs j JOIN idk_projects p ON j.user_id=p.user_id AND j.project_id=p.id
       WHERE j.user_id=$1 AND j.id=$2 AND p.bucket<>'trash' AND j.status='succeeded' AND j.result ? 'artifact'`,
-      [user.id, objectId(req.params)],
+      [user.id, id],
     )
     if (!result.rowCount) throw notFound()
+    reply.header('ETag', etag).header('Cache-Control', 'private, max-age=31536000, immutable')
     return result.rows[0]
   })
-  app.get('/api/runs/:id', async (req) => {
+  app.get('/api/runs/:id', async (req, reply) => {
     const user = await svc.requireUser(req)
-    return snapshot(svc, user.id, objectId(req.params), compactView(req.query))
+    const id = objectId(req.params)
+    const run = await snapshot(svc, user.id, id, compactView(req.query))
+    if (!active(run)) {
+      const etag = `"run-${id}-${run.status}"`
+      reply.header('ETag', etag).header('Cache-Control', 'private, max-age=31536000, immutable')
+      if (req.headers['if-none-match'] === etag) {
+        return reply.code(304).send()
+      }
+    }
+    return run
   })
   app.post('/api/runs/:id/cancel', async (req) => {
     const user = await svc.requireUser(req)
@@ -259,7 +541,7 @@ export function runRoutes(
     if (run.status === 'running') worker?.cancel(run.id)
     if (run.cancelRequested) {
       streamBus?.publishCancel(run.id)
-      if (!active(run)) streamBus?.finish(run.id)
+      if (!active(run)) streamBus?.finish(run.id, run.projectId)
     }
     return run
   })

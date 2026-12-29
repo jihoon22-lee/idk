@@ -22,7 +22,7 @@ import {
   Star,
   UserRound,
 } from 'lucide-react'
-import '@fontsource-variable/manrope'
+import './manrope-latin.css'
 import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css'
 import './style.css'
 import Recovery from './Recovery.tsx'

@@ -1041,3 +1041,96 @@ test(
     )
   },
 )
+
+test('RegistryCache Singleflight deduplicates concurrent loads and registryFetch verifies packument SRI & ETag 304', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'idk-reg-sri-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const cache = new RegistryCache(dir, 2 * 1024 * 1024, 30)
+
+  // Singleflight deduplication
+  let loads = 0
+  const [a, b] = await Promise.all([
+    cache.fetchOnce('/same', async () => {
+      loads++
+      await new Promise((r) => setTimeout(r, 20))
+      return { status: 200, type: 'application/json', body: Buffer.from('{}') }
+    }),
+    cache.fetchOnce('/same', async () => {
+      loads++
+      return { status: 200, type: 'application/json', body: Buffer.from('{}') }
+    }),
+  ])
+  assert.equal(loads, 1)
+  assert.deepEqual(a.body, b.body)
+
+  // ETag 304 revalidation + packument dist.integrity SRI verification
+  const gzipHeader = Buffer.from([0x1f, 0x8b, 0x08, 0x00])
+  const goodTgz = Buffer.concat([gzipHeader, Buffer.from('good-tarball-payload')])
+  const tamperedTgz = Buffer.concat([gzipHeader, Buffer.from('tampered-payload')])
+  const goodSri = 'sha512-' + createHash('sha512').update(goodTgz).digest('base64')
+  const packument = Buffer.from(
+    JSON.stringify({
+      name: 'sri-pkg',
+      versions: {
+        '1.0.0': {
+          dist: {
+            tarball: 'https://registry.npmjs.org/sri-pkg/-/sri-pkg-1.0.0.tgz',
+            integrity: goodSri,
+          },
+        },
+      },
+    }),
+  )
+
+  let metaHits = 0
+  let sawIfNoneMatch = false
+  let serveTampered = false
+  const origFetch = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = origFetch
+  })
+  globalThis.fetch = (async (target: RequestInfo | URL, init?: RequestInit) => {
+    const href = typeof target === 'string' ? target : target instanceof URL ? target.href : target.url
+    if (href === 'https://registry.npmjs.org/sri-pkg') {
+      metaHits++
+      const headers = new Headers(init?.headers)
+      if (headers.get('if-none-match') === '"etag-v1"') {
+        sawIfNoneMatch = true
+        return new Response(null, { status: 304, headers: { etag: '"etag-v1"' } })
+      }
+      return new Response(packument, {
+        status: 200,
+        headers: { 'content-type': 'application/json', etag: '"etag-v1"' },
+      })
+    }
+    if (href === 'https://registry.npmjs.org/sri-pkg/-/sri-pkg-1.0.0.tgz') {
+      return new Response(serveTampered ? tamperedTgz : goodTgz, {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream' },
+      })
+    }
+    return origFetch(target, init)
+  }) as typeof fetch
+
+  const integrityMap = new Map<string, string>()
+  const meta1 = await registryFetch('/sri-pkg', AbortSignal.timeout(5000), cache, integrityMap)
+  assert.equal(meta1.status, 200)
+  assert.equal(integrityMap.get('/sri-pkg/-/sri-pkg-1.0.0.tgz'), goodSri)
+  // Wait past 30ms TTL -> triggers conditional If-None-Match -> 304 revalidation
+  await new Promise((r) => setTimeout(r, 50))
+  const meta2 = await registryFetch('/sri-pkg', AbortSignal.timeout(5000), cache, integrityMap)
+  assert.equal(meta2.status, 200)
+  assert.equal(sawIfNoneMatch, true)
+  assert.equal(metaHits, 2)
+
+  // Tampered tarball is NOT cached when expectedIntegrity fails
+  serveTampered = true
+  await registryFetch('/sri-pkg/-/sri-pkg-1.0.0.tgz', AbortSignal.timeout(5000), cache, integrityMap)
+  assert.equal(await cache.get('/sri-pkg/-/sri-pkg-1.0.0.tgz', goodSri), undefined)
+
+  // Valid tarball matches SRI and IS cached
+  serveTampered = false
+  await registryFetch('/sri-pkg/-/sri-pkg-1.0.0.tgz', AbortSignal.timeout(5000), cache, integrityMap)
+  const cachedTgz = await cache.get('/sri-pkg/-/sri-pkg-1.0.0.tgz', goodSri)
+  assert.ok(cachedTgz && cachedTgz.body.equals(goodTgz))
+})

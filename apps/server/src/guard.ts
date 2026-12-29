@@ -103,11 +103,16 @@ export function guard(app: FastifyInstance, cfg: ServerConfig) {
     const route = req.routeOptions.url
     const frame = req.method === 'GET' && route === '/api/preview-shell'
     const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(req.method)
+    const noTransform =
+      route === '/api/session' ||
+      route?.startsWith('/api/auth/') ||
+      route?.startsWith('/api/oauth/') ||
+      route === '/api/runner/pair'
     reply
       .header('X-Content-Type-Options', 'nosniff')
       .header('Referrer-Policy', 'no-referrer')
       .header('Permissions-Policy', 'camera=(),microphone=(),geolocation=()')
-      .header('Cache-Control', 'private, no-store')
+      .header('Cache-Control', noTransform ? 'private, no-store, no-transform' : 'private, no-store')
     if (https) reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
     if (!frame) reply.header('X-Frame-Options', 'DENY').header('Content-Security-Policy', csp)
     if (!host || (!hosts.has(host.toLowerCase()) && route !== '/api/health' && route !== '/api/ready')) {

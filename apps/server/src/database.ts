@@ -253,6 +253,152 @@ const migrations = [
     CREATE INDEX IF NOT EXISTS idk_projects_title_trgm ON idk_projects USING gin (lower(title) gin_trgm_ops);
   EXCEPTION WHEN OTHERS THEN NULL;
   END $$;`,
+  `ALTER TABLE idk_runs
+    ADD COLUMN IF NOT EXISTS payload_bytes integer,
+    ADD COLUMN IF NOT EXISTS result_bytes integer,
+    ADD COLUMN IF NOT EXISTS error_code text;
+  CREATE OR REPLACE FUNCTION idk_run_overview(p jsonb, r jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+    SELECT jsonb_strip_nulls(jsonb_build_object(
+      'payload',jsonb_strip_nulls(jsonb_build_object(
+        'ticket',p->'ticket','kind',p->'kind','via',p->'via','location',p->'location',
+        'angle',left(p->>'angle',240),'explorationId',p->'explorationId',
+        'runId',p->'runId','buildId',p->'buildId','seal',p->'seal','channel',p->'channel',
+        'provider',p#>>'{route,provider}','model',p#>>'{route,model}'
+      )),
+      'title', left(r#>>'{artifact,title}',300),
+      'summary',left(r#>>'{artifact,summary}',360),
+      'result',jsonb_build_object('model',left(r->>'model',250),'usage',r->'usage','published',r->'published')
+    ))
+  $$;
+  CREATE OR REPLACE FUNCTION idk_stamp_run() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'INSERT' OR NEW.payload IS DISTINCT FROM OLD.payload OR NEW.payload_bytes IS NULL THEN
+        NEW.payload_bytes := least(2147483647, octet_length(NEW.payload::text))::integer;
+      END IF;
+      IF TG_OP = 'INSERT' OR NEW.result IS DISTINCT FROM OLD.result OR NEW.result_bytes IS NULL THEN
+        NEW.result_bytes := least(2147483647, coalesce(octet_length(NEW.result::text), 0))::integer;
+      END IF;
+      IF TG_OP = 'INSERT' OR NEW.payload IS DISTINCT FROM OLD.payload OR NEW.result IS DISTINCT FROM OLD.result THEN
+        NEW.overview := idk_run_overview(NEW.payload, NEW.result);
+      END IF;
+      NEW.size_bytes := least(
+        2147483647,
+        coalesce(NEW.payload_bytes, 0) + coalesce(NEW.result_bytes, 0) + octet_length(NEW.logs::text)
+      )::integer;
+      RETURN NEW;
+    END
+  $$;
+  UPDATE idk_runs SET
+    payload_bytes = least(2147483647, octet_length(payload::text))::integer,
+    result_bytes = least(2147483647, coalesce(octet_length(result::text), 0))::integer,
+    overview = idk_run_overview(payload, result)
+  WHERE payload_bytes IS NULL;
+  CREATE INDEX IF NOT EXISTS idk_runs_running_status ON idk_runs(status) WHERE status='running';
+  ALTER TABLE idk_runners
+    ADD COLUMN IF NOT EXISTS connected_instance text,
+    ADD COLUMN IF NOT EXISTS connected_at timestamptz;
+  CREATE OR REPLACE FUNCTION idk_index_project() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'UPDATE' AND (NEW.state->'rounds') IS NOT DISTINCT FROM (OLD.state->'rounds') AND NEW.catalog IS NOT NULL THEN
+        RETURN NEW;
+      END IF;
+      NEW.catalog := idk_catalog(NEW.state);
+      RETURN NEW;
+    END
+  $$;
+  CREATE TABLE IF NOT EXISTS idk_project_search (
+    user_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    pos bigint NOT NULL,
+    round_id text,
+    candidate_id text,
+    ticket text,
+    base_label text NOT NULL,
+    label text NOT NULL,
+    updated_at timestamptz NOT NULL,
+    PRIMARY KEY (project_id, pos),
+    FOREIGN KEY (user_id, project_id) REFERENCES idk_projects(user_id, id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idk_project_search_owner
+    ON idk_project_search(user_id, updated_at DESC, project_id, pos);
+  CREATE INDEX IF NOT EXISTS idk_project_search_ticket
+    ON idk_project_search(project_id, ticket) WHERE ticket IS NOT NULL;
+  DO $$ BEGIN
+    CREATE INDEX IF NOT EXISTS idk_project_search_label_trgm
+      ON idk_project_search USING gin (lower(label) gin_trgm_ops);
+  EXCEPTION WHEN OTHERS THEN NULL;
+  END $$;
+  CREATE OR REPLACE FUNCTION idk_rebuild_project_search(p_id uuid) RETURNS void LANGUAGE plpgsql AS $$
+    DECLARE
+      proj RECORD;
+    BEGIN
+      DELETE FROM idk_project_search WHERE project_id = p_id;
+      SELECT id, user_id, title, bucket, updated_at, coalesce(catalog, idk_catalog(state)) AS cat
+        INTO proj FROM idk_projects WHERE id = p_id;
+      IF NOT FOUND OR proj.bucket = 'trash' THEN
+        RETURN;
+      END IF;
+      INSERT INTO idk_project_search(user_id, project_id, pos, round_id, candidate_id, ticket, base_label, label, updated_at)
+      VALUES (proj.user_id, proj.id, 0, NULL, NULL, NULL, proj.title, proj.title, proj.updated_at);
+      INSERT INTO idk_project_search(user_id, project_id, pos, round_id, candidate_id, ticket, base_label, label, updated_at)
+      SELECT proj.user_id, proj.id, entry.ord::bigint, entry.e->>'r', entry.e->>'c', entry.e->>'t',
+        coalesce(entry.e->>'l', ''),
+        coalesce(concat_ws(' · ',
+          left(coalesce(j.overview->>'title', j.result#>>'{artifact,title}'), 180),
+          nullif(entry.e->>'l', ''),
+          left(coalesce(j.overview->>'summary', j.result#>>'{artifact,summary}'), 200)
+        ), ''),
+        proj.updated_at
+      FROM jsonb_array_elements(proj.cat) WITH ORDINALITY AS entry(e, ord)
+      LEFT JOIN LATERAL (
+        SELECT overview, result FROM idk_runs r
+        WHERE r.project_id = proj.id AND r.user_id = proj.user_id
+          AND entry.e->>'t' IS NOT NULL AND r.payload->>'ticket' = entry.e->>'t'
+        LIMIT 1
+      ) j ON true;
+    END
+  $$;
+  CREATE OR REPLACE FUNCTION idk_sync_project_search() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.bucket = 'trash' THEN
+        DELETE FROM idk_project_search WHERE project_id = NEW.id;
+        RETURN NEW;
+      END IF;
+      IF TG_OP = 'UPDATE'
+        AND OLD.bucket = NEW.bucket
+        AND OLD.title = NEW.title
+        AND (OLD.state->'rounds') IS NOT DISTINCT FROM (NEW.state->'rounds') THEN
+        IF OLD.updated_at IS DISTINCT FROM NEW.updated_at THEN
+          UPDATE idk_project_search SET updated_at = NEW.updated_at WHERE project_id = NEW.id;
+        END IF;
+        RETURN NEW;
+      END IF;
+      PERFORM idk_rebuild_project_search(NEW.id);
+      RETURN NEW;
+    END
+  $$;
+  DROP TRIGGER IF EXISTS idk_sync_project_search ON idk_projects;
+  CREATE TRIGGER idk_sync_project_search AFTER INSERT OR UPDATE OF title, bucket, state, updated_at ON idk_projects
+  FOR EACH ROW EXECUTE FUNCTION idk_sync_project_search();
+  CREATE OR REPLACE FUNCTION idk_sync_run_search() RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE
+      tk text := NEW.payload->>'ticket';
+    BEGIN
+      IF tk IS NULL THEN RETURN NEW; END IF;
+      UPDATE idk_project_search
+      SET label = coalesce(concat_ws(' · ',
+        left(coalesce(NEW.overview->>'title', NEW.result#>>'{artifact,title}'), 180),
+        nullif(base_label, ''),
+        left(coalesce(NEW.overview->>'summary', NEW.result#>>'{artifact,summary}'), 200)
+      ), '')
+      WHERE project_id = NEW.project_id AND user_id = NEW.user_id AND ticket = tk;
+      RETURN NEW;
+    END
+  $$;
+  DROP TRIGGER IF EXISTS idk_sync_run_search ON idk_runs;
+  CREATE TRIGGER idk_sync_run_search AFTER INSERT OR UPDATE OF overview, result ON idk_runs
+  FOR EACH ROW EXECUTE FUNCTION idk_sync_run_search();
+  SELECT idk_rebuild_project_search(id) FROM idk_projects WHERE bucket <> 'trash';`,
 ]
 
 export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise<T>): Promise<T> {

@@ -109,6 +109,7 @@ function checkSentencePinsInText(pins: Constraint[], haystacks: string[]) {
 }
 
 function checkElementPinsInFiles(pins: Constraint[], files: Record<string, string>, requireHtml: boolean) {
+  const parsedDocs = new Map<string, ReturnType<typeof parseDocument>>()
   for (const pin of pins) {
     if (!pin.element) continue
     const file = pin.element.file
@@ -119,7 +120,11 @@ function checkElementPinsInFiles(pins: Constraint[], files: Record<string, strin
     }
     const selector = pin.element.selector.trim()
     if (!selector) continue
-    const doc = parseDocument(files[file], { recognizeSelfClosing: true, lowerCaseAttributeNames: false })
+    let doc = parsedDocs.get(file)
+    if (!doc) {
+      doc = parseDocument(files[file], { recognizeSelfClosing: true, lowerCaseAttributeNames: false })
+      parsedDocs.set(file, doc)
+    }
     let matches: Tag[] = []
     try {
       matches = selectAll<AnyNode, Tag>(selector, doc.children)

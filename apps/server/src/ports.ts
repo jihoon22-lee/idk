@@ -71,8 +71,10 @@ export interface LogSink {
   error(obj: Record<string, unknown>, msg: string): void
   warn(obj: Record<string, unknown>, msg: string): void
 }
+import type { StreamBus } from './stream-bus.ts'
+
 export interface Integration {
-  register(app: FastifyInstance, svc: Services): Promise<void>
+  register(app: FastifyInstance, svc: Services, streamBus?: StreamBus): Promise<void>
   run(ctx: RunContext, payload: Record<string, unknown>): Promise<unknown>
   close?(): void | Promise<void>
 }

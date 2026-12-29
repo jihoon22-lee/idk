@@ -2,9 +2,9 @@ import { useEffect, useId, useState, type ComponentProps, type ReactNode } from 
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import { Check, X, ChevronRight, LoaderCircle } from 'lucide-react'
-import type { Artifact, Connection, Job, Options, Route, Settings } from '@idk/contracts'
-import { isActive } from '@idk/contracts'
-import { uid } from '@idk/engine'
+import type { Artifact, Connection, Job, Options, Route, Settings } from '@idk/contracts/lite'
+import { isActive } from '@idk/contracts/lite'
+import { uid } from '@idk/engine/lite'
 
 export const noOptions: Options = {
   version: 1,

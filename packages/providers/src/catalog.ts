@@ -12,6 +12,7 @@ const DEFAULT_TTL_MS = 5 * 60 * 1000
 const DISCOVERY_TIMEOUT_MS = 4_000
 const MAX_BODY_BYTES = 2 * 1024 * 1024
 const MAX_MODELS = 200
+const MAX_CACHE_ENTRIES = 512
 
 type CacheEntry = {
   expiresAt: number
@@ -173,7 +174,13 @@ export async function discoverCatalog(
   const key = cacheKey(providerId, conn)
   const now = Date.now()
   const cached = cache.get(key)
-  if (cached && cached.expiresAt > now) return cloneCatalog(cached.result)
+  if (cached && cached.expiresAt > now) {
+    // Refresh LRU order on cache hit
+    cache.delete(key)
+    cache.set(key, cached)
+    return cloneCatalog(cached.result)
+  }
+  if (cached) cache.delete(key)
 
   try {
     const base = conn.baseURL.replace(/\/+$/, '')
@@ -232,6 +239,12 @@ export async function discoverCatalog(
     }
 
     if (result.models.length > 0) {
+      if (cache.has(key)) cache.delete(key)
+      while (cache.size >= MAX_CACHE_ENTRIES) {
+        const oldest = cache.keys().next().value
+        if (oldest === undefined) break
+        cache.delete(oldest)
+      }
       cache.set(key, { expiresAt: Date.now() + Math.max(0, ttlMs), result: cloneCatalog(result) })
     }
     return result

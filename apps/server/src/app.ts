@@ -3,6 +3,7 @@ import { usageRoutes } from './usage.ts'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import Fastify from 'fastify'
+import compress from '@fastify/compress'
 import cookie from '@fastify/cookie'
 import multipart from '@fastify/multipart'
 import serveStatic from '@fastify/static'
@@ -126,15 +127,25 @@ export async function createServer(options: ServerOptions) {
     sweepPromise = (async () => {
       try {
         if (ctrl.signal.aborted) return
-        await pool.query('DELETE FROM idk_sessions WHERE expires_at<=now()')
+        await pool.query(
+          'DELETE FROM idk_sessions WHERE ctid IN (SELECT ctid FROM idk_sessions WHERE expires_at<=now() LIMIT 1000)',
+        )
         if (ctrl.signal.aborted) return
-        await pool.query('DELETE FROM idk_openrouter_authorizations WHERE expires_at<=now()')
+        await pool.query(
+          'DELETE FROM idk_openrouter_authorizations WHERE ctid IN (SELECT ctid FROM idk_openrouter_authorizations WHERE expires_at<=now() LIMIT 1000)',
+        )
         if (ctrl.signal.aborted) return
-        await pool.query('DELETE FROM idk_auth_attempts WHERE expires_at<=now()')
+        await pool.query(
+          'DELETE FROM idk_auth_attempts WHERE ctid IN (SELECT ctid FROM idk_auth_attempts WHERE expires_at<=now() LIMIT 1000)',
+        )
         if (ctrl.signal.aborted) return
-        await pool.query("DELETE FROM idk_daily_jobs WHERE day<(now() AT TIME ZONE 'UTC')::date-1")
+        await pool.query(
+          "DELETE FROM idk_daily_jobs WHERE ctid IN (SELECT ctid FROM idk_daily_jobs WHERE day<(now() AT TIME ZONE 'UTC')::date-1 LIMIT 1000)",
+        )
         if (ctrl.signal.aborted) return
-        await pool.query("DELETE FROM idk_cloud_usage WHERE day<(now() AT TIME ZONE 'UTC')::date-1")
+        await pool.query(
+          "DELETE FROM idk_cloud_usage WHERE ctid IN (SELECT ctid FROM idk_cloud_usage WHERE day<(now() AT TIME ZONE 'UTC')::date-1 LIMIT 1000)",
+        )
         if (ctrl.signal.aborted) return
         await uploads.sweep(ctrl.signal)
       } catch (err) {
@@ -198,6 +209,12 @@ export async function createServer(options: ServerOptions) {
       }
       reply.code(safe.statusCode).send({ error: safe.message, code: safe.code })
     })
+    await app.register(compress, {
+      global: true,
+      threshold: 1024,
+      encodings: ['br', 'gzip'],
+      respectNoTransform: true,
+    })
     await app.register(cookie)
     await app.register(multipart, { limits: { files: 1, fields: 0, parts: 2, fileSize: MAX_FILE_BYTES + 1 } })
     await app.register(websocket, {
@@ -226,13 +243,13 @@ export async function createServer(options: ServerOptions) {
       }
       return { ok: true, release: RELEASE, protocol: VERSION }
     })
-    await auth.routes(app)
+    await auth.routes(app, streamBus)
     usageRoutes(app, services, cfg.quotas)
     credentials.routes(app, services, options.exchangeOpenRouter)
     uploads.routes(app, services)
     projectRoutes(app, services, cfg.quotas.historyBytes)
     runRoutes(app, services, jobs, worker, streamBus)
-    await integration.register(app, services)
+    await integration.register(app, services, streamBus)
     const web = cfg.webDir
     const serve = Boolean(web && existsSync(join(web, 'index.html')))
     if (web && serve) {
@@ -259,7 +276,7 @@ export async function createServer(options: ServerOptions) {
     cleanup = setInterval(() => void sweep(), 300_000)
     cleanup.unref()
     worker?.start()
-    return { app, services }
+    return { app, services, jobs, streamBus }
   } catch (error) {
     await app.close().catch(() => {})
     throw error

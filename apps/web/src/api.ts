@@ -12,8 +12,8 @@ import {
   type Options,
   type Attachment,
   type StreamDelta,
-} from '@idk/contracts'
-import { versionedPayload } from '@idk/engine'
+} from '@idk/contracts/lite'
+import { versionedPayload } from '@idk/engine/lite'
 let identity: string | undefined
 let generation = 0
 export function bindAccount(id?: string) {
@@ -234,7 +234,7 @@ export function mergeUpdate(rows: Job[], update: RunUpdate) {
 
 export type RunDelta = StreamDelta & { id: string; seq: number }
 
-function parseDelta(id: string, data: string): RunDelta | undefined {
+function parseDelta(expectedId: string | undefined, data: string): RunDelta | undefined {
   let raw: unknown
   try {
     raw = JSON.parse(data)
@@ -243,12 +243,13 @@ function parseDelta(id: string, data: string): RunDelta | undefined {
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const frame = raw as Record<string, unknown>
-  if (frame.id !== id) return undefined
+  if (typeof frame.id !== 'string' || !frame.id) return undefined
+  if (expectedId !== undefined && frame.id !== expectedId) return undefined
   if (typeof frame.seq !== 'number' || !Number.isFinite(frame.seq) || frame.seq < 0) return undefined
   if (frame.text !== undefined && typeof frame.text !== 'string') return undefined
   if (frame.reasoning !== undefined && typeof frame.reasoning !== 'string') return undefined
   if (frame.text === undefined && frame.reasoning === undefined) return undefined
-  const delta: RunDelta = { id, seq: frame.seq }
+  const delta: RunDelta = { id: frame.id, seq: frame.seq }
   if (typeof frame.text === 'string') delta.text = frame.text
   if (typeof frame.reasoning === 'string') delta.reasoning = frame.reasoning
   return delta
@@ -297,6 +298,56 @@ export function watch(id: string, onRun: (run: RunUpdate) => void, onDelta?: (de
           if (!closed) onRun(run)
         })
         .catch(() => {})
+  }
+  return { close, healthy: () => !closed && Date.now() - alive < 25_000 }
+}
+
+/** Multiplexed per-project SSE stream covering all active runs over a single connection. */
+export function watchProject(
+  projectId: string,
+  onRun: (run: RunUpdate) => void,
+  onDelta?: (delta: RunDelta) => void,
+) {
+  const path = '/api/projects/' + encodeURIComponent(projectId) + '/events?view=progress'
+  let closed = false
+  let alive = 0
+  const events = new EventSource(path)
+  const close = () => {
+    closed = true
+    events.close()
+  }
+  events.addEventListener('alive', () => {
+    if (!closed) alive = Date.now()
+  })
+  events.addEventListener('delta', (e) => {
+    if (closed) return
+    const data = (e as MessageEvent<unknown>).data
+    if (typeof data !== 'string') return
+    const delta = parseDelta(undefined, data)
+    if (!delta) return
+    alive = Date.now()
+    onDelta?.(delta)
+  })
+  events.onmessage = (e) => {
+    if (closed) return
+    try {
+      const job = JSON.parse(e.data) as RunUpdate
+      if (
+        !job ||
+        typeof job.id !== 'string' ||
+        job.projectId !== projectId ||
+        (!('progress' in job) && !job.payload) ||
+        !Array.isArray(job.logs)
+      )
+        return
+      alive = Date.now()
+      onRun(job)
+    } catch {
+      alive = 0
+    }
+  }
+  events.onerror = () => {
+    alive = 0
   }
   return { close, healthy: () => !closed && Date.now() - alive < 25_000 }
 }

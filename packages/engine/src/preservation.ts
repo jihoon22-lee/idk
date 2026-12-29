@@ -99,6 +99,60 @@ function mapMaterial(g: Generation, files: Files, transform: (value: string) => 
   }
 }
 
+function visitMaterial(g: Generation, files: Files, visit: (value: string) => void) {
+  visit(g.goal)
+  visit(g.change)
+  visit(g.angle)
+  for (const d of g.decisions) visit(d)
+  for (const e of g.excluded) visit(e)
+  for (const c of g.context) visit(c)
+  for (const p of g.pins) {
+    visit(p.value)
+    if (p.element) visit(p.element.html)
+  }
+  for (const p of g.parents) {
+    visit(p.title)
+    visit(p.summary)
+    visit(p.markdown)
+    const parentFiles = Object.values(p.files)
+    checkSize(parentFiles.length <= 180)
+    for (const v of parentFiles) {
+      checkSize(v.length <= maxFile)
+      visit(v)
+    }
+    if (p.table) {
+      for (const col of p.table.columns) visit(col)
+      for (const row of p.table.rows) for (const cell of row) visit(cell)
+    }
+    if (p.sources) {
+      for (const s of p.sources) {
+        visit(s.title)
+        if (s.quote) visit(s.quote)
+      }
+    }
+    if (p.media) {
+      for (const m of p.media) {
+        visit(m.src)
+        visit(m.alt)
+      }
+    }
+    if (p.slides) {
+      for (const s of p.slides) {
+        visit(s.title)
+        visit(s.body)
+        if (s.notes !== undefined) visit(s.notes)
+        if (s.visual !== undefined) visit(s.visual)
+      }
+    }
+  }
+  const extraFiles = Object.values(files)
+  checkSize(extraFiles.length <= 180)
+  for (const v of extraFiles) {
+    checkSize(v.length <= maxFile)
+    visit(v)
+  }
+}
+
 /** Each generation keeps its own reversible map. Tokens in the original text are reserved. */
 export function prepareMaterial(
   g: Generation,
@@ -111,32 +165,39 @@ export function prepareMaterial(
   checkSize(g.parents.length <= 6 && g.pins.length <= 50)
   let bytes = 0
   const reserved = new Set<string>()
-  mapMaterial(g, files, (value) => {
+  let hasDataAsset = false
+  visitMaterial(g, files, (value) => {
     bytes += Buffer.byteLength(value)
     checkSize(bytes <= 2 * maxOutput)
-    for (const match of value.matchAll(reference)) {
-      reserved.add(match[0])
-      checkSize(reserved.size <= 4096)
+    if (value.includes('idk-asset:')) {
+      for (const match of value.matchAll(reference)) {
+        reserved.add(match[0])
+        checkSize(reserved.size <= 4096)
+      }
     }
-    return value
+    if (!hasDataAsset && /data:image\//i.test(value)) hasDataAsset = true
   })
   const aliases = new Map<string, string>()
   const originals = new Map<string, string>()
-  const prepared = mapMaterial(g, files, (text) =>
-    text.replace(asset, (uri, data: string) => {
-      if (data.length < 256) return uri
-      const cached = aliases.get(uri)
-      if (cached) return cached
-      checkSize(aliases.size < 1024)
-      const base = 'idk-asset:' + createHash('sha256').update(uri).digest('hex').slice(0, 24)
-      let marker = base
-      let suffix = 0
-      while (reserved.has(marker) || originals.has(marker)) marker = base + '-' + ++suffix
-      aliases.set(uri, marker)
-      originals.set(marker, uri)
-      return marker
-    }),
-  )
+  const prepared = hasDataAsset
+    ? mapMaterial(g, files, (text) =>
+        /data:image\//i.test(text)
+          ? text.replace(asset, (uri, data: string) => {
+              if (data.length < 256) return uri
+              const cached = aliases.get(uri)
+              if (cached) return cached
+              checkSize(aliases.size < 1024)
+              const base = 'idk-asset:' + createHash('sha256').update(uri).digest('hex').slice(0, 24)
+              let marker = base
+              let suffix = 0
+              while (reserved.has(marker) || originals.has(marker)) marker = base + '-' + ++suffix
+              aliases.set(uri, marker)
+              originals.set(marker, uri)
+              return marker
+            })
+          : text,
+      )
+    : { generation: g, files }
   function restore(a: Artifact): Artifact {
     let total = 0
     // Count expansions before allocating them. A model may repeat one marker thousands of times.

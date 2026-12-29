@@ -18,8 +18,8 @@ import type {
   Workspace,
   Options,
   Payload,
-} from '@idk/contracts'
-import { bindExecution, isActive, ticketOf } from '@idk/contracts'
+} from '@idk/contracts/lite'
+import { bindExecution, isActive, ticketOf } from '@idk/contracts/lite'
 import {
   uid,
   empty,
@@ -27,13 +27,12 @@ import {
   visibleTickets,
   patchWorkspace,
   defaultSettings,
-  dispatchFor,
   acknowledge,
-} from '@idk/engine'
+} from '@idk/engine/lite'
 import * as api from './api.ts'
 import { snapshotBytes } from './snapshot-size.ts'
 import { noOptions, nav, failText, selectDefault, useNarrow } from './common.tsx'
-import { example, samples, type Sample } from './samples.ts'
+import { samples, type Sample } from './sample-catalog.ts'
 import { RunStreamStore, StreamProvider, useStreamForRun } from './state/streams.tsx'
 import type {
   Front,
@@ -111,7 +110,12 @@ export function useWorkbench() {
   const retryEpoch = useRef(-1)
   const save = useRef(Promise.resolve())
   const binding = useRef<Promise<void> | undefined>(undefined)
-  const watchers = useRef(new Map<string, ReturnType<typeof api.watch>>())
+  const projectWatcher = useRef<{
+    projectId: string
+    close: () => void
+    healthy: () => boolean
+  } | null>(null)
+  const watchedIds = useRef(new Set<string>())
   const signed = !!session.user
 
   // Refs synced on render so stable callbacks always read fresh state without churn.
@@ -208,10 +212,9 @@ export function useWorkbench() {
     (p: Project | undefined, runs: Job[] = []) => {
       saveOnLogin.current = undefined
       detailsInFlight.current.clear()
-      watchers.current.forEach((w) => {
-        w.close()
-      })
-      watchers.current.clear()
+      projectWatcher.current?.close()
+      projectWatcher.current = null
+      watchedIds.current.clear()
       streams.clearAll()
       record([])
       setJobs(runs)
@@ -300,6 +303,7 @@ export function useWorkbench() {
           if (current.current?.id !== route) {
             busy(true)
             try {
+              const { example } = await import('./samples.ts')
               const state = await example(sample)
               if (pos !== token.current) return
               state.settings = selectDefault(state.settings, knownConnections.current)
@@ -382,9 +386,9 @@ export function useWorkbench() {
     void bootstrap()
     return () => {
       opening.current?.abort()
-      watchers.current.forEach((w) => {
-        w.close()
-      })
+      projectWatcher.current?.close()
+      projectWatcher.current = null
+      watchedIds.current.clear()
       streams.clearAll()
     }
   }, [bootstrap, streams])
@@ -455,30 +459,32 @@ export function useWorkbench() {
   }, [])
 
   useEffect(() => {
-    const map = watchers.current
     const running = jobs.filter(isActive)
     activeJobs.current = running
     const activeIds = new Set(running.map((r) => r.id))
-    // Leave two HTTP/1.1 connections free for navigation and cancellation.
-    const watched = running.slice(0, 4)
-    for (const [id, stream] of map)
-      if (!watched.some((r) => r.id === id)) {
-        stream.close()
-        map.delete(id)
-        if (!activeIds.has(id)) streams.clear(id)
-      }
-    for (const r of watched) {
-      if (!map.has(r.id)) {
-        const projectId = r.projectId
-        map.set(
-          r.id,
-          api.watch(r.id, receive, (delta) => {
-            if (current.current?.id === projectId) streams.append(delta)
-          }),
-        )
+    for (const prevId of watchedIds.current) {
+      if (!activeIds.has(prevId)) {
+        streams.clear(prevId)
+        watchedIds.current.delete(prevId)
       }
     }
-  }, [jobs, receive, streams])
+    const projectId = running[0]?.projectId
+    if (!signed || !projectId || running.length === 0) {
+      if (projectWatcher.current) {
+        projectWatcher.current.close()
+        projectWatcher.current = null
+      }
+      return
+    }
+    for (const id of activeIds) watchedIds.current.add(id)
+    if (projectWatcher.current?.projectId !== projectId) {
+      projectWatcher.current?.close()
+      const handle = api.watchProject(projectId, receive, (delta) => {
+        if (current.current?.id === projectId) streams.append(delta)
+      })
+      projectWatcher.current = { projectId, ...handle }
+    }
+  }, [jobs, receive, signed, streams])
 
   const hasActiveJobs = signed && jobs.some(isActive)
   useEffect(() => {
@@ -488,7 +494,10 @@ export function useWorkbench() {
       if (pending) return
       pending = true
       try {
-        const active = activeJobs.current.filter((j) => isActive(j) && !watchers.current.get(j.id)?.healthy())
+        const w = projectWatcher.current
+        const healthy = !!(w && w.projectId === current.current?.id && w.healthy())
+        if (healthy) return
+        const active = activeJobs.current.filter((j) => isActive(j))
         for (let i = 0; i < active.length; i += 2) {
           if (current.current?.id !== active[i].projectId) break
           await Promise.all(
@@ -1192,6 +1201,7 @@ export function useWorkbench() {
         await update((s) => acknowledge(s, [ticket]), undefined, { skipUndo: true })
         return
       }
+      const { dispatchFor } = await import('@idk/engine')
       const original = dispatchFor(p.state, list, ticket)
       await launch([original], p.id)
     },

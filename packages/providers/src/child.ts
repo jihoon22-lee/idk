@@ -5,12 +5,19 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ProviderError, parse, type Connection, type ObjectMap } from './protocol.ts'
 
+export interface ChildWatchdog {
+  ttfbTimeoutMs?: number
+  idleTimeoutMs?: number
+}
+
 /** One owned native transport per operation. No shell or workspace selected by a prompt. */
 export class ProcessChannel {
   private readonly child: ChildProcessWithoutNullStreams
   private readonly closed: Promise<void>
   private readonly signal: AbortSignal
+  private readonly watchdog?: ChildWatchdog
   private closeTask?: Promise<void>
+  private watchdogTripped = false
 
   constructor(
     command: string,
@@ -18,8 +25,10 @@ export class ProcessChannel {
     env: NodeJS.ProcessEnv,
     readonly cwd: string,
     signal: AbortSignal,
+    watchdog?: ChildWatchdog,
   ) {
     this.signal = signal
+    this.watchdog = watchdog
     this.child = spawn(command, args, {
       shell: false,
       detached: true,
@@ -87,9 +96,24 @@ export class ProcessChannel {
     const decoder = new TextDecoder('utf-8', { fatal: true })
     let line = ''
     let total = 0
+    let seenFirstByte = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const arm = () => {
+      if (timer) clearTimeout(timer)
+      const ms = seenFirstByte ? this.watchdog?.idleTimeoutMs : this.watchdog?.ttfbTimeoutMs
+      if (!ms || ms <= 0) return
+      timer = setTimeout(() => {
+        this.watchdogTripped = true
+        void this.close().catch(() => {})
+      }, ms)
+      timer.unref()
+    }
     const iterator = this.child.stdout.iterator({ destroyOnReturn: false })
+    arm()
     try {
       for await (const data of iterator) {
+        seenFirstByte = true
+        arm()
         this.signal.throwIfAborted()
         total += data.length
         if (total > 64 * 1024 * 1024) throw new ProviderError('limit')
@@ -99,9 +123,11 @@ export class ProcessChannel {
         for (const part of parts) if (part.trim()) yield part.trim()
         if (line.length > 8 * 1024 * 1024) throw new ProviderError('limit')
       }
+      if (this.watchdogTripped) throw new ProviderError('timeout')
       const last = (line + decoder.decode()).trim()
       if (last) yield last
     } finally {
+      if (timer) clearTimeout(timer)
       this.child.stdout.resume()
     }
   }
@@ -123,6 +149,7 @@ export async function withChild<T>(
   probe: boolean,
   signal: AbortSignal,
   run: (channel: ProcessChannel) => Promise<T>,
+  watchdog?: ChildWatchdog,
 ): Promise<T> {
   signal.throwIfAborted()
   const dir = await mkdtemp(join(tmpdir(), 'idk-harness-'))
@@ -151,7 +178,7 @@ export async function withChild<T>(
       ...overrides,
     })
     signal.throwIfAborted()
-    const channel = new ProcessChannel(connection.binary!, args, env, dir, signal)
+    const channel = new ProcessChannel(connection.binary!, args, env, dir, signal, watchdog)
     try {
       return await run(channel)
     } finally {

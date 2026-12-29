@@ -135,14 +135,14 @@ export class Worker {
   }
   private async poll() {
     while (!this.closed && this.active.size < this.limit) {
-      const lease = await this.jobs.claim()
+      const lease = await this.jobs.claim(this.streamBus?.instanceId)
       if (!lease) break
       if (this.closed) {
         await this.jobs.requeue(lease)
-        this.streamBus?.notifyUpdate(lease.id)
+        this.streamBus?.notifyUpdate(lease.id, lease.projectId)
         break
       }
-      this.streamBus?.notifyUpdate(lease.id)
+      this.streamBus?.notifyUpdate(lease.id, lease.projectId)
       this.dispatch(lease)
     }
   }
@@ -183,7 +183,7 @@ export class Worker {
     }
     const onStream = this.streamBus
       ? (delta: StreamDelta) => {
-          this.streamBus!.pushDelta(lease.id, delta)
+          this.streamBus!.pushDelta(lease.id, delta, lease.projectId)
         }
       : undefined
     let reporting = false
@@ -334,7 +334,7 @@ export class Worker {
         clearTimeout(logFlushTimer)
       }
       if (requeued || !completion) {
-        this.streamBus?.notifyUpdate(lease.id)
+        this.streamBus?.notifyUpdate(lease.id, lease.projectId)
         return
       }
       const stored = await this.jobs.finish(lease, completion)
@@ -344,8 +344,8 @@ export class Worker {
           'idk: run finished after lease expired; completion discarded',
         )
       }
-      this.streamBus?.notifyUpdate(lease.id)
-      this.streamBus?.finish(lease.id)
+      this.streamBus?.notifyUpdate(lease.id, lease.projectId)
+      this.streamBus?.finish(lease.id, lease.projectId)
     }
     const joined = execute()
       .catch((err) => {

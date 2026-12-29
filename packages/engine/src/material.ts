@@ -2,6 +2,7 @@ import { lookup } from 'node:dns/promises'
 import { fileURLToPath } from 'node:url'
 import { get } from 'node:https'
 import { isIP } from 'node:net'
+import { Worker } from 'node:worker_threads'
 import { createGunzip, createInflate, createInflateRaw } from 'node:zlib'
 import { Readable } from 'node:stream'
 import ip from 'ipaddr.js'
@@ -341,6 +342,58 @@ export async function search(query: string, key: string, signal: AbortSignal): P
     ) ?? []
   )
 }
+const WORKER_OFFLOAD_BYTES = 128 * 1024
+const PARSER_WORKER_TIMEOUT_MS = 15_000
+const PARSER_WORKER_URL = new URL('./parsers/parser-worker.ts', import.meta.url)
+
+function parseInWorker(
+  kind: 'pdf' | 'docx' | 'pptx' | 'xlsx' | 'ods' | 'csv',
+  name: string,
+  bytes: Uint8Array,
+): Promise<{ text: string; numPages?: number; pagesRead?: number }> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(PARSER_WORKER_URL, {
+      workerData: { kind, name, bytes },
+      resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 64 },
+    })
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      void worker.terminate()
+      reject(new Error('첨부 문서 분석 시간이 초과되었습니다. 파일 크기를 줄여 주세요.'))
+    }, PARSER_WORKER_TIMEOUT_MS)
+    timer.unref()
+    const finish = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn()
+    }
+    worker.once(
+      'message',
+      (msg: {
+        ok: boolean
+        result?: { text: string; numPages?: number; pagesRead?: number }
+        error?: string
+      }) => {
+        finish(() => {
+          if (msg.ok && msg.result) resolve(msg.result)
+          else reject(new Error(msg.error || '첨부 문서를 읽을 수 없습니다.'))
+        })
+      },
+    )
+    worker.once('error', (err) => {
+      finish(() => reject(new Error(err.message || '첨부 문서를 읽을 수 없습니다.')))
+    })
+    worker.once('exit', (code) => {
+      finish(() => {
+        if (code !== 0) reject(new Error('첨부 문서 분석 중 메모리 또는 처리 한도를 초과했습니다.'))
+      })
+    })
+  })
+}
+
 export async function readAttachment(
   u: RunInput['uploads'][number],
 ): Promise<{ name: string; text: string; coverage: string; scanned?: boolean }> {
@@ -349,33 +402,53 @@ export async function readAttachment(
   let text = ''
   let partial = false
   let scanned = false
+  const isPdf = /\.pdf$/i.test(u.name) || mime === 'application/pdf'
+  const isDocx =
+    /\.docx$/i.test(u.name) ||
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  const isPptx =
+    /\.pptx$/i.test(u.name) ||
+    mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+  const isXlsx =
+    /\.xlsx$/i.test(u.name) || mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  const isOds = /\.ods$/i.test(u.name) || mime === 'application/vnd.oasis.opendocument.spreadsheet'
+  const isCsv = /\.(csv|tsv)$/i.test(u.name) || mime === 'text/csv' || mime === 'text/tab-separated-values'
+  const offload = bytes.byteLength >= WORKER_OFFLOAD_BYTES
 
-  if (/\.pdf$/i.test(u.name) || mime === 'application/pdf') {
-    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
-    // Read PDF support data only from the installed package, including Korean CMaps.
-    const entry = import.meta.resolve('pdfjs-dist/legacy/build/pdf.mjs')
-    const task = getDocument({
-      data: new Uint8Array(bytes),
-      useSystemFonts: false,
-      disableFontFace: true,
-      standardFontDataUrl: fileURLToPath(new URL('../../standard_fonts/', entry)),
-      cMapUrl: fileURLToPath(new URL('../../cmaps/', entry)),
-      cMapPacked: true,
-    })
+  if (isPdf) {
     let numPages = 0
     let pagesRead = 0
-    try {
-      const doc = await task.promise
-      numPages = doc.numPages
+    if (offload) {
+      const out = await parseInWorker('pdf', u.name, new Uint8Array(bytes))
+      text = out.text
+      numPages = out.numPages ?? 0
+      pagesRead = out.pagesRead ?? 0
       partial = numPages > 60
-      pagesRead = Math.min(numPages, 60)
-      for (let n = 1; n <= pagesRead && text.length < 50000; n++) {
-        const p = await doc.getPage(n)
-        text += (await p.getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join(' ') + '\n'
-        p.cleanup()
+    } else {
+      const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
+      // Read PDF support data only from the installed package, including Korean CMaps.
+      const entry = import.meta.resolve('pdfjs-dist/legacy/build/pdf.mjs')
+      const task = getDocument({
+        data: new Uint8Array(bytes),
+        useSystemFonts: false,
+        disableFontFace: true,
+        standardFontDataUrl: fileURLToPath(new URL('../../standard_fonts/', entry)),
+        cMapUrl: fileURLToPath(new URL('../../cmaps/', entry)),
+        cMapPacked: true,
+      })
+      try {
+        const doc = await task.promise
+        numPages = doc.numPages
+        partial = numPages > 60
+        pagesRead = Math.min(numPages, 60)
+        for (let n = 1; n <= pagesRead && text.length < 50000; n++) {
+          const p = await doc.getPage(n)
+          text += (await p.getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join(' ') + '\n'
+          p.cleanup()
+        }
+      } finally {
+        await task.destroy()
       }
-    } finally {
-      await task.destroy()
     }
     const trimmed = text.trim()
     const avgCharsPerPage = pagesRead > 0 ? trimmed.length / pagesRead : 0
@@ -391,25 +464,18 @@ export async function readAttachment(
         scanned: true,
       }
     }
-  } else if (
-    /\.docx$/i.test(u.name) ||
-    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-  ) {
-    text = parseDocx(bytes)
-  } else if (
-    /\.pptx$/i.test(u.name) ||
-    mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
-  ) {
-    text = parsePptx(bytes)
-  } else if (
-    /\.xlsx$/i.test(u.name) ||
-    mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-  ) {
-    text = parseXlsx(bytes)
-  } else if (/\.ods$/i.test(u.name) || mime === 'application/vnd.oasis.opendocument.spreadsheet') {
-    text = parseOds(bytes)
-  } else if (/\.(csv|tsv)$/i.test(u.name) || mime === 'text/csv' || mime === 'text/tab-separated-values') {
-    text = parseCsv(bytes, u.name)
+  } else if (isDocx) {
+    text = offload ? (await parseInWorker('docx', u.name, new Uint8Array(bytes))).text : parseDocx(bytes)
+  } else if (isPptx) {
+    text = offload ? (await parseInWorker('pptx', u.name, new Uint8Array(bytes))).text : parsePptx(bytes)
+  } else if (isXlsx) {
+    text = offload ? (await parseInWorker('xlsx', u.name, new Uint8Array(bytes))).text : parseXlsx(bytes)
+  } else if (isOds) {
+    text = offload ? (await parseInWorker('ods', u.name, new Uint8Array(bytes))).text : parseOds(bytes)
+  } else if (isCsv) {
+    text = offload
+      ? (await parseInWorker('csv', u.name, new Uint8Array(bytes))).text
+      : parseCsv(bytes, u.name)
   } else {
     if (bytes.includes(0))
       throw new Error('텍스트·소스·PDF·DOCX·PPTX·XLSX·ODS·CSV·이미지 파일을 첨부해 주세요.')

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 // This response contains no user data or authenticated controls. The outer frame is
 // opaque, and only relays messages between its own inner frame and its parent.
@@ -184,8 +185,23 @@ const shell = `<!doctype html><meta charset=utf-8><title>idk preview</title>
  }
  parent.postMessage({type:'idk:ready'},'*')
 </script>`
+const shellEtag =
+  '"' +
+  createHash('sha256')
+    .update(policy + '\0' + shell)
+    .digest('hex')
+    .slice(0, 16) +
+  '"'
+
 export function registerPreview(app: FastifyInstance) {
-  app.get('/api/preview-shell', async (_, reply) =>
-    reply.header('Content-Security-Policy', policy).type('text/html;charset=utf-8').send(shell),
-  )
+  app.get('/api/preview-shell', async (req, reply) => {
+    reply
+      .header('Content-Security-Policy', policy)
+      .header('ETag', shellEtag)
+      .header('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800')
+    if (req.headers['if-none-match'] === shellEtag) {
+      return reply.code(304).send()
+    }
+    return reply.type('text/html;charset=utf-8').send(shell)
+  })
 }

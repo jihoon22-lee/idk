@@ -1,14 +1,16 @@
-import { useMemo, useState, type JSX } from 'react'
+import { lazy, Suspense, useMemo, useState, type JSX } from 'react'
 import { Layers, Plus, X } from 'lucide-react'
-import type { Artifact, Format } from '@idk/contracts'
-import { Menu, clean } from '../common.tsx'
-import DocumentMixer, { type SourceDocument } from '../DocumentMixer.tsx'
+import type { Artifact, Format } from '@idk/contracts/lite'
+import { Busy, Menu, clean } from '../common.tsx'
+import type { SourceDocument } from '../DocumentMixer.tsx'
 import { useApp } from '../state.tsx'
 import { btn } from '../ui/primitives.tsx'
-import CodeMixer from './CodeMixer.tsx'
-import HtmlSectionMixer from './HtmlSectionMixer.tsx'
-import SlideMixer from './SlideMixer.tsx'
-import TableMixer from './TableMixer.tsx'
+
+const DocumentMixer = lazy(() => import('../DocumentMixer.tsx'))
+const CodeMixer = lazy(() => import('./CodeMixer.tsx'))
+const HtmlSectionMixer = lazy(() => import('./HtmlSectionMixer.tsx'))
+const SlideMixer = lazy(() => import('./SlideMixer.tsx'))
+const TableMixer = lazy(() => import('./TableMixer.tsx'))
 
 export type MultimodalMixerProps = {
   candidates: { id: string; label: string; roundLabel?: string; artifact: Artifact }[]
@@ -152,51 +154,61 @@ export default function MultimodalMixer(props: MultimodalMixerProps): JSX.Elemen
       </div>
     ) : undefined
 
+  const fallback = <Busy text="조합기를 불러오는 중…" />
+
   if (kind === 'slide') {
     return (
-      <SlideMixer
-        candidates={mergedCandidates}
-        roundId={roundId}
-        headerExtra={crossRoundSlot}
-        close={close}
-        review={review}
-      />
+      <Suspense fallback={fallback}>
+        <SlideMixer
+          candidates={mergedCandidates}
+          roundId={roundId}
+          headerExtra={crossRoundSlot}
+          close={close}
+          review={review}
+        />
+      </Suspense>
     )
   }
 
   if (kind === 'code') {
     return (
-      <CodeMixer
-        candidates={mergedCandidates}
-        roundId={roundId}
-        headerExtra={crossRoundSlot}
-        close={close}
-        review={review}
-      />
+      <Suspense fallback={fallback}>
+        <CodeMixer
+          candidates={mergedCandidates}
+          roundId={roundId}
+          headerExtra={crossRoundSlot}
+          close={close}
+          review={review}
+        />
+      </Suspense>
     )
   }
 
   if (kind === 'html') {
     return (
-      <HtmlSectionMixer
-        candidates={mergedCandidates}
-        roundId={roundId}
-        headerExtra={crossRoundSlot}
-        close={close}
-        review={review}
-      />
+      <Suspense fallback={fallback}>
+        <HtmlSectionMixer
+          candidates={mergedCandidates}
+          roundId={roundId}
+          headerExtra={crossRoundSlot}
+          close={close}
+          review={review}
+        />
+      </Suspense>
     )
   }
 
   if (kind === 'table') {
     return (
-      <TableMixer
-        candidates={mergedCandidates}
-        roundId={roundId}
-        headerExtra={crossRoundSlot}
-        close={close}
-        review={review}
-      />
+      <Suspense fallback={fallback}>
+        <TableMixer
+          candidates={mergedCandidates}
+          roundId={roundId}
+          headerExtra={crossRoundSlot}
+          close={close}
+          review={review}
+        />
+      </Suspense>
     )
   }
 
@@ -208,16 +220,18 @@ export default function MultimodalMixer(props: MultimodalMixerProps): JSX.Elemen
   }))
 
   return (
-    <DocumentMixer
-      sources={sources}
-      roundId={roundId}
-      headerExtra={crossRoundSlot}
-      close={close}
-      review={review}
-      saved={() => {
-        app.notify('새 문서를 만들었습니다. 사용한 원문은 탐색 지도에서 다시 열 수 있습니다.')
-        close()
-      }}
-    />
+    <Suspense fallback={fallback}>
+      <DocumentMixer
+        sources={sources}
+        roundId={roundId}
+        headerExtra={crossRoundSlot}
+        close={close}
+        review={review}
+        saved={() => {
+          app.notify('새 문서를 만들었습니다. 사용한 원문은 탐색 지도에서 다시 열 수 있습니다.')
+          close()
+        }}
+      />
+    </Suspense>
   )
 }

@@ -16,8 +16,38 @@ import type { ExecutionConfig, ExecutionOptions } from './types.ts'
 
 const command = promisify(execFile)
 const MiB = 1024 * 1024
-const REGISTRY_CONCURRENCY = 8
+const REGISTRY_CONCURRENCY = 12
 const REGISTRY_FETCH_TIMEOUT_MS = 20_000
+const MAX_INTEGRITY_ENTRIES = 4096
+
+function extractPackumentIntegrities(body: Buffer, out: Map<string, string>) {
+  try {
+    const parsed = JSON.parse(body.toString('utf8')) as {
+      versions?: Record<string, { dist?: { tarball?: unknown; integrity?: unknown } }>
+    }
+    if (!parsed?.versions || typeof parsed.versions !== 'object') return
+    for (const ver of Object.values(parsed.versions)) {
+      const tarball = ver?.dist?.tarball
+      const integrity = ver?.dist?.integrity
+      if (typeof tarball !== 'string' || typeof integrity !== 'string') continue
+      try {
+        const u = new URL(tarball)
+        if (u.origin !== 'https://registry.npmjs.org') continue
+        const decodedTarballPath = decodeURIComponent(u.pathname)
+        if (!decodedTarballPath.endsWith('.tgz')) continue
+        if (out.size >= MAX_INTEGRITY_ENTRIES && !out.has(decodedTarballPath)) {
+          const oldest = out.keys().next().value
+          if (oldest !== undefined) out.delete(oldest)
+        }
+        out.set(decodedTarballPath, integrity.trim())
+      } catch {
+        // Ignore malformed tarball URLs in packuments.
+      }
+    }
+  } catch {
+    // Non-JSON or malformed packument; skip integrity indexing.
+  }
+}
 
 function isPidDead(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false
@@ -88,7 +118,12 @@ const unpack = [
 ].join(';\n')
 
 /** The origin and request method are fixed by the runner, never by a model. */
-export async function registryFetch(path: string, signal: AbortSignal, cache?: RegistryCache) {
+export async function registryFetch(
+  path: string,
+  signal: AbortSignal,
+  cache?: RegistryCache,
+  integrityMap?: Map<string, string>,
+) {
   let decoded = ''
   try {
     decoded = decodeURIComponent(path)
@@ -105,33 +140,58 @@ export async function registryFetch(path: string, signal: AbortSignal, cache?: R
   const url = new URL(path, 'https://registry.npmjs.org')
   if (url.origin !== 'https://registry.npmjs.org' || url.username || url.password)
     throw new Error('Invalid registry')
-  if (cache?.enabled) {
-    const cached = await cache.get(decoded)
-    if (cached) return cached
-  }
-  const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(REGISTRY_FETCH_TIMEOUT_MS)])
-  const res = await fetch(url, {
-    signal: fetchSignal,
-    redirect: 'error',
-    credentials: 'omit',
-    headers: { accept: 'application/vnd.npm.install-v1+json, application/json;q=0.8, */*' },
-  })
   const binary = decoded.endsWith('.tgz')
-  const entry = {
-    status: res.status,
-    type: binary ? 'application/octet-stream' : 'application/json',
-    body: await readBounded(res, binary ? 32 * MiB : 8 * MiB),
+  const expectedIntegrity = binary ? integrityMap?.get(decoded) : undefined
+  if (cache?.enabled) {
+    const cached = await cache.get(decoded, expectedIntegrity)
+    if (cached) {
+      if (!binary && integrityMap) extractPackumentIntegrities(cached.body, integrityMap)
+      return cached
+    }
   }
-  if (cache?.enabled && entry.status === 200) {
-    await cache.set(decoded, entry)
+  const doFetch = async () => {
+    const stale = !binary && cache?.enabled ? await cache.getStaleMeta(decoded) : undefined
+    const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(REGISTRY_FETCH_TIMEOUT_MS)])
+    const headers: Record<string, string> = {
+      accept: 'application/vnd.npm.install-v1+json, application/json;q=0.8, */*',
+    }
+    if (stale?.etag) headers['if-none-match'] = stale.etag
+    const res = await fetch(url, {
+      signal: fetchSignal,
+      redirect: 'error',
+      credentials: 'omit',
+      headers,
+    })
+    if (res.status === 304 && stale) {
+      await res.body?.cancel().catch(() => {})
+      const nextEtag = res.headers.get('etag') ?? stale.etag
+      await cache?.revalidateMeta(decoded, nextEtag)
+      if (integrityMap) extractPackumentIntegrities(stale.body, integrityMap)
+      return { status: 200, type: 'application/json', body: stale.body, etag: nextEtag }
+    }
+    const etag = !binary ? (res.headers.get('etag') ?? undefined) : undefined
+    const entry = {
+      status: res.status,
+      type: binary ? 'application/octet-stream' : 'application/json',
+      body: await readBounded(res, binary ? 32 * MiB : 8 * MiB),
+      ...(etag ? { etag } : {}),
+    }
+    if (cache?.enabled && entry.status === 200) {
+      await cache.set(decoded, entry, expectedIntegrity)
+    }
+    if (!binary && entry.status === 200 && integrityMap) {
+      extractPackumentIntegrities(entry.body, integrityMap)
+    }
+    return entry
   }
-  return entry
+  return cache?.enabled ? cache.fetchOnce(decoded, doFetch) : doFetch()
 }
 
 export class DockerBox implements Box {
   private readonly job = randomUUID()
   private readonly name = 'idk-build-' + this.job
   private readonly cache: RegistryCache
+  private readonly tarballIntegrity = new Map<string, string>()
   private id = ''
   private starting = false
   constructor(
@@ -148,6 +208,10 @@ export class DockerBox implements Box {
     const memory = this.cfg.memoryMiB ?? 768
     if (!Number.isSafeInteger(memory) || memory < 384 || memory > 4096)
       throw new Error('Invalid memory limit')
+    // Keep total tmpfs strictly <= 60% of container memory so staging never triggers OOM kills.
+    const maxTmpfsMiB = Math.floor(memory * 0.6)
+    const tmpMiB = Math.min(256, Math.max(64, Math.floor(maxTmpfsMiB * 0.35)))
+    const workspaceMiB = Math.max(64, maxTmpfsMiB - tmpMiB)
     const { stdout } = await command(
       this.cfg.dockerBin,
       [
@@ -167,9 +231,9 @@ export class DockerBox implements Box {
         '--ulimit',
         'nofile=1024:1024',
         '--tmpfs',
-        '/workspace:rw,nosuid,nodev,exec,size=' + (memory - 256) * MiB + ',uid=1000,gid=1000,mode=0700',
+        '/workspace:rw,nosuid,nodev,exec,size=' + workspaceMiB * MiB + ',uid=1000,gid=1000,mode=0700',
         '--tmpfs',
-        '/tmp:rw,nosuid,nodev,noexec,size=268435456,uid=1000,gid=1000,mode=0700',
+        '/tmp:rw,nosuid,nodev,noexec,size=' + tmpMiB * MiB + ',uid=1000,gid=1000,mode=0700',
         '--workdir=/workspace',
         '--env=HOME=/tmp',
         '--env=CI=1',
@@ -279,7 +343,12 @@ export class DockerBox implements Box {
           await acquire()
           try {
             if (relaySignal.aborted) return
-            const { status, type, body } = await registryFetch(path, relaySignal, this.cache)
+            const { status, type, body } = await registryFetch(
+              path,
+              relaySignal,
+              this.cache,
+              this.tarballIntegrity,
+            )
             if ((relayBytes += body.length) > maxRelayBytes)
               throw new Error('Dependency download limit exceeded')
             if (!relaySignal.aborted) {

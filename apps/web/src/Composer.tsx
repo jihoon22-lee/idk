@@ -31,8 +31,8 @@ import {
   type Attachment,
   type Format,
   type Settings,
-} from '@idk/contracts'
-import { activeRound, forgets, suggestFormat } from '@idk/engine'
+} from '@idk/contracts/lite'
+import { activeRound, forgets, suggestFormat } from '@idk/engine/lite'
 import { useApp } from './state.tsx'
 import { clean, classNames, Modal, Menu, routeName, selectDefault } from './common.tsx'
 import Recovery from './Recovery.tsx'

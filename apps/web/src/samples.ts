@@ -1,51 +1,7 @@
-import { empty, now, uid } from '@idk/engine'
-import type { Artifact, Format, Workspace } from '@idk/contracts'
-
-export const samples = [
-  {
-    id: 'trip',
-    title: '알프스 여행 플래너',
-    format: 'prototype',
-    type: 'UI·UX',
-    goal: '스위스 여행을 준비하는 사람이 마음에 드는 코스를 찾고 일정에 저장할 수 있는 여행 앱을 만들어 줘.',
-  },
-  {
-    id: 'fund',
-    title: '개인 자산 대시보드',
-    format: 'prototype',
-    type: '데이터',
-    goal: '처음 투자하는 사람이 보유 자산의 흐름을 비교할 수 있는 간결한 대시보드를 보여줘.',
-  },
-  {
-    id: 'sound',
-    title: '헤드폰 브랜드 랜딩 페이지',
-    format: 'prototype',
-    type: 'UI·UX',
-    goal: '신제품 헤드폰의 색과 디자인에 집중하고 제품 옵션을 직접 선택할 수 있는 랜딩 페이지를 탐색해 줘.',
-  },
-  {
-    id: 'brief',
-    title: '독립 서점 서비스 기획',
-    format: 'plan',
-    type: '제품 기획',
-    goal: '한 달에 한 권, 동네 독립 서점을 위한 반복 방문 경험을 기획해 줘.',
-  },
-  {
-    id: 'essay',
-    title: '산책에 관한 짧은 글',
-    format: 'document',
-    type: '글쓰기',
-    goal: '퇴근 후 십 분의 산책을 일상에 들이는 이야기를 세 가지 문체로 써 줘.',
-  },
-  {
-    id: 'select',
-    title: '나에게 맞는 작업실 찾기',
-    format: 'decision',
-    type: '의사결정',
-    goal: '접근성과 조용한 환경을 놓치지 않으면서 작업 공간을 고르고 싶어.',
-  },
-] as const
-export type Sample = (typeof samples)[number]
+import { empty, now, uid } from '@idk/engine/lite'
+import type { Artifact, Format, Workspace } from '@idk/contracts/lite'
+import { samples, trend, type Sample } from './sample-catalog.ts'
+export { samples, trend, type Sample }
 
 const cards: Record<Sample['id'], [string, string, string, string][]> = {
   trip: [
@@ -226,8 +182,6 @@ export async function example(s: Sample): Promise<Workspace> {
     ],
   }
 }
-export const trend =
-  'M0 142 L14 126 29 133 43 100 56 104 73 77 87 96 101 91 112 114 131 116 146 90 163 84 184 47 199 62 215 51 225 61 241 37 253 40 269 15 281 21 300 7'
 function demoHtml(kind: string, i: number, img: string) {
   const css = `*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;letter-spacing:-.03em}h1,h2,h3,p{margin:0}h1{font:700 clamp(36px,7vw,74px)/1.02 system-ui;letter-spacing:-.055em}button,input{font:inherit;font-weight:600;cursor:pointer;border:0;border-radius:100px;padding:11px 18px}input{border:1px solid #aaa;max-width:70%}button:hover{filter:brightness(.88)}button:focus-visible{outline:3px solid #9982fb}header,.row{display:flex;justify-content:space-between;align-items:center;gap:12px}header{font-weight:680;position:relative;z-index:1}main{max-width:1220px;margin:auto;padding:clamp(18px,5vw,48px);min-height:100vh}section{padding:1.3rem 0;position:relative}small{font-size:12px;display:block;opacity:.75}.tiny{font-size:11px;letter-spacing:.08em;text-transform:uppercase}#alt{display:none;padding:24px;margin:32px;border-radius:18px;background:#f5f5f5;color:#242424;font-weight:600}body.alt main{display:none}body.alt #alt{display:block}body.long h1::after{content:' · 지금 가장 기대하는 새로운 시작을 자세히 살펴보세요';font-size:.85em;overflow-wrap:anywhere}#notes{margin-top:14px;font-weight:600}`
   let style = '',

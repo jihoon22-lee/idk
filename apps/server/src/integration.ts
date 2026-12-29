@@ -17,8 +17,8 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
   const bridge = new Bridge()
   const runtime = createRuntime(env, env.IDK_MODE === 'public' ? 'public' : 'personal')
   return {
-    async register(app, s) {
-      await bridge.attach(app, s)
+    async register(app, s, streamBus) {
+      await bridge.attach(app, s, streamBus)
       registerPreview(app)
       app.get('/api/options', async (req) => {
         const { id } = await s.requireUser(req)

@@ -1,9 +1,13 @@
 import { defineConfig, type Plugin } from 'vite'
-import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
+import { brotliCompress, constants, gzip } from 'node:zlib'
+import { promisify } from 'node:util'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+
+const brotliAsync = promisify(brotliCompress)
+const gzipAsync = promisify(gzip)
 
 const REACT_PACKAGES = new Set(['react', 'react-dom', 'scheduler'])
 
@@ -27,17 +31,30 @@ function precompress(): Plugin {
     async writeBundle(options) {
       if (!options.dir) return
       const dir = join(options.dir, 'assets')
-      for (const filename of await readdir(dir)) {
-        if (!/\.(js|css)$/.test(filename)) continue
-        const path = join(dir, filename)
-        const bytes = await readFile(path)
-        if (bytes.length < 1600) continue
-        await writeFile(
-          path + '.br',
-          brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }),
-        )
-        await writeFile(path + '.gz', gzipSync(bytes))
+      const files = (await readdir(dir)).filter((f) => /\.(js|css)$/.test(f))
+      const concurrency = 4
+      let cursor = 0
+      const worker = async () => {
+        for (;;) {
+          const idx = cursor++
+          if (idx >= files.length) return
+          const path = join(dir, files[idx]!)
+          const bytes = await readFile(path)
+          if (bytes.length < 1600) continue
+          const [br, gz] = await Promise.all([
+            brotliAsync(bytes, {
+              params: {
+                [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
+                [constants.BROTLI_PARAM_QUALITY]: 11,
+                [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length,
+              },
+            }),
+            gzipAsync(bytes, { level: 9 }),
+          ])
+          await Promise.all([writeFile(path + '.br', br), writeFile(path + '.gz', gz)])
+        }
       }
+      await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => worker()))
     },
   }
 }

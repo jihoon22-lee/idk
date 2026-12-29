@@ -395,7 +395,7 @@ export class Jobs {
     return cancelled ?? this.get(user, id)
   }
 
-  async claim(): Promise<Lease | undefined> {
+  async claim(instanceId?: string): Promise<Lease | undefined> {
     return transaction(this.db, async (db) => {
       // Serialize the short capacity check, including across multiple server processes.
       const lock = await db.query("SELECT pg_try_advisory_xact_lock(hashtext('idk.claim')) AS held")
@@ -420,13 +420,16 @@ export class Jobs {
       const q = await db.query(
         `WITH candidate AS (
         SELECT id FROM idk_runs r WHERE r.status='queued'
+        AND ($4::text IS NULL OR r.payload->>'via' <> 'runner'
+          OR EXISTS (SELECT 1 FROM idk_runners rn WHERE rn.user_id = r.user_id AND rn.connected_instance = $4)
+          OR NOT EXISTS (SELECT 1 FROM idk_runners rn WHERE rn.user_id = r.user_id AND rn.connected_instance IS NOT NULL))
         AND (SELECT count(*) FROM idk_runs WHERE status='running') < $2
         AND (SELECT count(*) FROM idk_runs WHERE status='running' AND user_id=r.user_id) < $3
         ORDER BY created_at ASC,id ASC LIMIT 1 FOR UPDATE SKIP LOCKED
       ) UPDATE idk_runs j SET status='running',claimed_by=$1,lease_until=clock_timestamp()+${leaseInterval},
         started_at=clock_timestamp(),updated_at=clock_timestamp() FROM candidate c WHERE j.id=c.id
         RETURNING j.id, j.project_id AS "projectId",j.user_id AS "userId",j.payload`,
-        [claim, this.quotas.parallel, this.quotas.perUserParallel],
+        [claim, this.quotas.parallel, this.quotas.perUserParallel, instanceId ?? null],
       )
       return q.rowCount ? { ...q.rows[0], claim } : undefined
     })

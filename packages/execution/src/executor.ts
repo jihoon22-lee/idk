@@ -23,7 +23,12 @@ export function executionFailure(checks: Check[]): Check | undefined {
 
 export function createExecutor(config = configFromEnv()): Executor {
   let running = 0
-  void reapOrphanContainers(config.dockerBin, config.timeoutMs + 30_000).catch(() => {})
+  const maxAgeMs = config.timeoutMs + 30_000
+  void reapOrphanContainers(config.dockerBin, maxAgeMs).catch(() => {})
+  const reaper = setInterval(() => {
+    void reapOrphanContainers(config.dockerBin, maxAgeMs).catch(() => {})
+  }, 5 * 60_000)
+  reaper.unref()
   return {
     async inspectSource(req, opts) {
       assertOwner(req.owner)

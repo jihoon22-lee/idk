@@ -94,26 +94,49 @@ export async function localRoot(config: ExecutionConfig, ref: string) {
   return root
 }
 
+const READ_CONCURRENCY = 16
+const GITHUB_CACHE_MAX_ENTRIES = 16
+const GITHUB_CACHE_MAX_BYTES = 32 * MiB
+const githubZipCache = new Map<string, { etag: string; zip: Buffer }>()
+let githubZipCacheBytes = 0
+
 /** Read a private snapshot. Do not evaluate repo config, follow links or fetch submodules. */
 export async function readDirectory(root: string, signal: AbortSignal): Promise<Tree> {
-  const out: Tree = new Map()
-  let bytes = 0
-  let count = 0
-  async function visit(relative: string) {
+  const fileEntries: { key: string; path: string }[] = []
+  async function collect(relative: string) {
     signal.throwIfAborted()
     const folder = join(root, relative)
     if ((await realpath(folder)) !== folder) throw new Error('Source directory changed during inspection')
     const directory = await opendir(folder)
+    const subdirs: string[] = []
     for await (const entry of directory) {
       signal.throwIfAborted()
       const key = relative ? relative + '/' + entry.name : entry.name
       if (!safeName(key) || entry.isSymbolicLink()) continue
       if (entry.isDirectory()) {
-        await visit(key)
+        subdirs.push(key)
         continue
       }
       if (!entry.isFile()) continue
-      const path = join(root, key)
+      fileEntries.push({ key, path: join(root, key) })
+      if (fileEntries.length > pathLimit) {
+        throw new Error('Project exceeds limit (4096 files, 32 MiB total, 8 MiB per file)')
+      }
+    }
+    for (const sub of subdirs) await collect(sub)
+  }
+  await collect('')
+  fileEntries.sort((a, b) => a.key.localeCompare(b.key))
+  const results = new Array<Buffer | undefined>(fileEntries.length)
+  let bytes = 0
+  let count = 0
+  let nextIdx = 0
+  const worker = async () => {
+    for (;;) {
+      const idx = nextIdx++
+      if (idx >= fileEntries.length) return
+      signal.throwIfAborted()
+      const { path } = fileEntries[idx]!
       const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       try {
         const before = await file.stat()
@@ -131,13 +154,19 @@ export async function readDirectory(root: string, signal: AbortSignal): Promise<
         const after = await file.stat()
         if (before.size !== after.size || before.ctimeMs !== after.ctimeMs)
           throw new Error('Source changed during inspection')
-        if (!sensitive(data)) out.set(key, data)
+        if (!sensitive(data)) results[idx] = data
       } finally {
         await file.close()
       }
     }
   }
-  await visit('')
+  const workers = Math.min(READ_CONCURRENCY, Math.max(1, fileEntries.length))
+  await Promise.all(Array.from({ length: workers }, () => worker()))
+  const out: Tree = new Map()
+  for (let i = 0; i < fileEntries.length; i++) {
+    const data = results[i]
+    if (data !== undefined) out.set(fileEntries[i]!.key, data)
+  }
   return out
 }
 
@@ -225,18 +254,48 @@ export async function snapshot(config: ExecutionConfig, source: Source, signal: 
   signal.throwIfAborted()
   if (source.kind === 'local') return readDirectory(await localRoot(config, source.ref), signal)
   if (source.kind !== 'github') throw new Error('Unsupported source type')
-  const response = await fetch(githubURL(source.ref), {
+  const url = githubURL(source.ref)
+  const cached = githubZipCache.get(url.href)
+  const response = await fetch(url, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     redirect: 'error',
     credentials: 'omit',
+    ...(cached?.etag ? { headers: { 'if-none-match': cached.etag } } : {}),
   })
-  if (!response.ok) {
-    await response.body?.cancel()
-    throw new Error(
-      'GitHub download failed (HTTP ' + response.status + '). Only public repositories are supported.',
-    )
+  let zipBytes: Buffer
+  if (response.status === 304 && cached) {
+    await response.body?.cancel().catch(() => {})
+    zipBytes = cached.zip
+  } else {
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error(
+        'GitHub download failed (HTTP ' + response.status + '). Only public repositories are supported.',
+      )
+    }
+    zipBytes = await readBounded(response, maxInputBytes)
+    const etag = response.headers.get('etag')
+    if (etag && zipBytes.byteLength <= GITHUB_CACHE_MAX_BYTES) {
+      const prev = githubZipCache.get(url.href)
+      if (prev) {
+        githubZipCacheBytes -= prev.zip.byteLength
+        githubZipCache.delete(url.href)
+      }
+      while (
+        githubZipCache.size >= GITHUB_CACHE_MAX_ENTRIES ||
+        githubZipCacheBytes + zipBytes.byteLength > GITHUB_CACHE_MAX_BYTES
+      ) {
+        const oldestKey = githubZipCache.keys().next().value
+        if (oldestKey === undefined) break
+        const oldest = githubZipCache.get(oldestKey)!
+        githubZipCacheBytes -= oldest.zip.byteLength
+        githubZipCache.delete(oldestKey)
+      }
+      githubZipCache.set(url.href, { etag, zip: zipBytes })
+      githubZipCacheBytes += zipBytes.byteLength
+    }
   }
-  const tree = extract(await readBounded(response, maxInputBytes), true)
+  const tree = extract(zipBytes, true)
   if (!tree.size) throw new Error('Repository contained no supported project files')
   return tree
 }

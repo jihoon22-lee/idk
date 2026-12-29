@@ -1,19 +1,39 @@
 import { useEffect, useRef } from 'react'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import worker from 'monaco-editor/editor/editor.worker.js?worker'
-import 'monaco-editor/languages/definitions/javascript/register.js'
-import 'monaco-editor/languages/definitions/typescript/register.js'
-import 'monaco-editor/languages/definitions/html/register.js'
-import 'monaco-editor/languages/definitions/css/register.js'
-import 'monaco-editor/languages/definitions/xml/register.js'
-import 'monaco-editor/languages/definitions/yaml/register.js'
-import 'monaco-editor/languages/definitions/markdown/register.js'
-import 'monaco-editor/languages/definitions/shell/register.js'
-import 'monaco-editor/languages/definitions/python/register.js'
-import 'monaco-editor/languages/definitions/rust/register.js'
-import 'monaco-editor/languages/definitions/go/register.js'
-import 'monaco-editor/languages/definitions/sql/register.js'
 import { language } from './shared.ts'
+
+const languageLoaders: Record<string, () => Promise<unknown>> = {
+  javascript: () => import('monaco-editor/languages/definitions/javascript/register.js'),
+  typescript: () => import('monaco-editor/languages/definitions/typescript/register.js'),
+  html: () => import('monaco-editor/languages/definitions/html/register.js'),
+  css: () => import('monaco-editor/languages/definitions/css/register.js'),
+  xml: () => import('monaco-editor/languages/definitions/xml/register.js'),
+  yaml: () => import('monaco-editor/languages/definitions/yaml/register.js'),
+  markdown: () => import('monaco-editor/languages/definitions/markdown/register.js'),
+  shell: () => import('monaco-editor/languages/definitions/shell/register.js'),
+  python: () => import('monaco-editor/languages/definitions/python/register.js'),
+  rust: () => import('monaco-editor/languages/definitions/rust/register.js'),
+  go: () => import('monaco-editor/languages/definitions/go/register.js'),
+  sql: () => import('monaco-editor/languages/definitions/sql/register.js'),
+}
+const loadedLanguages = new Map<string, Promise<void>>()
+
+function ensureMonacoLanguage(lang: string): Promise<void> {
+  const loader = languageLoaders[lang]
+  if (!loader) return Promise.resolve()
+  let pending = loadedLanguages.get(lang)
+  if (!pending) {
+    pending = loader().then(
+      () => undefined,
+      () => {
+        loadedLanguages.delete(lang)
+      },
+    )
+    loadedLanguages.set(lang, pending)
+  }
+  return pending
+}
 
 // Use only the local ESM bundle and worker. No CDN or external language server
 // can upload project text.
@@ -173,7 +193,11 @@ export default function MonacoPane({
     const firstUri = modelUri(identity, firstPath)
     const stray = monaco.editor.getModel(firstUri)
     if (stray && !stray.isDisposed()) stray.dispose()
-    const firstModel = monaco.editor.createModel(firstValue, language(firstPath), firstUri)
+    const firstLang = language(firstPath)
+    const firstModel = monaco.editor.createModel(firstValue, firstLang, firstUri)
+    void ensureMonacoLanguage(firstLang).then(() => {
+      if (!firstModel.isDisposed()) monaco.editor.setModelLanguage(firstModel, firstLang)
+    })
     models.set(firstPath, firstModel)
     activePathRef.current = firstPath
 
@@ -243,19 +267,23 @@ export default function MonacoPane({
       viewStates.set(prevPath, editor.saveViewState())
     }
 
+    const lang = language(file)
     let model = models.get(file)
     if (!model || model.isDisposed()) {
       const uri = modelUri(identity, file)
       const stray = monaco.editor.getModel(uri)
       if (stray && !stray.isDisposed()) stray.dispose()
-      model = monaco.editor.createModel(value, language(file), uri)
+      model = monaco.editor.createModel(value, lang, uri)
       models.set(file, model)
-    } else {
-      const lang = language(file)
-      if (model.getLanguageId() !== lang) {
-        monaco.editor.setModelLanguage(model, lang)
-      }
+    } else if (model.getLanguageId() !== lang) {
+      monaco.editor.setModelLanguage(model, lang)
     }
+    const targetModel = model
+    void ensureMonacoLanguage(lang).then(() => {
+      if (!targetModel.isDisposed() && targetModel.getLanguageId() !== lang) {
+        monaco.editor.setModelLanguage(targetModel, lang)
+      }
+    })
 
     syncingRef.current = true
     try {

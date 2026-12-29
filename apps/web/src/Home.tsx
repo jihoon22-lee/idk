@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import Composer from './Composer.tsx'
 import { useApp } from './state.tsx'
-import { samples, trend, type Sample } from './samples.ts'
+import { samples, trend, type Sample } from './sample-catalog.ts'
 import { nav, IconButton, classNames } from './common.tsx'
 
 const coverBase =
