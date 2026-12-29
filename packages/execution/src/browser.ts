@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { chromium, type Browser, type Frame } from 'playwright-core'
@@ -56,15 +57,31 @@ let axeScriptPromise: Promise<{ source: string | null; error?: string }> | undef
 function loadLocalAxe(): Promise<{ source: string | null; error?: string }> {
   if (!axeScriptPromise) {
     axeScriptPromise = (async () => {
+      const errors: string[] = []
+      try {
+        const req = createRequire(import.meta.url)
+        for (const spec of ['axe-core/axe.min.js', 'axe-core']) {
+          try {
+            const path = req.resolve(spec)
+            const source = await readFile(path, 'utf8')
+            return { source }
+          } catch (err) {
+            errors.push(err instanceof Error ? err.message : String(err))
+          }
+        }
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err))
+      }
       try {
         const entry = new URL(import.meta.resolve('axe-core'))
         const minPath = new URL('./axe.min.js', entry)
         const source = await readFile(minPath, 'utf8').catch(() => readFile(entry, 'utf8'))
         return { source }
       } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err))
         return {
           source: null,
-          error: err instanceof Error ? err.message : 'axe-core module could not be resolved',
+          error: errors.filter(Boolean).join(' | ') || 'axe-core module could not be resolved',
         }
       }
     })()
@@ -282,7 +299,7 @@ async function runOptionalAxe(frame: Frame, log?: (line: string) => void): Promi
           axe?: {
             run: (
               context: Document,
-              options: { preload: boolean },
+              options: { preload: boolean; iframes: boolean },
             ) => Promise<{
               violations: { id: string; impact?: string | null; help?: string; nodes: unknown[] }[]
             }>
@@ -290,7 +307,7 @@ async function runOptionalAxe(frame: Frame, log?: (line: string) => void): Promi
         }
       ).axe
       if (!axe) return []
-      const res = await axe.run(document, { preload: false })
+      const res = await axe.run(document, { preload: false, iframes: false })
       return res.violations.map((v) => ({
         id: v.id,
         impact: v.impact || 'moderate',

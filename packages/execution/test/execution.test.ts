@@ -1014,18 +1014,30 @@ test(
   { skip: !hasChromium },
   async (t) => {
     const doc =
-      '<!doctype html><html lang="ko"><head><title>Contrast Test</title></head>' +
-      '<body style="background:#ffffff"><main><h1>제목</h1>' +
-      '<p style="color:#cccccc;background:#ffffff;font-size:14px">저대비 안내 문구</p>' +
+      '<!doctype html><html lang="en"><head><title>Contrast Test</title></head>' +
+      '<body style="background:#ffffff"><main><h1>Heading</h1>' +
+      '<p style="color:#cccccc;background:#ffffff;font-size:14px">Low contrast helper text</p>' +
+      '<div role="invalid-role">Invalid role</div>' +
       '</main></body></html>'
-    const audit = await browserAudit(doc, [], { signal: AbortSignal.timeout(40_000) })
+    const logs: string[] = []
+    const audit = await browserAudit(doc, [], {
+      signal: AbortSignal.timeout(40_000),
+      onLog: (line) => logs.push(line),
+    })
     if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
       t.skip('Sandboxed Chromium unavailable in this environment')
       return
     }
+    assert.deepEqual(logs, [], 'expected axe-core to run without warnings; got: ' + JSON.stringify(logs))
     assert.ok(
       audit.a11yViolations?.some((v) => v.id === 'color-contrast'),
-      'expected axe-core to report color-contrast violation; got: ' + JSON.stringify(audit.a11yViolations),
+      'expected axe-core to report color-contrast violation; got: ' +
+        JSON.stringify({ a11yViolations: audit.a11yViolations, checks: audit.checks, logs }),
+    )
+    assert.ok(
+      audit.a11yViolations?.some((v) => v.id === 'aria-roles'),
+      'expected axe-core to report aria-roles violation; got: ' +
+        JSON.stringify({ a11yViolations: audit.a11yViolations, checks: audit.checks, logs }),
     )
   },
 )
