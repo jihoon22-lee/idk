@@ -204,11 +204,11 @@ test('file drops and pasted screenshots fill matching drafts without uploads or 
   async function drop(names: string[]) {
     await content.evaluate((el, names) => {
       const data = new DataTransfer()
-      names.forEach((name) =>
+      names.forEach((name) => {
         data.items.add(
           new File([name + ' 원고'], name, { type: name.endsWith('.html') ? 'text/html' : 'text/plain' }),
-        ),
-      )
+        )
+      })
       for (const type of ['dragover', 'drop']) {
         const handled = !el.dispatchEvent(
           new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }),

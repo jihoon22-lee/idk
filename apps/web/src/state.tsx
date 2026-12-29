@@ -208,7 +208,9 @@ export function useWorkbench() {
     (p: Project | undefined, runs: Job[] = []) => {
       saveOnLogin.current = undefined
       detailsInFlight.current.clear()
-      watchers.current.forEach((w) => w.close())
+      watchers.current.forEach((w) => {
+        w.close()
+      })
       watchers.current.clear()
       streams.clearAll()
       record([])
@@ -380,7 +382,9 @@ export function useWorkbench() {
     void bootstrap()
     return () => {
       opening.current?.abort()
-      watchers.current.forEach((w) => w.close())
+      watchers.current.forEach((w) => {
+        w.close()
+      })
       streams.clearAll()
     }
   }, [bootstrap, streams])

@@ -460,7 +460,7 @@ export function projectRoutes(app: FastifyInstance, s: Services, historyBytes: n
           .rows[0]
       }
       if (p.revision !== input.revision) throw conflict()
-      let state
+      let state: Record<string, unknown>
       try {
         state = applyEdits(p.state, input.edits)
       } catch {

@@ -1,6 +1,6 @@
 import { publicationFor } from './destinations.ts'
 import { randomUUID } from 'node:crypto'
-import { constants, type Stats } from 'node:fs'
+import { constants, type Dir, type Stats } from 'node:fs'
 import {
   type FileHandle,
   link,
@@ -204,7 +204,7 @@ async function acquireLock(
 
 async function activeApplyingBuildIds(stateDir: string): Promise<Set<string>> {
   const active = new Set<string>()
-  let dir
+  let dir: Dir
   try {
     dir = await opendir(stateDir)
   } catch (err) {

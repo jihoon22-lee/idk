@@ -55,7 +55,7 @@ export class KeyStore {
       if (!token) throw unauthenticated()
       // Only an origin checked by the global request guard may become a callback.
       const origin = req.headers.origin ?? svc.origin
-      let flow
+      let flow: ReturnType<typeof beginOpenRouter>
       try {
         flow = beginOpenRouter(`${origin}/api/oauth/openrouter/callback`)
       } catch {

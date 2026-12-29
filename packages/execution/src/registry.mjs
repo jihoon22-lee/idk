@@ -16,8 +16,10 @@ const proxy = createServer((request, response) => {
   pending.set(id, response)
   process.stdout.write(JSON.stringify({ id, path: request.url }) + '\n')
 })
-await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve))
-const registry = 'http://127.0.0.1:' + proxy.address().port
+await new Promise((resolve) => proxy.listen(0, '127.0.0.1', () => resolve(undefined)))
+const addr = proxy.address()
+if (!addr || typeof addr === 'string') throw new Error('Failed to bind registry proxy')
+const registry = 'http://127.0.0.1:' + addr.port
 const replies = createInterface({ input: process.stdin, crlfDelay: Infinity })
 replies.on('line', (line) => {
   const { id, status, type, data } = JSON.parse(line)

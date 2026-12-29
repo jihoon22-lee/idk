@@ -391,7 +391,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       flushTimer = setTimeout(flushStream, 120)
       flushTimer.unref()
     }
-    let response
+    let response: Awaited<ReturnType<typeof generate>>
     try {
       response = await generate(
         providers(options.openRouterKey),

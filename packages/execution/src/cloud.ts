@@ -64,25 +64,39 @@ export class CloudBox implements Box {
     // No other source files are present during this network-enabled stage.
     const box = this.active()
     await this.write(manifests)
+    let result: Awaited<ReturnType<typeof this.run>> | undefined
+    let primaryError: Error | undefined
     try {
       await box.update({ networkPolicy: { allow: ['registry.npmjs.org'] } }, { signal: this.opts.signal })
       const [bootstrap, ...rest] = installCommands(manifests, 'https://registry.npmjs.org')
-      let result = await this.run(bootstrap)
+      let step = await this.run(bootstrap)
       for (const command of rest) {
-        if (result.code !== 0) return result
-        result = await this.run(command)
+        if (step.code !== 0) {
+          result = step
+          break
+        }
+        step = await this.run(command)
       }
-      this.pnpm = usesPnpm(manifests)
-      return result
+      if (!result) {
+        this.pnpm = usesPnpm(manifests)
+        result = step
+      }
     } catch {
-      throw new Error('Unable to install cloud dependencies')
-    } finally {
-      try {
-        await box.update({ networkPolicy: 'deny-all' }, { signal: AbortSignal.timeout(8_000) })
-      } catch {
-        throw new Error('Could not close the cloud network policy. Only package manifests were uploaded.')
-      }
+      primaryError = new Error('Unable to install cloud dependencies')
     }
+    let closeError: Error | undefined
+    try {
+      await box.update({ networkPolicy: 'deny-all' }, { signal: AbortSignal.timeout(8_000) })
+    } catch {
+      closeError = new Error(
+        'Could not close the cloud network policy. Only package manifests were uploaded.',
+      )
+    }
+    if (primaryError) {
+      throw closeError ? new Error(primaryError.message, { cause: closeError }) : primaryError
+    }
+    if (closeError) throw closeError
+    return result!
   }
   async run(argv: string[], flags: RunOptions = {}) {
     if (this.pnpm && argv[0] === 'pnpm')

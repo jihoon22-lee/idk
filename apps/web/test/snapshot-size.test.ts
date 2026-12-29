@@ -11,6 +11,7 @@ test('snapshot sizing follows exact JSON transport bytes, including Unicode and 
     base,
     { ...base, selection: ['a', '😃'] },
     { ...base, rounds: [...base.rounds, { content: large }] },
+    // biome-ignore lint/suspicious/noSparseArray: intentionally tests sparse array JSON serialization
     [undefined, , false, null, NaN, 0, '', Infinity],
     new Date(0),
   ]) {

@@ -438,7 +438,7 @@ export default function Usage() {
           </span>
         </div>
       </div>
-      <div
+      <section
         className="rounded-[15px] border border-line bg-panel px-4 pt-3.5 pb-3 text-xs text-muted"
         aria-label="UTC 기준 일별 실행"
       >
@@ -478,7 +478,7 @@ export default function Usage() {
         <p className="mt-2 text-[13px] text-ink [word-break:keep-all]" aria-live="polite">
           {selected ? barLabel(selected) : '이 기간의 실행 이력이 없습니다.'}
         </p>
-      </div>
+      </section>
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-base font-bold text-ink">세부 내역</h3>

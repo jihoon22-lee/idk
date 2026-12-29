@@ -481,7 +481,7 @@ export default function SettingsModal() {
               value={pref}
               onChange={(e) => setPref(e.target.value)}
             />
-            <button className="secondary" disabled={!pref.trim()}>
+            <button type="submit" className="secondary" disabled={!pref.trim()}>
               <Plus size={15} />
               추가
             </button>
@@ -612,7 +612,7 @@ export function Login() {
             {err}
           </p>
         )}
-        <button className="primary mt-1 h-11" disabled={busy}>
+        <button type="submit" className="primary mt-1 h-11" disabled={busy}>
           {busy ? '확인 중…' : register ? '계정 만들기' : '로그인'}
           <ArrowRight size={16} />
         </button>

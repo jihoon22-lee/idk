@@ -122,7 +122,7 @@ function BuildSession(props: BuildProps) {
     const carried = parentId ? (pendingDeletes.get(parentId) ?? []) : []
     return new Set(carried.filter((p) => !Object.hasOwn(files, p)))
   })
-  const [plain, usePlain] = useState(false)
+  const [plain, setPlain] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [modalRequest, setModalRequest] = useState<FileModalRequest>()
   const [saving, setSaving] = useState(false)
@@ -573,6 +573,7 @@ function BuildSession(props: BuildProps) {
                   <PanelLeft size={15} />
                 </button>
                 <div
+                  role="group"
                   className="flex items-center gap-0.5 flex-1 min-w-0 overflow-x-auto [scrollbar-width:none]"
                   aria-label="열린 파일 탭"
                 >
@@ -605,11 +606,14 @@ function BuildSession(props: BuildProps) {
                             </span>
                           )}
                           {isDirtyTab && (
-                            <span
-                              className="w-1.5 h-1.5 rounded-full bg-accent shrink-0"
-                              title="수정됨"
-                              aria-label="수정됨"
-                            />
+                            <>
+                              <span
+                                className="w-1.5 h-1.5 rounded-full bg-accent shrink-0"
+                                title="수정됨"
+                                aria-hidden="true"
+                              />
+                              <span className="sr-only">수정됨</span>
+                            </>
                           )}
                         </button>
                         <button
@@ -647,7 +651,7 @@ function BuildSession(props: BuildProps) {
                       type="button"
                       className={btn('ghost', 'sm', 'text-link hover:text-link text-xs px-2 min-h-7')}
                       aria-pressed={plain}
-                      onClick={() => usePlain(!plain)}
+                      onClick={() => setPlain(!plain)}
                     >
                       {plain ? '코드 보기' : '텍스트 보기'}
                     </button>

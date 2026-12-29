@@ -420,12 +420,12 @@ export default function ImageView({
           >
             <ZoomOut size={14} />
           </button>
-          <span
+          <output
             className="min-w-10 text-center text-[11px] font-semibold text-body tabular-nums"
             aria-label="확대 배율"
           >
             {Math.round(zoom * 100)}%
-          </span>
+          </output>
           <button
             type="button"
             className={toolBtn(false)}

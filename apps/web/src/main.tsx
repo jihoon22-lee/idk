@@ -71,75 +71,82 @@ function Sidebar() {
   const shortcut = (key: string) => (isMac ? '⌘ ' + key : 'Ctrl ' + key)
   const altShortcut = (key: string) => (isMac ? '⌥ ' + key : 'Alt ' + key)
 
-  return (
+  const sidebarClass = classNames(
+    'sidebar flex h-dvh shrink-0 flex-col border-r border-edge bg-sidebar px-4 pb-3',
+    app.compact
+      ? 'fixed inset-y-0 left-0 z-[33] w-[min(288px,84vw)] shadow-modal'
+      : 'sticky top-0 z-10 w-[213px] min-[1101px]:w-[238px]',
+  )
+  const sidebarContent = (
     <>
-      {app.compact && (
+      <div className="flex h-[78px] shrink-0 items-center justify-between pr-0.5 pl-2">
         <button
           type="button"
-          className="fixed inset-0 z-[32] block animate-[idk-fade_150ms_ease-out] bg-black/35 backdrop-blur-[2px] dark:bg-black/55"
-          aria-label="목록 닫기"
-          onClick={() => app.toggle(false)}
-        />
-      )}
-      <aside
-        role={app.compact ? 'dialog' : undefined}
-        aria-modal={app.compact || undefined}
-        aria-label={app.compact ? '탐색 메뉴' : undefined}
-        className={classNames(
-          'sidebar flex h-dvh shrink-0 flex-col border-r border-edge bg-sidebar px-4 pb-3',
-          app.compact
-            ? 'fixed inset-y-0 left-0 z-[33] w-[min(288px,84vw)] shadow-modal'
-            : 'sticky top-0 z-10 w-[213px] min-[1101px]:w-[238px]',
-        )}
-      >
-        <div className="flex h-[78px] shrink-0 items-center justify-between pr-0.5 pl-2">
-          <button
-            type="button"
-            className="flex items-center gap-[7px] text-[28px] leading-none font-bold tracking-[-0.06em] text-ink"
-            onClick={() => app.home()}
-            aria-label="idk 홈"
-          >
-            <Brand className="mt-0.5" />
-            idk
-          </button>
-          <IconButton ref={closeRef} label="사이드바 닫기" onClick={() => app.toggle(false)}>
-            <PanelLeft />
-          </IconButton>
-        </div>
-        <button
-          type="button"
-          className="flex h-[42px] shrink-0 items-center gap-2.5 rounded-md border border-edge bg-panel px-3.5 text-sm font-semibold text-ink shadow-card transition-colors hover:border-accent-edge hover:text-link"
+          className="flex items-center gap-[7px] text-[28px] leading-none font-bold tracking-[-0.06em] text-ink"
           onClick={() => app.home()}
+          aria-label="idk 홈"
         >
-          <Plus size={18} strokeWidth={2.2} className="text-accent" />새 탐색
-          <kbd className="ml-auto text-muted">{altShortcut('N')}</kbd>
+          <Brand className="mt-0.5" />
+          idk
         </button>
-        <nav aria-label="주요 메뉴" className="mt-5 flex flex-col gap-0.5">
-          <button type="button" className={navItemCls} onClick={() => app.show('search')}>
-            <Search />
-            검색<kbd className="ml-auto text-muted">{shortcut('K')}</kbd>
-          </button>
-          <button
-            type="button"
-            aria-current={app.page === 'projects' ? 'page' : undefined}
-            className={classNames(navItemCls, app.page === 'projects' && 'bg-inset font-semibold text-ink')}
-            onClick={() => nav('projects')}
-          >
-            <Folder />내 프로젝트
-          </button>
-          <button
-            type="button"
-            aria-current={app.page === 'examples' ? 'page' : undefined}
-            className={classNames(navItemCls, app.page === 'examples' && 'bg-inset font-semibold text-ink')}
-            onClick={() => nav('examples')}
-          >
-            <Compass />
-            예시 둘러보기
-          </button>
-        </nav>
-        <div className="px-3 pt-7 pb-2 text-xs font-semibold text-muted">최근 프로젝트</div>
-        <div className="flex-1 overflow-y-auto [scrollbar-width:thin]">
-          {app.locals.map((item) => {
+        <IconButton ref={closeRef} label="사이드바 닫기" onClick={() => app.toggle(false)}>
+          <PanelLeft />
+        </IconButton>
+      </div>
+      <button
+        type="button"
+        className="flex h-[42px] shrink-0 items-center gap-2.5 rounded-md border border-edge bg-panel px-3.5 text-sm font-semibold text-ink shadow-card transition-colors hover:border-accent-edge hover:text-link"
+        onClick={() => app.home()}
+      >
+        <Plus size={18} strokeWidth={2.2} className="text-accent" />새 탐색
+        <kbd className="ml-auto text-muted">{altShortcut('N')}</kbd>
+      </button>
+      <nav aria-label="주요 메뉴" className="mt-5 flex flex-col gap-0.5">
+        <button type="button" className={navItemCls} onClick={() => app.show('search')}>
+          <Search />
+          검색<kbd className="ml-auto text-muted">{shortcut('K')}</kbd>
+        </button>
+        <button
+          type="button"
+          aria-current={app.page === 'projects' ? 'page' : undefined}
+          className={classNames(navItemCls, app.page === 'projects' && 'bg-inset font-semibold text-ink')}
+          onClick={() => nav('projects')}
+        >
+          <Folder />내 프로젝트
+        </button>
+        <button
+          type="button"
+          aria-current={app.page === 'examples' ? 'page' : undefined}
+          className={classNames(navItemCls, app.page === 'examples' && 'bg-inset font-semibold text-ink')}
+          onClick={() => nav('examples')}
+        >
+          <Compass />
+          예시 둘러보기
+        </button>
+      </nav>
+      <div className="px-3 pt-7 pb-2 text-xs font-semibold text-muted">최근 프로젝트</div>
+      <div className="flex-1 overflow-y-auto [scrollbar-width:thin]">
+        {app.locals.map((item) => {
+          const active = item.id === app.project?.id
+          return (
+            <button
+              type="button"
+              key={item.id}
+              aria-current={active ? 'page' : undefined}
+              className={classNames(
+                navItemCls,
+                'recent-link h-9 text-[13px]',
+                active && 'bg-inset font-semibold text-ink',
+              )}
+              onClick={() => nav(item.id)}
+            >
+              <span className="local-indicator">임시</span>
+              <span className="truncate">{item.title}</span>
+            </button>
+          )
+        })}
+        {filed.length || app.locals.length ? (
+          filed.slice(0, 18).map((item) => {
             const active = item.id === app.project?.id
             return (
               <button
@@ -151,76 +158,73 @@ function Sidebar() {
                   'recent-link h-9 text-[13px]',
                   active && 'bg-inset font-semibold text-ink',
                 )}
-                onClick={() => nav(item.id)}
+                onClick={() => nav('p/' + item.id)}
               >
-                <span className="local-indicator">임시</span>
+                {item.starred && <Star size={13} fill="currentColor" className="text-caution" />}
                 <span className="truncate">{item.title}</span>
               </button>
             )
-          })}
-          {filed.length || app.locals.length ? (
-            filed.slice(0, 18).map((item) => {
-              const active = item.id === app.project?.id
-              return (
-                <button
-                  type="button"
-                  key={item.id}
-                  aria-current={active ? 'page' : undefined}
-                  className={classNames(
-                    navItemCls,
-                    'recent-link h-9 text-[13px]',
-                    active && 'bg-inset font-semibold text-ink',
-                  )}
-                  onClick={() => nav('p/' + item.id)}
-                >
-                  {item.starred && <Star size={13} fill="currentColor" className="text-caution" />}
-                  <span className="truncate">{item.title}</span>
-                </button>
-              )
-            })
-          ) : (
-            <p className="px-3 py-1 text-[13px] leading-relaxed text-muted [word-break:keep-all]">
-              {app.signed
-                ? '첫 프로젝트를 시작해 보세요.'
-                : '로그인하면 탐색한 프로젝트가 여기에 표시됩니다.'}
-            </p>
-          )}
-        </div>
-        <div className="shrink-0 pt-3">
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              className={classNames(navItemCls, 'min-w-0 flex-1')}
-              onClick={() => app.show(app.signed ? 'settings' : 'login')}
-            >
-              <Settings />
-              설정
-            </button>
-            <Appearance />
-          </div>
+          })
+        ) : (
+          <p className="px-3 py-1 text-[13px] leading-relaxed text-muted [word-break:keep-all]">
+            {app.signed ? '첫 프로젝트를 시작해 보세요.' : '로그인하면 탐색한 프로젝트가 여기에 표시됩니다.'}
+          </p>
+        )}
+      </div>
+      <div className="shrink-0 pt-3">
+        <div className="flex items-center justify-between gap-2">
           <button
             type="button"
-            className="mt-2 flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] font-semibold text-body transition-colors hover:bg-surface-hover hover:text-ink"
+            className={classNames(navItemCls, 'min-w-0 flex-1')}
             onClick={() => app.show(app.signed ? 'settings' : 'login')}
           >
-            <span
-              className={classNames(
-                'grid h-8 w-8 flex-none place-items-center rounded-full',
-                app.signed ? 'bg-accent-soft font-bold text-link' : 'bg-inset text-body',
-              )}
-            >
-              {app.session.user?.email[0].toUpperCase() || <UserRound size={16} />}
-            </span>
-            <span className="min-w-0 flex-1 truncate">
-              {app.session.user?.email ?? '게스트'}
-              <small className="block text-xs font-normal leading-normal text-muted">
-                {app.signed ? '개인 작업 공간' : '로그인 또는 가입'}
-              </small>
-            </span>
-            <ChevronRight size={15} className="ml-auto text-muted" />
+            <Settings />
+            설정
           </button>
+          <Appearance />
         </div>
-      </aside>
+        <button
+          type="button"
+          className="mt-2 flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] font-semibold text-body transition-colors hover:bg-surface-hover hover:text-ink"
+          onClick={() => app.show(app.signed ? 'settings' : 'login')}
+        >
+          <span
+            className={classNames(
+              'grid h-8 w-8 flex-none place-items-center rounded-full',
+              app.signed ? 'bg-accent-soft font-bold text-link' : 'bg-inset text-body',
+            )}
+          >
+            {app.session.user?.email[0].toUpperCase() || <UserRound size={16} />}
+          </span>
+          <span className="min-w-0 flex-1 truncate">
+            {app.session.user?.email ?? '게스트'}
+            <small className="block text-xs font-normal leading-normal text-muted">
+              {app.signed ? '개인 작업 공간' : '로그인 또는 가입'}
+            </small>
+          </span>
+          <ChevronRight size={15} className="ml-auto text-muted" />
+        </button>
+      </div>
+    </>
+  )
+
+  return (
+    <>
+      {app.compact && (
+        <button
+          type="button"
+          className="fixed inset-0 z-[32] block animate-[idk-fade_150ms_ease-out] bg-black/35 backdrop-blur-[2px] dark:bg-black/55"
+          aria-label="목록 닫기"
+          onClick={() => app.toggle(false)}
+        />
+      )}
+      {app.compact ? (
+        <div role="dialog" aria-modal="true" aria-label="탐색 메뉴" className={sidebarClass}>
+          {sidebarContent}
+        </div>
+      ) : (
+        <aside className={sidebarClass}>{sidebarContent}</aside>
+      )}
     </>
   )
 }
@@ -471,7 +475,7 @@ function ProjectDialog() {
             onChange={(e) => set(e.target.value)}
           />
         </label>
-        <button className="primary" disabled={!title.trim() || busy}>
+        <button type="submit" className="primary" disabled={!title.trim() || busy}>
           {rename ? '저장' : '프로젝트 만들기'}
         </button>
       </form>

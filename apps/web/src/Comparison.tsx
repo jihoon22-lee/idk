@@ -299,6 +299,7 @@ function Changes({ left, right }: { left: Version; right: Version }) {
         <div
           ref={scroller}
           className="flex-1 min-h-0 overflow-auto bg-surface font-mono text-[12.5px] leading-[1.7] text-ink [scrollbar-width:thin]"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region must be keyboard-focusable for WCAG 2.1
           tabIndex={0}
           role="region"
           aria-label="코드 변경 내역"

@@ -592,6 +592,9 @@ export function Results({
           </div>
           <pre
             className="m-0 max-h-64 overflow-auto rounded-md border border-line bg-soft px-4 py-3 font-mono text-xs leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere]"
+            role="region"
+            aria-label="실행 로그"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region must be keyboard-focusable for WCAG 2.1
             tabIndex={0}
           >
             {visibleLogLines.length ? (

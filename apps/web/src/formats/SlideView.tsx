@@ -918,19 +918,17 @@ export default function SlideView({
               type="button"
               role="tab"
               aria-selected={active}
-              aria-label={`슬라이드 ${idx + 1}: ${item.title || '제목 없음'}`}
+              title={`슬라이드 ${idx + 1}: ${item.title || '제목 없음'}`}
               onClick={() => go(idx)}
               className={classNames(
                 'flex aspect-video w-24 shrink-0 flex-col justify-between overflow-hidden rounded-xs border bg-panel p-1.5 text-left transition-[border-color,box-shadow]',
-                active
-                  ? 'border-accent ring-2 ring-accent/25'
-                  : 'border-line opacity-80 hover:opacity-100 hover:border-edge-strong',
+                active ? 'border-accent ring-2 ring-accent/25' : 'border-line hover:border-edge-strong',
               )}
             >
               <span className="line-clamp-2 text-[10px] leading-tight font-semibold text-ink">
                 {item.title || `슬라이드 ${idx + 1}`}
               </span>
-              <span className="flex items-center justify-between text-[9px] text-muted tabular-nums">
+              <span className="flex items-center justify-between text-[9px] text-body tabular-nums">
                 <span className="truncate">
                   {layoutLabels[item.layout ?? (idx === 0 ? 'cover' : 'content')]}
                 </span>

@@ -108,13 +108,13 @@ export function ToastStack() {
   const app = useApp()
   if (!app.toasts.length) return null
   return (
-    <div
+    <section
       className="pointer-events-none fixed bottom-6 left-1/2 z-[155] flex w-[min(94vw,640px)] -translate-x-1/2 flex-col items-center gap-2 max-[640px]:bottom-3.5 [.workspace:has(.pair-picker)_&]:top-2 [.workspace:has(.pair-picker)_&]:bottom-auto"
       aria-label="알림 목록"
     >
       {app.toasts.map((item) => (
         <ToastCard key={item.id} item={item} onDismiss={app.dismissToast} />
       ))}
-    </div>
+    </section>
   )
 }

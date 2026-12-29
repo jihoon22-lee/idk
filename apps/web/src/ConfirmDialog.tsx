@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Modal } from './common.tsx'
 
 export type ConfirmOptions = {
@@ -70,6 +70,7 @@ export function askPrompt(options: PromptOptions): Promise<string | null> {
 }
 
 export function ConfirmHost() {
+  const inputId = useId()
   const [req, setReq] = useState<Request | null>(active)
   const [value, setValue] = useState('')
 
@@ -129,10 +130,11 @@ export function ConfirmHost() {
           finish(value)
         }}
       >
-        <label className="field">
+        <label htmlFor={inputId} className="field">
           {label || title}
           {multiline ? (
             <textarea
+              id={inputId}
               autoFocus
               rows={3}
               maxLength={maxLength}
@@ -142,6 +144,7 @@ export function ConfirmHost() {
             />
           ) : (
             <input
+              id={inputId}
               autoFocus
               maxLength={maxLength}
               placeholder={placeholder}

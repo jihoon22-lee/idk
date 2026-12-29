@@ -3,7 +3,7 @@ export { applyEdits, editsBetween, allowedKey, type Edit } from './delta.ts'
 import { z } from 'zod'
 
 // A release can change without requiring a new runner wire protocol.
-export const RELEASE = '0.1.0'
+export const RELEASE = '0.2.0'
 export const VERSION = 1 as const
 export const WIRE_VERSION = VERSION
 export const STATE_VERSION = 1 as const

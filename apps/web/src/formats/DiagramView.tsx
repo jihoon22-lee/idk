@@ -26,7 +26,30 @@ const SVG_PURIFY_CONFIG = {
 }
 
 export function sanitizeDiagramSvg(rawSvg: string): string {
-  return String(DOMPurify.sanitize(rawSvg, SVG_PURIFY_CONFIG))
+  const cleanSvg = String(DOMPurify.sanitize(rawSvg, SVG_PURIFY_CONFIG))
+  if (!cleanSvg.trim() || typeof DOMParser === 'undefined') return cleanSvg
+  try {
+    const doc = new DOMParser().parseFromString(cleanSvg, 'image/svg+xml')
+    const svgEl = doc.querySelector('svg')
+    if (!svgEl || doc.querySelector('parsererror')) return cleanSvg
+    const vb = svgEl.getAttribute('viewBox')
+    if (vb) {
+      const parts = vb
+        .trim()
+        .split(/[\s,]+/)
+        .map(Number)
+      if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+        const wAttr = svgEl.getAttribute('width')?.trim() ?? ''
+        const hAttr = svgEl.getAttribute('height')?.trim() ?? ''
+        if (!wAttr || wAttr.endsWith('%')) svgEl.setAttribute('width', String(Math.ceil(parts[2])))
+        if (!hAttr || hAttr.endsWith('%')) svgEl.setAttribute('height', String(Math.ceil(parts[3])))
+        return new XMLSerializer().serializeToString(svgEl)
+      }
+    }
+  } catch {
+    /* Return sanitized markup as-is if XML normalization fails. */
+  }
+  return cleanSvg
 }
 
 let mermaidSeq = 0
@@ -306,6 +329,7 @@ function DiagramCodeEditor({
               {!loading && !error && svg && (
                 <div
                   className="flex h-full w-full items-center justify-center [&>svg]:max-h-full [&>svg]:max-w-full [&>svg]:h-auto [&>svg]:w-auto"
+                  // biome-ignore lint/security/noDangerouslySetInnerHtml: SVG sanitized via DOMPurify strict profile
                   dangerouslySetInnerHTML={{ __html: svg }}
                 />
               )}
@@ -553,6 +577,7 @@ export default function DiagramView({
               !dragging && 'transition-transform duration-100 ease-out',
             )}
             style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: SVG sanitized via DOMPurify strict profile
             dangerouslySetInnerHTML={{ __html: svg }}
           />
         )}

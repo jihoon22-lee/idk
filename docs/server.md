@@ -18,7 +18,9 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 - `Host`와 브라우저의 `Origin`을 검사한다. 상태를 바꾸는 API는 `X-Idk-Request: 1` 헤더를 요구하며 사이트 간 브라우저 요청을 거부한다. 단일 출처에서 웹과 API를 제공한다. 개인용 루프백의 비운영 환경에서는 5173 포트 개발 서버를 허용한다.
 - OpenRouter OAuth는 세션에 묶인 10분짜리 PKCE 요청을 만든다. 일치하는 `state`를 한 번만 사용하고 코드 교환 후에도 세션과 연결 해제 여부를 확인한다. 검증값과 API 키는 사용자나 세션의 목적별 식별자를 결합해 AES-256-GCM으로 암호화해 저장한다. `DELETE /api/oauth/openrouter`는 idk에 보관된 키와 진행 중인 연결 요청을 제거한다. 이미 발급된 키 자체를 폐기하려면 공급자에서 별도 처리한다.
 - 브라우저는 사용자별 AI 키를 받지 않는다. 단, 개인 실행기 등록은 해당 PC로 옮길 연결 토큰을 한 번 돌려준다. 서버에는 그 해시를 저장한다. WebSocket은 브라우저 로그인 쿠키로 인증하지 않으며 별도 Bearer 토큰이 필요하다. 계정당 새 실행기 연결은 이전 연결을 닫는다.
-- 인증 시도는 10분 동안 IP별 120회, 이메일별 15회까지 허용한다. 공개 모드는 추가로 서버 프로세스에서 IP별 API 요청 600회/분, 가입 10회/시간, 업로드 40회/분, OpenRouter 연결 20회/분, WebSocket 업그레이드 40회/분을 제한한다. 다중 서버 배포 시 연결 라우팅과 공용 요청 제한을 별도로 구성해야 한다.
+- 인증 시도는 10분 동안 IP별 120회, 이메일별 15회까지 허용한다. 공개 모드는 추가로 서버 프로세스에서 IP별 API 요청 600회/분, 가입 10회/시간, 업로드 40회/분, OpenRouter 연결 20회/분, WebSocket 업그레이드 40회/분을 제한한다. 모든 메모리 레이트 리미터는 LRU 상한을 두어 비정상 트래픽에서도 메모리 증가를 제한한다. 다중 서버 배포 시 연결 라우팅과 공용 요청 제한을 별도로 구성해야 한다.
+- 로깅은 Pino 구조화 로거를 사용하며 `IDK_LOG_LEVEL`(`fatal`..`trace`, `silent`)로 수준을 조절한다. 인증 헤더, 세션 쿠키, 실행기 토큰과 자격증명 패턴은 로그 출력에서 마스킹한다.
+- 서버 종료 시에는 준비 상태(`/api/ready`)를 먼저 `503 draining`으로 전환하고 실행 워커·스트림 버스·WebSocket 연결을 순서대로 정리한다.
 
 ## HTTP API
 
@@ -27,6 +29,7 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 | 메서드와 경로                                   | 동작                                                                                                                 |
 | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `GET /health`                                   | DB 확인 후 `{ok:true,release,protocol}`                                                                              |
+| `GET /ready`                                    | 정상 종료 드레인 중이면 `503`, DB 확인 후 `{ok:true,release,protocol}`                                               |
 | `GET /session`                                  | `{user,mode,canRegister,openrouter}`. 비로그인 시 `user:null`                                                        |
 | `POST /auth/register`, `POST /auth/login`       | `{email,password}`를 받아 세션 발급                                                                                  |
 | `POST /auth/logout`                             | 현재 세션 폐기 후 204                                                                                                |
@@ -37,8 +40,8 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 | `DELETE /oauth/openrouter`                      | 연결 해제 후 204                                                                                                     |
 | `POST /runner/pair`, `DELETE /runner/pair`      | 토큰 재발급 `{token,origin}` 또는 등록 해제                                                                          |
 | `GET /runner/socket`                            | 개인 실행기의 WebSocket 업그레이드. 서버 수신 메시지당 최대 48 MiB                                                   |
-| `GET /projects`                                 | `{projects}`. 최신순 목록. `bucket=active`가 기본이며 `archive`, `trash`, `all` 지원                                 |
-| `POST /find`                                    | `{q}`로 프로젝트와 최근 탐색 검색. 휴지통 제외, 최대 40건과 `more` 반환                                              |
+| `GET /projects`                                 | `{projects,nextCursor?}`. 최신순 목록. `bucket=active`(기본)·`archive`·`trash`·`all`, `limit=1..200`과 `cursor` 지원 |
+| `POST /find`                                    | `{q,limit?,cursor?}`로 프로젝트와 최근 탐색 검색. 휴지통 제외, `items`, `more`, `nextCursor?` 반환                   |
 | `POST /projects`                                | `{title,state}`로 생성. `creationReceipt` UUID를 지정하면 상태 본문을 제외한 메타데이터만 반환                       |
 | `GET /projects/created/:id`                     | 같은 계정의 생성 영수증으로 서버에 등록된 프로젝트 메타데이터 확인                                                   |
 | `GET /projects/:id`                             | 저장한 프로젝트 전체                                                                                                 |
@@ -55,7 +58,7 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 | `POST /projects/:id/runs`                       | `{payload,idempotencyKey}` 등록. 대기·실행 중이면 실행 정보와 202                                                    |
 | `GET /projects/:id/runs`                        | `{runs,nextCursor?}`. 기본 50개, `limit=1..100`. 큰 결과가 있으면 더 적게 반환하므로 `cursor=nextCursor`로 계속 조회 |
 | `GET /runs/:id`                                 | 요청, 상태, 로그, 결과 또는 오류가 있는 실행 정보                                                                    |
-| `GET /runs/:id/events`                          | SSE로 현재 실행 정보와 이후의 변경을 전송                                                                            |
+| `GET /runs/:id/events`                          | SSE로 현재 실행 상태, 실시간 토큰·추론 `delta` 이벤트와 이후 변경을 전송                                             |
 | `POST /runs/:id/cancel`                         | 중단 요청을 기록하고 현재 상태를 반환                                                                                |
 | `GET /runs/:id/artifact`                        | 성공한 실행의 `{projectId,ticket,artifact}`만 반환. 후보 내보내기에 사용                                             |
 | `GET /runs/:id/archive`                         | 원래 실행기에 남아 있는 작업 사본을 ZIP으로 다운로드                                                                 |
@@ -64,11 +67,11 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 
 ### 저장과 충돌 처리
 
-`PATCH`는 최신 `revision`을 기준으로 최대 192곳을 바꾼다. 각 `edits` 원소는 `{op:'set',path,value}` 또는 `{op:'remove',path}`다. 경로는 문자열 키와 음수가 아닌 배열 첨자의 목록이다. 배열 중간에서 제거하거나 객체 전체가 바뀔 때는 해당 배열이나 객체를 교체한다. `receipt`는 저장 시도별 UUID다. 마지막으로 적용한 요청과 영수증 및 내용이 같으면 같은 결과를 돌려준다. 영수증만 같고 내용이 다르거나 기준 버전이 낡았으면 409다.
+`PATCH`는 최신 `revision`을 기준으로 최대 192곳을 바꾼다. 각 `edits` 원소는 `{op:'set',path,value}`, `{op:'remove',path}` 또는 `{op:'splice',path,index,deleteCount,items?}`다. 경로는 문자열 키와 음수가 아닌 배열 첨자의 목록이다. `receipt`는 저장 시도별 UUID다. 마지막으로 적용한 요청과 영수증 및 내용이 같으면 같은 결과를 돌려준다. 영수증만 같고 내용이 다르거나 기준 버전이 낡았으면 409다.
 
-같은 프로젝트의 저장 지점 한도는 자동·수동·충돌 사본을 합해 32개다. 한도에 도달한 경우 복원 전에 불필요한 지점을 하나 지운다. 복원과 휴지통 이동, 영구 삭제는 진행 중인 실행이 끝날 때까지 기다린다. 저장 지점 복원은 작업 공간에만 적용한다. 이미 실행한 모델 호출과 외부 반영, 계정 연결과 첨부 파일은 되돌리지 않는다.
+같은 프로젝트의 저장 지점 한도는 수동·충돌 사본을 포함해 32개다. 32개가 찬 상태에서 복원을 실행하면 가장 오래된 자동 백업(복원 대상 제외)을 먼저 정리하고, 모두 수동 지점인 경우에도 복원 직전 자동 백업 1건(최대 33개)을 허용해 복원 데드락이 발생하지 않는다. 복원과 휴지통 이동, 영구 삭제는 진행 중인 실행이 끝날 때까지 기다린다. 저장 지점 복원은 작업 공간에만 적용한다. 이미 실행한 모델 호출과 외부 반영, 계정 연결과 첨부 파일은 되돌리지 않는다.
 
-`GET /projects/:id/runs?view=index`는 요청·코드 본문·로그가 빠진 목록을 내린다. 웹은 현재 회차와 관련된 티켓만 개별 상세 API로 읽는다. `GET /runs/:id?view=progress`와 `GET /runs/:id/events?view=progress`는 대기·실행 중에 `progress:true`와 가변 상태를 전송하고 종료 시 전체 실행 결과를 전송한다. 스트림이 정상일 때는 같은 실행을 주기적으로 다시 읽지 않는다. 연결이 중단되거나 다른 실행이 있으면 HTTP 조회로 보완한다.
+`GET /projects/:id/runs?view=index`는 요청·코드 본문·로그가 빠진 목록을 내린다. 웹은 현재 회차와 관련된 티켓만 개별 상세 API로 읽는다. `GET /runs/:id?view=progress`와 `GET /runs/:id/events?view=progress`는 대기·실행 중에 `progress:true`와 가변 상태, 그리고 PostgreSQL `LISTEN/NOTIFY` 스트림 버스를 통해 전달되는 토큰·추론 `delta` 이벤트를 전송하고 종료 시 전체 실행 결과를 전송한다. 스트림이 정상일 때는 같은 실행을 주기적으로 다시 읽지 않는다. 연결이 중단되거나 다른 실행이 있으면 HTTP 조회로 보완한다.
 
 ## 실행 큐와 복구
 
@@ -76,7 +79,7 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 
 웹이 `build`와 `apply`를 보낼 때는 `binding:{candidateId,revision}`도 보낸다. 현재 회차, 이전 실행 상태와 최신 버전을 확인한 뒤 큐 등록과 티켓 연결을 같은 트랜잭션에서 처리한다. 응답을 잃은 브라우저는 실행 목록으로 해당 티켓을 조회한다. 같은 키의 재접수는 프로젝트 버전을 올리지 않는다.
 
-`publish`는 `via: runner`만 허용한다. 같은 사용자와 프로젝트의 성공한 `runId`에 속한 `buildId`와 `channel`, 게시 대상과 검증 데이터를 연결하는 `seal`, `confirmed: true`를 확인한다. `seal`은 권한 토큰이 아니다. 실제 게시 직전에 실행기가 저장한 사본과 대상을 확인하고 터미널 승인을 받는다. 성공 응답의 `published`는 해당 빌드, 채널과 확인값을 포함한다. Git 게시에는 원격에서 확인한 커밋 ID가 필요하다.
+`publish`는 `via: runner`만 허용한다. 같은 사용자와 프로젝트의 성공한 `runId`에 속한 `buildId`와 `channel`, 게시 대상과 검증 데이터를 연결하는 `seal`, `confirmed: true` 및 Git 게시 시 `gitMode`(`'orphan'` 또는 `'parented'`)를 확인한다. `seal`은 권한 토큰이 아니다. 실제 게시 직전에 실행기가 저장한 사본과 대상을 확인하고 터미널 승인을 받는다. 성공 응답의 `published`는 해당 빌드, 채널과 확인값을 포함한다. Git 게시에는 원격에서 확인한 커밋 ID가 필요하다.
 
 1. 계정과 프로젝트 행을 잠그고 중복, 한도, 예산을 확인한 뒤 큐에 `queued` 상태로 기록한다. 실패하면 이 트랜잭션의 예약도 취소된다.
 2. 워커가 전체·사용자별 동시 실행 한도를 확인하고 `FOR UPDATE SKIP LOCKED`로 대기 작업을 하나 가져간다. 시작한 작업에는 고유한 실행 권한과 30초 만료 시간을 부여하고 주기적으로 갱신한다.
@@ -105,7 +108,7 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 - `payload.budget`의 `scope`는 `project` 또는 `exploration`이다. `exploration` 범위는 `explorationId`와 일치해야 한다. `maxTokens`, `maxCostUsd`, `maxSeconds`는 해당 범위의 누적 한도다. 병렬 등록 시 `estimate`에 의존하지 않고 `limits`에 설정한 각 요청의 상한을 먼저 예약한다. 모델 사용량이 확인된 항목은 실측값을 반영한다. 사용량이 불명확하면 예약량을 유지하고, 기존 사용량을 산정할 수 없으면 해당 예산을 요구하는 다음 호출을 거부한다.
 - 비용·토큰 상한을 지원하지 않는 실행기, 단가가 없는 모델이나 토큰 수 상한을 확인할 수 없는 첨부 이미지에는 관련 한도를 적용한 호출을 진행하지 않는다. 공급자의 실제 청구 내역은 해당 계정에서 확인한다.
 - 서버 클라우드 빌드는 명시적 `cloudConsent`가 있어야 하며 서버가 설정한 실행 환경 제한 시간을 초 단위로 올림해 예약한다. 개인 실행기의 작업은 이 운영자 예약량을 사용하지 않는다.
-- 계정당 프로젝트 최대 1,000개, 요청 JSON 최대 6 MiB, 실행 결과 최대 12 MiB다. 진행 로그는 최근 72줄, 줄당 최대 1,200자를 저장한다. 진행 중인 작업은 결과와 로그를 위해 12 MiB + 384 KiB를 예약한다. 이력은 프로젝트 검색 자료와 요약을 포함한 PostgreSQL 열 크기로 추정한다. 저장 직후 같은 트랜잭션에서 새 본문의 압축 전 JSON 크기를 하한으로 삼아 확인한다. 한도를 넘으면 변경과 실행 예약을 함께 되돌린다. 실제 볼륨의 DB 인덱스, 쓰기 로그, 빌드 사본은 별도 관리한다.
+- 계정당 프로젝트 최대 1,000개, 요청 JSON 최대 6 MiB, 실행 결과 최대 12 MiB다. 진행 로그는 최근 72줄, 줄당 최대 1,200자를 저장한다. 진행 중인 작업은 결과와 로그를 위해 12 MiB + 384 KiB를 예약한다. 이력은 계정별 증분 용량 카운터로 프로젝트·저장 지점·실행 이력의 PostgreSQL 열 크기를 추적하며, 저장 직후 같은 트랜잭션에서 새 본문의 압축 전 JSON 크기를 하한으로 삼아 확인한다. 한도를 넘으면 변경과 실행 예약을 함께 되돌린다. 실제 볼륨의 DB 인덱스, 쓰기 로그, 빌드 사본은 별도 관리한다.
 - 저장 한도에 도달하면 추가 프로젝트 저장과 새 실행 등록을 제한한다. 진행 중인 결과 예약은 종료 후 실제 저장량으로 줄어든다. 완료한 기록을 자동 삭제하지 않으며 조회와 사용자가 직접 요청한 삭제는 가능하다.
 
 ## 파일과 설정
@@ -119,9 +122,11 @@ Fastify 서버가 PostgreSQL의 계정, 로그인 세션, 프로젝트, 실행 �
 | 기타 환경변수          | 의미                                                                                              |
 | ---------------------- | ------------------------------------------------------------------------------------------------- |
 | `DATABASE_URL`         | 기본 `postgresql://127.0.0.1:5432/idk`                                                            |
+| `IDK_DB_POOL_MAX`      | PostgreSQL 연결 풀 최대 수. 기본 `min(40, max(16, IDK_WORKERS * 3))`, 범위 `1..100`               |
 | `IDK_HOST`, `IDK_PORT` | 기본 `127.0.0.1`, `4310`. `HOST`와 `PORT`도 지원                                                  |
 | `IDK_ORIGIN`           | 기본 `http://localhost:4310`. 지정한 포트를 반영                                                  |
-| `IDK_TRUST_PROXY`      | 신뢰할 리버스 프록시 IP 또는 네트워크 목록을 쉼표로 구분. 기본 비활성                             |
+| `IDK_TRUST_PROXY`      | 신뢰할 리버스 프록시 홉 수(`1..64`) 또는 쉼표로 구분한 IP/CIDR 목록. 기본 비활성                  |
+| `IDK_LOG_LEVEL`        | Pino 로그 수준(`fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`)                      |
 | `IDK_DATA_DIR`         | 기본 `$XDG_DATA_HOME/idk-explore` 또는 `~/.local/share/idk-explore`. Compose에서는 `/var/lib/idk` |
 | `IDK_WEB_DIR`          | 기본 `apps/web/dist`. `-`로 지정하면 정적 웹 제공 생략                                            |
 

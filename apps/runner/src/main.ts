@@ -209,9 +209,10 @@ function connect() {
   })
   ws.on('message', (raw) => {
     if (stopping || current !== ws || ws.readyState !== WebSocket.OPEN) return
-    let msg
+    let msg: Record<string, unknown> | undefined
     try {
-      msg = JSON.parse(String(raw))
+      const parsed: unknown = JSON.parse(String(raw))
+      if (parsed && typeof parsed === 'object') msg = parsed as Record<string, unknown>
     } catch {
       return
     }

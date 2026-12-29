@@ -291,7 +291,7 @@ export default function DiffPane({ text, title }: { text: string; title: string 
       </div>
 
       {files.length > 0 && (
-        <div
+        <nav
           className="flex items-center gap-1.5 px-4 pb-2 overflow-x-auto shrink-0 [scrollbar-width:thin] @max-[500px]:px-2"
           aria-label="변경된 파일 바로가기"
         >
@@ -312,11 +312,12 @@ export default function DiffPane({ text, title }: { text: string; title: string 
               </button>
             )
           })}
-        </div>
+        </nav>
       )}
 
       <div
         className="flex-1 min-h-0 overflow-auto border-t border-line bg-surface font-mono text-[12.5px] leading-[1.7] text-ink"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region must be keyboard-focusable for WCAG 2.1
         tabIndex={0}
         role="region"
         aria-label="코드 변경 내역"

@@ -1248,56 +1248,64 @@ export default function WorkspacePage() {
             onClick={() => right(false)}
           />
         )}
-        <div
-          className={classNames(
+        {(() => {
+          const notesClass = classNames(
             'notes',
             aside &&
               'visible flex flex-col min-w-0 min-h-0 gap-3 w-[326px] flex-none bg-panel border-l border-line p-3.5 relative max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-11 max-[1100px]:w-[min(370px,94vw)] max-[1100px]:shadow-pop',
-          )}
-          role={aside && narrowNotes ? 'dialog' : 'complementary'}
-          aria-modal={aside && narrowNotes ? true : undefined}
-          aria-label="탐색 피드백"
-          hidden={!aside}
-        >
-          <div className="flex items-center justify-between gap-2 shrink-0">
-            <div className={ui.segTrack}>
-              <button
-                type="button"
-                className={ui.segItem}
-                aria-pressed={tab === 'insight'}
-                onClick={() => setTab('insight')}
-              >
-                선택과 조건
-              </button>
-              <button
-                type="button"
-                className={ui.segItem}
-                aria-pressed={tab === 'thread'}
-                onClick={() => setTab('thread')}
-              >
-                대화
-              </button>
+          )
+          const notesInner = (
+            <>
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <div className={ui.segTrack}>
+                  <button
+                    type="button"
+                    className={ui.segItem}
+                    aria-pressed={tab === 'insight'}
+                    onClick={() => setTab('insight')}
+                  >
+                    선택과 조건
+                  </button>
+                  <button
+                    type="button"
+                    className={ui.segItem}
+                    aria-pressed={tab === 'thread'}
+                    onClick={() => setTab('thread')}
+                  >
+                    대화
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className={ui.iconBtnSm}
+                  aria-label="패널 접기"
+                  title="패널 접기"
+                  onClick={() => right(false)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              {aside && <Notes tab={tab} request={generate} go={handle} remember={rememberAs} />}
+              <Composer
+                nested
+                focus={!current?.rejected && result ? current?.id : undefined}
+                dialogue={tab === 'thread' && !!round}
+                request={request}
+                onStarted={start}
+                openSource={openSource}
+              />
+            </>
+          )
+          return aside && narrowNotes ? (
+            <div className={notesClass} role="dialog" aria-modal="true" aria-label="탐색 피드백">
+              {notesInner}
             </div>
-            <button
-              type="button"
-              className={ui.iconBtnSm}
-              aria-label="패널 접기"
-              title="패널 접기"
-              onClick={() => right(false)}
-            >
-              <X size={16} />
-            </button>
-          </div>
-          {aside && <Notes tab={tab} request={generate} go={handle} remember={rememberAs} />}
-          <Composer
-            nested
-            focus={!current?.rejected && result ? current?.id : undefined}
-            dialogue={tab === 'thread' && !!round}
-            request={request}
-            onStarted={start}
-            openSource={openSource}
-          />
-        </div>
+          ) : (
+            <aside className={notesClass} aria-label="탐색 피드백" hidden={!aside}>
+              {notesInner}
+            </aside>
+          )
+        })()}
       </div>
       {mobile && view === 'compare' && (
         <DiscoveryActions

@@ -315,7 +315,11 @@ export default function Checkpoints() {
               placeholder="예: 첫 화면 확정 전"
             />
           </label>
-          <button className="primary" disabled={!list || !name.trim() || !canWrite || list.length >= 32}>
+          <button
+            type="submit"
+            className="primary"
+            disabled={!list || !name.trim() || !canWrite || list.length >= 32}
+          >
             <BookmarkPlus size={16} />
             저장
           </button>

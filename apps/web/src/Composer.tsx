@@ -491,7 +491,9 @@ export default function Composer({
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />
-            <button className="primary">URL 추가</button>
+            <button type="submit" className="primary">
+              URL 추가
+            </button>
           </form>
         </Modal>
       )}

@@ -973,15 +973,15 @@ function PickSession({
               >
                 <ArrowLeft size={17} />
                 1번 선택
-                <kbd aria-hidden="true" className={kbdOnSolid}>
+                <span aria-hidden="true" className={kbdOnSolid}>
                   1
-                </kbd>
+                </span>
               </button>
               <button type="button" className={neutralVoteBtn} disabled={busy} onClick={() => vote('both')}>
                 <Heart />둘 다 좋아요
-                <kbd aria-hidden="true" className={kbdNeutral}>
+                <span aria-hidden="true" className={kbdNeutral}>
                   B
-                </kbd>
+                </span>
               </button>
               <button
                 type="button"
@@ -990,15 +990,15 @@ function PickSession({
                 onClick={() => vote('neither')}
               >
                 <X />둘 다 아님
-                <kbd aria-hidden="true" className={kbdNeutral}>
+                <span aria-hidden="true" className={kbdNeutral}>
                   N
-                </kbd>
+                </span>
               </button>
               <button type="button" className={neutralVoteBtn} disabled={busy} onClick={() => vote('skip')}>
                 보류
-                <kbd aria-hidden="true" className={kbdNeutral}>
+                <span aria-hidden="true" className={kbdNeutral}>
                   S
-                </kbd>
+                </span>
               </button>
               <button
                 type="button"
@@ -1007,9 +1007,9 @@ function PickSession({
                 onClick={() => vote('right')}
               >
                 2번 선택
-                <kbd aria-hidden="true" className={kbdOnSolid}>
+                <span aria-hidden="true" className={kbdOnSolid}>
                   2
-                </kbd>
+                </span>
                 <ArrowRight size={17} />
               </button>
             </div>
@@ -1390,7 +1390,7 @@ function PickSession({
               <button type="button" className="ghost" disabled={busy} onClick={() => copyAsPin(undefined)}>
                 취소
               </button>
-              <button className="primary" disabled={busy || !condition.trim()}>
+              <button type="submit" className="primary" disabled={busy || !condition.trim()}>
                 조건으로 고정
               </button>
             </div>

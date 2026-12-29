@@ -59,15 +59,23 @@ function isSafeVisualUrl(src: string): boolean {
 
 function SlideStagePreview({ slide }: { slide: SlideItem }) {
   const layout = slide.layout ?? 'content'
-  const safeSvg = useMemo(() => {
+  const safeSvgDataUrl = useMemo(() => {
     if (!slide.visual?.trim().startsWith('<svg')) return undefined
-    return DOMPurify.sanitize(slide.visual, {
+    const sanitized = DOMPurify.sanitize(slide.visual, {
       USE_PROFILES: { svg: true, svgFilters: true },
       FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed'],
       FORBID_ATTR: ['onload', 'onerror', 'onclick', 'onmouseover', 'href', 'xlink:href'],
-    })
+    }).trim()
+    if (!sanitized.startsWith('<svg')) return undefined
+    const openEnd = sanitized.indexOf('>')
+    const withXmlns =
+      openEnd !== -1 && /\bxmlns=/.test(sanitized.slice(0, openEnd + 1))
+        ? sanitized
+        : sanitized.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"')
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(withXmlns)}`
   }, [slide.visual])
   const safeImg = slide.visual && isSafeVisualUrl(slide.visual) ? slide.visual : undefined
+  const visualSrc = safeImg ?? safeSvgDataUrl
 
   const twoColumns = useMemo(() => {
     if (layout !== 'two-column') return null
@@ -119,7 +127,7 @@ function SlideStagePreview({ slide }: { slide: SlideItem }) {
                 </div>
               </div>
             </>
-          ) : layout === 'image' && (safeImg || safeSvg) ? (
+          ) : layout === 'image' && visualSrc ? (
             <>
               <h3 className="mb-3 text-base font-bold text-ink sm:text-lg">{slide.title}</h3>
               <div className="grid flex-1 grid-cols-1 items-center gap-4 sm:grid-cols-2">
@@ -127,18 +135,11 @@ function SlideStagePreview({ slide }: { slide: SlideItem }) {
                   <Prose text={slide.body} />
                 </div>
                 <div className="flex max-h-full items-center justify-center overflow-hidden rounded-md border border-line bg-soft p-2">
-                  {safeImg ? (
-                    <img
-                      src={safeImg}
-                      alt={slide.title}
-                      className="max-h-full max-w-full rounded-xs object-contain"
-                    />
-                  ) : safeSvg ? (
-                    <div
-                      className="max-h-full max-w-full [&>svg]:max-h-40 [&>svg]:w-auto"
-                      dangerouslySetInnerHTML={{ __html: safeSvg }}
-                    />
-                  ) : null}
+                  <img
+                    src={visualSrc}
+                    alt={slide.title}
+                    className="max-h-40 max-w-full rounded-xs object-contain"
+                  />
                 </div>
               </div>
             </>

@@ -340,11 +340,14 @@ export default function EditorFiles({
                   />
                   <span className={classNames('truncate', isActive && 'font-semibold')}>{node.name}</span>
                   {isModified && (
-                    <span
-                      className="w-1.5 h-1.5 rounded-full bg-accent shrink-0"
-                      title="수정됨"
-                      aria-label="수정됨"
-                    />
+                    <>
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-accent shrink-0"
+                        title="수정됨"
+                        aria-hidden="true"
+                      />
+                      <span className="sr-only">수정됨</span>
+                    </>
                   )}
                 </button>
                 <div

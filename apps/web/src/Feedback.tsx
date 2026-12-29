@@ -74,7 +74,7 @@ export function Evaluation({ c, close }: Props) {
           ) : (
             <span />
           )}
-          <button disabled={busy} className="primary">
+          <button type="submit" disabled={busy} className="primary">
             평가 저장
           </button>
         </div>
@@ -123,7 +123,7 @@ export function Remember({ initial, close }: { initial: string; close: () => voi
           다음에도 적용할 내용
           <textarea rows={4} required maxLength={500} value={value} onChange={(e) => set(e.target.value)} />
         </label>
-        <button disabled={busy || !value.trim()} className="primary">
+        <button type="submit" disabled={busy || !value.trim()} className="primary">
           <Check size={16} />내 선호에 저장
         </button>
       </form>

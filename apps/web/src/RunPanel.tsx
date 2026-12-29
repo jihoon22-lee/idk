@@ -441,6 +441,7 @@ export function RunPlaceholder({
         <pre
           ref={previewRef}
           role="region"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region must be keyboard-focusable for WCAG 2.1
           tabIndex={0}
           className="stream-preview w-full max-h-52 overflow-auto text-left rounded-md border border-line bg-soft px-3.5 py-2.5 my-2 font-mono text-xs leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere] [scrollbar-width:thin]"
           aria-label="실시간 생성 미리보기"

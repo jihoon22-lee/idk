@@ -712,7 +712,7 @@ export function readOutput(
       return (supplied.some((s) => s.url === url) ? url : '[미확인 링크]') + trailing
     })
   }
-  let proposal
+  let proposal: Artifact['proposal']
   if (action === 'propose') {
     const checked = proposalSchema.safeParse(data.proposal)
     if (!checked.success)
