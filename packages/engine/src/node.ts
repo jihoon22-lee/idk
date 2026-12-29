@@ -248,6 +248,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
           sourceDigest: p.sourceDigest,
           commands: p.commands,
           checks: p.checks,
+          captureStates: p.captureStates,
           deletePaths: p.deletePaths,
           cloudConsent: p.cloudConsent,
         },

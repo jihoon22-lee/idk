@@ -515,7 +515,11 @@ function buildEvidence(
   return { timeline, checksSummary }
 }
 
-export function readProjectFile(body: string): Pick<Project, 'title' | 'state'> {
+export type PortableReadResult = Pick<Project, 'title' | 'state'> & {
+  evidence?: PortableEvidence
+}
+
+export function readProjectFile(body: string): PortableReadResult {
   fits(body)
   let parsed: unknown
   try {
@@ -555,7 +559,113 @@ export function readProjectFile(body: string): Pick<Project, 'title' | 'state'> 
     evaluations: data.evaluations,
   }
   fits(JSON.stringify(state))
-  return { title: data.title, state }
+  const evidence = data.version === PORTABLE_V2 ? data.evidence : undefined
+  return evidence ? { title: data.title, state, evidence } : { title: data.title, state }
+}
+
+/** Merge rounds from an imported portable file into an existing workspace as fresh UUID-remapped branches.
+ * Never imports execution tickets, build permissions, source connections, or overrides existing user decisions. */
+export function mergePortableRounds(
+  baseState: Workspace,
+  incomingState: Workspace,
+): { state: Workspace; addedRounds: number; addedCandidates: number } {
+  const newUuid = () =>
+    globalThis.crypto?.randomUUID
+      ? globalThis.crypto.randomUUID()
+      : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+          const r = (Math.random() * 16) | 0
+          return (ch === 'x' ? r : (r & 0x3) | 0x8).toString(16)
+        })
+  const incomingRounds = incomingState.rounds ?? []
+  if (!incomingRounds.length) throw new Error('합류할 탐색 회차가 없습니다.')
+  if (baseState.rounds.length + incomingRounds.length > 500)
+    throw new Error('프로젝트당 최대 500회차까지만 보관할 수 있습니다.')
+
+  const roundMap = new Map<string, string>()
+  const candMap = new Map<string, string>()
+  for (const r of incomingRounds) {
+    roundMap.set(r.id, newUuid())
+    for (const c of r.candidates) candMap.set(c.id, newUuid())
+  }
+
+  let addedCandidates = 0
+  const remappedRounds: Round[] = incomingRounds.map((r) => {
+    const mappedCandidates = r.candidates.map((c) => {
+      addedCandidates++
+      return {
+        id: candMap.get(c.id)!,
+        angle: c.angle,
+        content: c.content,
+        rejected: c.rejected,
+        reason: c.reason,
+        notes: c.notes,
+        selected: c.selected,
+        decision: c.decision,
+        submitError: c.content ? undefined : (c.submitError ?? '원본에 포함된 결과가 없습니다.'),
+      }
+    })
+    const mappedPairReview = r.pairReview
+      ? {
+          ...r.pairReview,
+          ids: r.pairReview.ids.map((oldId) => candMap.get(oldId) ?? oldId),
+          answers: r.pairReview.answers.map((ans) => ({
+            ...ans,
+            leftId: ans.leftId ? (candMap.get(ans.leftId) ?? ans.leftId) : undefined,
+            rightId: ans.rightId ? (candMap.get(ans.rightId) ?? ans.rightId) : undefined,
+          })),
+        }
+      : undefined
+    const mappedFollowUp = r.followUp
+      ? {
+          note: r.followUp.note,
+          items: r.followUp.items.map((item) => ({ ...item, id: newUuid() })),
+        }
+      : undefined
+    return {
+      id: roundMap.get(r.id)!,
+      createdAt: r.createdAt,
+      action: r.action,
+      goal: r.goal,
+      change: r.change,
+      format: r.format,
+      strategy: r.strategy,
+      parents: r.parents.flatMap((pid) => {
+        const mapped = candMap.get(pid)
+        return mapped ? [mapped] : []
+      }),
+      candidates: mappedCandidates,
+      pins: r.pins.map((p) => ({
+        ...p,
+        id: newUuid(),
+        candidateId: p.candidateId ? candMap.get(p.candidateId) : undefined,
+      })),
+      excluded: [...r.excluded],
+      decisions: [...r.decisions],
+      context: [],
+      blind: r.blind,
+      review: r.review,
+      uploads: [],
+      urls: [],
+      search: false,
+      nextAlternative: r.nextAlternative,
+      followUp: mappedFollowUp,
+      pairReview: mappedPairReview,
+    }
+  })
+
+  const remappedEvals = (incomingState.evaluations ?? []).flatMap((ev) => {
+    const mappedId = candMap.get(ev.candidateId)
+    return mappedId ? [{ ...ev, candidateId: mappedId }] : []
+  })
+  const mergedEvals = [...(baseState.evaluations ?? []), ...remappedEvals].slice(-5000)
+  const targetActive = roundMap.get(incomingState.active) ?? remappedRounds.at(-1)!.id
+  const nextState: Workspace = {
+    ...baseState,
+    rounds: [...baseState.rounds, ...remappedRounds],
+    active: targetActive,
+    evaluations: mergedEvals.length ? mergedEvals : undefined,
+  }
+  return { state: nextState, addedRounds: remappedRounds.length, addedCandidates }
 }
 
 export type FileScope = 'current' | 'all'
@@ -735,7 +845,7 @@ function isZipMagic(bytes: Uint8Array): boolean {
   )
 }
 
-export function readProjectBundle(input: string | Uint8Array): Pick<Project, 'title' | 'state'> {
+export function readProjectBundle(input: string | Uint8Array): PortableReadResult {
   if (typeof input === 'string') return readProjectFile(input)
   if (!(input instanceof Uint8Array) || input.byteLength === 0)
     throw new Error('읽을 수 없는 프로젝트 파일입니다. UTF-8 JSON 형식인지 확인하세요.')

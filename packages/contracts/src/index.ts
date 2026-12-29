@@ -163,6 +163,9 @@ export const publicationSchema = z.object({
 })
 export type Publication = z.infer<typeof publicationSchema>
 export type A11yViolationSummary = { id: string; impact: string; help: string; count: number }
+export const captureStates = ['loading', 'empty', 'error', 'long'] as const
+export type CaptureState = (typeof captureStates)[number]
+export const captureStateSchema = z.enum(captureStates)
 export type Build = {
   publication?: Publication
   buildId: string
@@ -176,6 +179,7 @@ export type Build = {
   previewTruncated?: boolean
   error?: string
   screenshots?: { desktop?: string; mobile?: string }
+  stateScreenshots?: Partial<Record<CaptureState, string>>
   consoleErrors?: string[]
   brokenImages?: string[]
   a11yViolations?: A11yViolationSummary[]
@@ -342,6 +346,23 @@ export type ProjectMatch = {
   label: string
   roundId?: string
   candidateId?: string
+}
+
+export type ExplorationPresetConfig = {
+  format?: Format
+  strategy?: Strategy
+  count?: number
+  angles?: string[]
+  pairCriteria?: string[]
+  checkItems?: string[]
+}
+
+export type ExplorationPreset = {
+  id: string
+  name: string
+  config: ExplorationPresetConfig
+  createdAt: string
+  updatedAt: string
 }
 
 export type Project = ProjectInfo & { state: Workspace }
@@ -517,6 +538,7 @@ export const jobSchema = z.discriminatedUnion('kind', [
     files,
     cloudConsent: z.boolean(),
     checks: z.array(check).max(24).optional(),
+    captureStates: z.array(captureStateSchema).max(4).optional(),
     deletePaths: paths.optional(),
     commands: z
       .object({
@@ -589,6 +611,20 @@ export type RunInput = {
   payload: Payload
   uploads: { name: string; mimeType: string; data: string }[]
 }
+export const presetConfigSchema = z.strictObject({
+  format: z.enum(Object.keys(formats) as [Format, ...Format[]]).optional(),
+  strategy: z.enum(Object.keys(strategies) as [Strategy, ...Strategy[]]).optional(),
+  count: z.number().int().min(1).max(6).optional(),
+  angles: z.array(safeTextSchema.trim().min(1).max(240)).max(6).optional(),
+  pairCriteria: z.array(safeTextSchema.trim().min(1).max(120)).max(12).optional(),
+  checkItems: z.array(safeTextSchema.trim().min(1).max(300)).max(30).optional(),
+})
+
+export const presetInputSchema = z.strictObject({
+  name: safeTextSchema.trim().min(1).max(80),
+  config: presetConfigSchema,
+})
+
 export type RunnerInfo = {
   release?: string
   protocol?: number

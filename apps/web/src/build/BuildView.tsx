@@ -138,6 +138,23 @@ function BuildSession(props: BuildProps) {
     runFor(jobs, candidate.appliedTicket)
   const output = job?.result?.build
   const applyJob = app?.payload.buildId === output?.buildId ? app : undefined
+  const previousBuildJob = useMemo(() => {
+    const parentBuild = parent?.buildTicket ? runFor(jobs, parent.buildTicket) : undefined
+    if (
+      parentBuild &&
+      parentBuild.id !== job?.id &&
+      (parentBuild.result?.build?.screenshots || parentBuild.result?.build?.stateScreenshots)
+    ) {
+      return parentBuild
+    }
+    return jobs.find(
+      (j) =>
+        j.id !== job?.id &&
+        j.payload.kind === 'build' &&
+        (!job || j.createdAt <= job.createdAt) &&
+        Boolean(j.result?.build?.screenshots || j.result?.build?.stateScreenshots),
+    )
+  }, [parent?.buildTicket, jobs, job])
   const running = !!(job && isActive(job))
   const changing = !!(applyJob && isActive(applyJob))
   const source = state.settings.source
@@ -745,6 +762,7 @@ function BuildSession(props: BuildProps) {
       {pane === 'results' && (
         <Results
           job={job}
+          previousBuildJob={previousBuildJob}
           openRun={openRun}
           repair={handleRepair}
           onError={onToast}

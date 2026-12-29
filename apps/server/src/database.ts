@@ -399,6 +399,15 @@ const migrations = [
   CREATE TRIGGER idk_sync_run_search AFTER INSERT OR UPDATE OF overview, result ON idk_runs
   FOR EACH ROW EXECUTE FUNCTION idk_sync_run_search();
   SELECT idk_rebuild_project_search(id) FROM idk_projects WHERE bucket <> 'trash';`,
+  `CREATE TABLE IF NOT EXISTS idk_presets (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES idk_users(id) ON DELETE CASCADE,
+    name text NOT NULL,
+    config jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS idk_presets_owner ON idk_presets(user_id, updated_at DESC);`,
 ]
 
 export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise<T>): Promise<T> {

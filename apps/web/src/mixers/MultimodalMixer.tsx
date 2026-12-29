@@ -8,6 +8,7 @@ import { btn } from '../ui/primitives.tsx'
 
 const DocumentMixer = lazy(() => import('../DocumentMixer.tsx'))
 const CodeMixer = lazy(() => import('./CodeMixer.tsx'))
+const DiagramMixer = lazy(() => import('./DiagramMixer.tsx'))
 const HtmlSectionMixer = lazy(() => import('./HtmlSectionMixer.tsx'))
 const SlideMixer = lazy(() => import('./SlideMixer.tsx'))
 const TableMixer = lazy(() => import('./TableMixer.tsx'))
@@ -20,10 +21,11 @@ export type MultimodalMixerProps = {
   review: () => void
 }
 
-type MixerKind = 'slide' | 'code' | 'html' | 'table' | 'document'
+type MixerKind = 'slide' | 'diagram' | 'code' | 'html' | 'table' | 'document'
 
 function detectMixerKind(list: MultimodalMixerProps['candidates']): MixerKind {
   if (list.some((c) => (c.artifact.slides?.length ?? 0) > 0)) return 'slide'
+  if (list.some((c) => Boolean(c.artifact.diagram?.code.trim()))) return 'diagram'
   const hasFiles = list.some((c) => Object.keys(c.artifact.files).length > 0)
   if (hasFiles) {
     const hasMultiOrNonHtmlCode = list.some((c) => {
@@ -40,11 +42,13 @@ function detectMixerKind(list: MultimodalMixerProps['candidates']): MixerKind {
 
 function isCompatibleArtifact(artifact: Artifact, kind: MixerKind): boolean {
   if (kind === 'slide') return (artifact.slides?.length ?? 0) > 0
+  if (kind === 'diagram') return Boolean(artifact.diagram?.code.trim())
   if (kind === 'code') return Object.keys(artifact.files).length > 0
   if (kind === 'html') return Boolean(artifact.files['index.html'])
   if (kind === 'table') return Boolean(artifact.table)
   return (
     !artifact.table &&
+    !artifact.diagram?.code.trim() &&
     Object.keys(artifact.files).length === 0 &&
     Boolean(artifact.summary.trim() || artifact.markdown.trim())
   )
@@ -160,6 +164,20 @@ export default function MultimodalMixer(props: MultimodalMixerProps): JSX.Elemen
     return (
       <Suspense fallback={fallback}>
         <SlideMixer
+          candidates={mergedCandidates}
+          roundId={roundId}
+          headerExtra={crossRoundSlot}
+          close={close}
+          review={review}
+        />
+      </Suspense>
+    )
+  }
+
+  if (kind === 'diagram') {
+    return (
+      <Suspense fallback={fallback}>
+        <DiagramMixer
           candidates={mergedCandidates}
           roundId={roundId}
           headerExtra={crossRoundSlot}

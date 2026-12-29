@@ -137,6 +137,91 @@ function Cover({ id }: { id: Sample['id'] }) {
         <i className="absolute right-[10%] -bottom-[15%] h-[88%] w-[37%] rounded-[70%_20%_60%_25%] bg-[repeating-linear-gradient(60deg,#ed653c_0_1px,transparent_1px_5px)]" />
       </div>
     )
+  if (id === 'arch')
+    return (
+      <div
+        className={classNames(
+          coverBase,
+          'flex flex-col justify-between bg-[#e9f1ff] p-[6cqw] text-[#17305c]',
+        )}
+      >
+        <span className="text-[2.8cqw] font-semibold tracking-[0.12em]">ORDER ARCHITECTURE</span>
+        <div className="my-auto flex items-center justify-between gap-[2cqw]">
+          {['API', 'Outbox', 'Worker'].map((node, i) => (
+            <div key={node} className="flex items-center gap-[2cqw]">
+              <span className="rounded-[2cqw] border border-[#17305c]/20 bg-white px-[3.2cqw] py-[2.2cqw] text-[3.1cqw] font-bold shadow-xs">
+                {node}
+              </span>
+              {i < 2 && <span className="text-[3.4cqw] text-[#3f6ad8]">→</span>}
+            </div>
+          ))}
+        </div>
+        <span className="text-[2.4cqw] text-[#35528a]">Mermaid · 3가지 장애 복구 구조</span>
+      </div>
+    )
+  if (id === 'deck')
+    return (
+      <div
+        className={classNames(coverBase, 'flex flex-col justify-between bg-[#1c1b29] p-[6cqw] text-white')}
+      >
+        <div className="flex items-center justify-between text-[2.4cqw] text-[#b4aee0]">
+          <span>Q3 PRODUCT REVIEW</span>
+          <span>01 / 04</span>
+        </div>
+        <strong className="text-[6.8cqw] leading-[1.12] font-bold tracking-[-0.04em]">
+          주간 활성 +34%
+          <br />
+          <span className="text-[#b8a5ff]">다음 분기 우선순위</span>
+        </strong>
+        <div className="flex items-end gap-[1.5cqw]">
+          {[32, 48, 66, 88].map((h, i) => (
+            <i
+              key={i}
+              className="inline-block w-[6cqw] rounded-t-[1cqw] bg-[#8f72ff]"
+              style={{ height: `${h * 0.18}cqw`, opacity: 0.45 + i * 0.18 }}
+            />
+          ))}
+        </div>
+      </div>
+    )
+  if (id === 'poster')
+    return (
+      <div
+        className={classNames(
+          coverBase,
+          'flex items-center justify-between bg-[linear-gradient(135deg,#3a2118,#6d3a28)] p-[6.5cqw] text-[#fbeee0]',
+        )}
+      >
+        <div>
+          <span className="text-[2.4cqw] tracking-[0.16em] text-[#f2be9a]">SEASON ROAST</span>
+          <strong className="mt-[2cqw] block font-serif text-[7.2cqw] leading-[1.08]">
+            Single
+            <br />
+            Origin.
+          </strong>
+        </div>
+        <span className="h-[22cqw] w-[22cqw] rounded-full bg-[#e07246] ring-[2cqw] ring-[#fbeee0]/20" />
+      </div>
+    )
+  if (id === 'hook')
+    return (
+      <div
+        className={classNames(
+          coverBase,
+          'flex flex-col justify-between bg-[#141720] p-[6cqw] font-mono text-[#d8e2ff]',
+        )}
+      >
+        <span className="text-[2.6cqw] text-[#7c93c9]">src/retry.ts</span>
+        <div className="space-y-[1.2cqw] text-[2.9cqw] leading-[1.35]">
+          <div>
+            <span className="text-[#c099ff]">async function</span> fetchWithRetry()
+          </div>
+          <div className="pl-[3cqw] text-[#86e1fc]">backoff = base * 2 ** attempt</div>
+          <div className="pl-[3cqw] text-[#a6e3a1]">signal.throwIfAborted()</div>
+        </div>
+        <span className="text-[2.3cqw] text-[#8d96b0]">TypeScript · 단위 테스트 포함</span>
+      </div>
+    )
   return (
     <div className={classNames(coverBase, 'bg-[#e0dafb] px-[8cqw] py-[5cqw] text-[#3c2d7b]')}>
       <span className="text-[4cqw] font-bold">Workspace finder</span>

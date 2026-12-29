@@ -1,7 +1,94 @@
+import { zlibSync } from 'fflate'
 import { empty, now, uid } from '@idk/engine/lite'
-import type { Artifact, Format, Workspace } from '@idk/contracts/lite'
+import type { Artifact, Format, SlideItem, Workspace } from '@idk/contracts/lite'
 import { samples, trend, type Sample } from './sample-catalog.ts'
 export { samples, trend, type Sample }
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let c = i
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    table[i] = c >>> 0
+  }
+  return table
+})()
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff
+  for (let i = 0; i < bytes.length; i++) c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
+function pngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length)
+  const view = new DataView(out.buffer)
+  view.setUint32(0, data.length, false)
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i)
+  out.set(data, 8)
+  view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)), false)
+  return out
+}
+
+/** Generate a crisp deterministic raster PNG data URL (no external requests, passes strict raster checks). */
+function makePosterPng(
+  bgTop: [number, number, number],
+  bgBot: [number, number, number],
+  accent: [number, number, number],
+  stripe: [number, number, number],
+  variant: number,
+): string {
+  const w = 240
+  const h = 160
+  const raw = new Uint8Array((1 + w * 3) * h)
+  for (let y = 0; y < h; y++) {
+    const t = y / (h - 1)
+    const rowOff = y * (1 + w * 3)
+    raw[rowOff] = 0
+    for (let x = 0; x < w; x++) {
+      let r = Math.round(bgTop[0] + (bgBot[0] - bgTop[0]) * t)
+      let g = Math.round(bgTop[1] + (bgBot[1] - bgTop[1]) * t)
+      let b = Math.round(bgTop[2] + (bgBot[2] - bgTop[2]) * t)
+      const dx = x - (variant === 0 ? 172 : variant === 1 ? 120 : 72)
+      const dy = y - (variant === 0 ? 78 : variant === 1 ? 82 : 84)
+      const dist = Math.hypot(dx, dy)
+      if (variant === 0 && dist < 44) {
+        ;[r, g, b] = accent
+      } else if (variant === 1 && Math.abs(dx) < 52 && Math.abs(dy) < 36) {
+        ;[r, g, b] = accent
+      } else if (variant === 2 && dist < 48 && dist > 22) {
+        ;[r, g, b] = accent
+      }
+      if (y >= 122 && y <= 134 && x >= 22 && x <= 218) {
+        ;[r, g, b] = stripe
+      }
+      const p = rowOff + 1 + x * 3
+      raw[p] = r
+      raw[p + 1] = g
+      raw[p + 2] = b
+    }
+  }
+  const ihdr = new Uint8Array(13)
+  const iv = new DataView(ihdr.buffer)
+  iv.setUint32(0, w, false)
+  iv.setUint32(4, h, false)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const idat = zlibSync(raw, { level: 6 })
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+  const c1 = pngChunk('IHDR', ihdr)
+  const c2 = pngChunk('IDAT', idat)
+  const c3 = pngChunk('IEND', new Uint8Array(0))
+  const total = new Uint8Array(sig.length + c1.length + c2.length + c3.length)
+  let off = 0
+  for (const part of [sig, c1, c2, c3]) {
+    total.set(part, off)
+    off += part.length
+  }
+  let bin = ''
+  for (let i = 0; i < total.length; i++) bin += String.fromCharCode(total[i])
+  return 'data:image/png;base64,' + btoa(bin)
+}
 
 const cards: Record<Sample['id'], [string, string, string, string][]> = {
   trip: [
@@ -94,6 +181,86 @@ const cards: Record<Sample['id'], [string, string, string, string][]> = {
     ['집중 시간 우선', '방해받지 않는 공간에서 몰입', '소음과 환경 중심', '오전과 오후에 한 번씩 방문'],
     ['비용 우선', '고정비를 줄이는 조합', '유연한 단기 계약', '한 달간 사용 빈도를 확인'],
   ],
+  arch: [
+    [
+      '동기 오케스트레이터',
+      '단일 주문 서비스가 결제·재고·알림을 순서대로 조율합니다.',
+      '흐름 추적이 단순한 직렬 오케스트레이션',
+      '실패 시 보상 트랜잭션 즉시 실행',
+    ],
+    [
+      '이벤트 기반 아웃박스',
+      '주문 DB 트랜잭션과 Outbox 테이블로 비동기 메시지 유실을 막습니다.',
+      '트랜잭션 아웃박스 패턴',
+      '각 소비자의 멱등 처리 보장',
+    ],
+    [
+      '상태 머신 사가',
+      '주문의 수명 주기를 명시적 상태 전이와 타임아웃으로 제어합니다.',
+      '상태 전이표 중심 설계',
+      '지연 복구와 수동 재시도 경로 분리',
+    ],
+  ],
+  deck: [
+    [
+      '지표 중심 리뷰',
+      '핵심 성과 수치부터 보여주고 병목 해결 계획을 이어갑니다.',
+      '큰 숫자 카드 우선 배치',
+      '분기별 목표 대비 달성률 비교',
+    ],
+    [
+      '고객 여정 스토리',
+      '실제 사용자 흐름에서 발견한 마찰과 개선 전후를 나란히 봅니다.',
+      '문제-실험-결과 3단 전개',
+      '다음 분기 실험 가설 요약',
+    ],
+    [
+      '의사결정 브리프',
+      '선택지별 리소스와 리스크를 한눈에 비교해 결론에 도달합니다.',
+      '2단 비교 레이아웃 활용',
+      '즉시 승인 항목과 보류 항목 분리',
+    ],
+  ],
+  poster: [
+    [
+      '웜 테라코타 로스트',
+      '구운 원두의 온기를 짙은 에스프레소와 테라코타 원형 포인트로 강조합니다.',
+      '따뜻한 어스 톤 그라데이션',
+      '전면 원형 라벨 중심 구도',
+    ],
+    [
+      '보태니컬 싱글오리진',
+      '산지 농장의 산뜻한 산미를 깊은 포레스트 그린과 직선 프레임으로 표현합니다.',
+      '깊은 녹색과 크림 대비',
+      '중앙 사각 테이스팅 카드',
+    ],
+    [
+      '미드나잇 디카페인',
+      '저녁에도 가볍게 즐기는 디카페인을 인디고와 달빛 링 모티프로 담습니다.',
+      '차분한 네이비와 골드 링',
+      '야간 무드 타이포그래피',
+    ],
+  ],
+  hook: [
+    [
+      '경량 지수 백오프',
+      '외부 의존성 없이 fetch와 AbortSignal을 깔끔하게 감쌉니다.',
+      '단일 함수형 API + Jitter',
+      '429/5xx 상태 코드 선별 재시도',
+    ],
+    [
+      'Retry-After 헤더 인식',
+      '서버가 내려준 Retry-After 초·날짜 헤더를 우선 존중합니다.',
+      '표준 HTTP 헤더 파싱 내장',
+      '최대 지연 상한(capMs) 보호',
+    ],
+    [
+      '구조화 이벤트 훅',
+      '재시도 시도 횟수와 오류 원인을 onRetry 콜백으로 관측합니다.',
+      '디버깅·로깅 훅 분리',
+      '취소 시 타이머 즉시 해제',
+    ],
+  ],
 }
 const articles = [
   `건너편 빵집은 저녁 여덟 시에 불을 끈다. 몰랐던 일이다. 매일 그 앞을 지나 집으로 돌아오면서도.\n\n지난 수요일부터 한 정거장 먼저 내린다. 시간을 재 보니 십 분이 더 걸렸다. 신호등을 두 번 건너고, 고양이가 종종 앉아 있는 담벼락을 따라 걷는다. 집에 도착했을 때는 놀랍게도 회사에서 마지막으로 읽은 문장이 생각나지 않았다.\n\n오늘은 빵집 불이 꺼지기 전에 도착했다. 따뜻한 식빵을 한 봉지 샀다.`,
@@ -132,6 +299,254 @@ function artifact(s: Sample, index: number, f = ''): Artifact {
         [2, 2, 5],
       ][index],
     }
+  } else if (s.id === 'arch') {
+    const diagrams = [
+      `flowchart LR
+  %% 요청 진입
+  Client[클라이언트] --> API[주문 API]
+  subgraph Orchestrator[주문 오케스트레이터]
+    API --> Pay[결제 승인]
+    Pay --> Stock[재고 차감]
+    Stock --> Notify[배송 알림]
+  end
+  %% 보상 경로
+  Stock -. 실패 .-> Refund[결제 취소]`,
+      `sequenceDiagram
+  %% 트랜잭션 아웃박스
+  participant C as 클라이언트
+  participant O as 주문 서비스
+  participant DB as PostgreSQL Outbox
+  participant Q as 메시지 릴레이
+  participant I as 재고·배송 워커
+  C->>O: POST /orders (Idempotency-Key)
+  O->>DB: 주문 저장 + Outbox 기록 (단일 트랜잭션)
+  O-->>C: 202 Accepted
+  Q->>DB: 미발행 이벤트 폴링
+  Q->>I: order.created 전달
+  I-->>DB: 멱등 키 확인 후 상태 갱신`,
+      `stateDiagram-v2
+  %% 주문 상태 전이
+  [*] --> Created: 주문 접수
+  Created --> PaymentPending: 결제 요청
+  PaymentPending --> StockReserved: 결제 승인
+  PaymentPending --> Cancelled: 결제 실패·타임아웃
+  StockReserved --> Fulfilled: 출고 확정
+  StockReserved --> Compensating: 재고 부족
+  Compensating --> Cancelled: 환불 완료
+  Fulfilled --> [*]`,
+    ]
+    const code = diagrams[index]
+    item.diagram = { kind: 'mermaid', code }
+    item.markdown = `### 설계 요점\n${a} 구조로 주문 경합과 부분 실패를 다룹니다.\n\n\`\`\`mermaid\n${code}\n\`\`\``
+  } else if (s.id === 'deck') {
+    const svgChart =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 130"><rect width="240" height="130" rx="10" fill="#f4f2fc"/><rect x="26" y="72" width="32" height="38" rx="4" fill="#a894f9"/><rect x="76" y="54" width="32" height="56" rx="4" fill="#8b6df7"/><rect x="126" y="38" width="32" height="72" rx="4" fill="#6f4bf0"/><rect x="176" y="22" width="32" height="88" rx="4" fill="#4f2fd6"/></svg>'
+    const deckSets: SlideItem[][] = [
+      [
+        {
+          id: 's1',
+          title: 'Q3 제품 성과 리뷰',
+          body: '핵심 활성 지표와 전환 병목 개선 결과를 정리했습니다.',
+          layout: 'cover',
+        },
+        {
+          id: 's2',
+          title: '주간 활성 사용자 +34%',
+          body: '- 온보딩 완료율 **61% → 78%**\n- 첫 비교 완료 시간 **4.2분 → 1.9분**\n- 7일 재방문율 **44%** 달성',
+          layout: 'metric',
+          visual: svgChart,
+        },
+        {
+          id: 's3',
+          title: '핵심 실험 비교',
+          body: '- **실행한 것**: 무계정 예시 체험, 단축키 일괄 선택\n- **남은 병목**: 모바일 편집기 세로 공간, 대용량 파일 응답',
+          layout: 'two-column',
+        },
+        {
+          id: 's4',
+          title: '다음 분기 우선순위',
+          body: '1. 실시간 스트리밍 구조화 미리보기\n2. 상태별 자동 브라우저 캡처\n3. 탐색 지도 멀티선택 워크플로',
+          layout: 'content',
+          notes: '팀 합의 후 마일스톤 확정 예정',
+        },
+      ],
+      [
+        {
+          id: 's1',
+          title: '사용자 여정에서 찾은 전환점',
+          body: '첫 방문 3분 안에 가치를 느끼게 만든 변화를 돌아봅니다.',
+          layout: 'cover',
+        },
+        {
+          id: 's2',
+          title: '“직접 비교해 보니 바로 결정됐어요”',
+          body: '블라인드 둘씩 고르기 도입 이후 최종 확정까지 걸린 라운드 수가 32% 줄었습니다.',
+          layout: 'quote',
+        },
+        {
+          id: 's3',
+          title: '여정별 개선 전·후',
+          body: '- **탐색 시작**: 빈 입력창 → 멀티모달 예시 10종\n- **후보 조합**: 수동 복사 → 결정론적 6종 믹서',
+          layout: 'two-column',
+        },
+        {
+          id: 's4',
+          title: '다음 실험 가설',
+          body: '- 프리셋 재사용이 반복 탐색 준비 시간을 절반으로 줄일 것이다.\n- 빌드 시각 회귀 비교가 수정 라운드를 줄일 것이다.',
+          layout: 'content',
+        },
+      ],
+      [
+        {
+          id: 's1',
+          title: 'Q4 로드맵 의사결정 브리프',
+          body: '두 가지 투자 옵션의 효과와 비용을 비교합니다.',
+          layout: 'cover',
+        },
+        {
+          id: 's2',
+          title: '옵션 A vs 옵션 B',
+          body: '- **옵션 A (성능·안정 집중)**: DB 인덱스·스트리밍·보안 격리 우선\n- **옵션 B (신규 포맷 확장)**: 오디오·영상 편집기 신규 구축',
+          layout: 'two-column',
+          visual: svgChart,
+        },
+        {
+          id: 's3',
+          title: '권장 실행 순서',
+          body: '1단계 안정성 차단선 → 2단계 성능·접근성 → 3단계 핵심 확장 순으로 리스크를 최소화합니다.',
+          layout: 'content',
+        },
+        {
+          id: 's4',
+          title: '오늘 결정할 항목',
+          body: '- P2 포함 범위 확정\n- CI 성능 예산 기준 승인',
+          layout: 'metric',
+        },
+      ],
+    ]
+    item.slides = deckSets[index]
+    item.markdown = item.slides.map((sl, k) => `## ${k + 1}. ${sl.title}\n\n${sl.body}`).join('\n\n---\n\n')
+  } else if (s.id === 'poster') {
+    const configs: [
+      [number, number, number],
+      [number, number, number],
+      [number, number, number],
+      [number, number, number],
+      string,
+    ][] = [
+      [
+        [54, 31, 24],
+        [102, 54, 38],
+        [224, 114, 70],
+        [246, 228, 208],
+        'Warm espresso gradient with terracotta circle stamp and cream tasting bar',
+      ],
+      [
+        [20, 56, 42],
+        [44, 92, 68],
+        [232, 238, 212],
+        [164, 212, 168],
+        'Deep botanical forest green package with centered cream tasting card',
+      ],
+      [
+        [22, 27, 54],
+        [46, 54, 98],
+        [238, 198, 116],
+        [192, 200, 238],
+        'Midnight indigo decaf blend with gold lunar ring motif',
+      ],
+    ]
+    const [top, bot, acc, bar, prompt] = configs[index]
+    const src = makePosterPng(top, bot, acc, bar, index)
+    item.media = [{ src, alt: `${title} 패키지 비주얼 시안`, width: 240, height: 160, prompt }]
+    item.markdown = `### 비주얼 콘셉트\n${summary}\n\n- **주요 요소**: ${a}\n- **구도 포인트**: ${b}\n- 이미지 와이프 비교 버튼으로 두 시안을 겹쳐서 비교해 보세요.`
+  } else if (s.id === 'hook') {
+    const retryCode = [
+      `export type RetryOptions = {
+  attempts?: number
+  baseDelayMs?: number
+  maxDelayMs?: number
+  signal?: AbortSignal
+}
+
+export async function fetchWithRetry(url: string, opts: RetryOptions = {}): Promise<Response> {
+  const attempts = Math.max(1, opts.attempts ?? 3)
+  const baseDelayMs = opts.baseDelayMs ?? 250
+  const maxDelayMs = opts.maxDelayMs ?? 5000
+  for (let i = 0; i < attempts; i++) {
+    opts.signal?.throwIfAborted()
+    const res = await fetch(url, { signal: opts.signal })
+    if (res.ok || (res.status < 500 && res.status !== 429) || i === attempts - 1) return res
+    const jitter = Math.random() * 100
+    const delay = Math.min(maxDelayMs, baseDelayMs * 2 ** i + jitter)
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(resolve, delay)
+      opts.signal?.addEventListener('abort', () => { clearTimeout(t); reject(opts.signal?.reason) }, { once: true })
+    })
+  }
+  throw new Error('Unreachable retry state')
+}
+`,
+      `export function parseRetryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined
+  const sec = Number(header)
+  if (Number.isFinite(sec) && sec >= 0) return sec * 1000
+  const dateMs = Date.parse(header)
+  return Number.isFinite(dateMs) ? Math.max(0, dateMs - Date.now()) : undefined
+}
+
+export async function fetchWithRetry(
+  url: string,
+  opts: { attempts?: number; capMs?: number; signal?: AbortSignal } = {},
+): Promise<Response> {
+  const attempts = Math.max(1, opts.attempts ?? 3)
+  const capMs = opts.capMs ?? 10_000
+  for (let i = 0; i < attempts; i++) {
+    opts.signal?.throwIfAborted()
+    const res = await fetch(url, { signal: opts.signal })
+    if (res.ok || (res.status < 500 && res.status !== 429) || i === attempts - 1) return res
+    const serverWait = parseRetryAfterMs(res.headers.get('retry-after'))
+    const delay = Math.min(capMs, serverWait ?? 300 * 2 ** i)
+    await new Promise((resolve) => setTimeout(resolve, delay))
+  }
+  throw new Error('Retry attempts exhausted')
+}
+`,
+      `export type RetryEvent = { attempt: number; status?: number; delayMs: number }
+
+export async function fetchWithRetry(
+  url: string,
+  opts: { attempts?: number; signal?: AbortSignal; onRetry?: (ev: RetryEvent) => void } = {},
+): Promise<Response> {
+  const attempts = Math.max(1, opts.attempts ?? 4)
+  for (let i = 0; i < attempts; i++) {
+    opts.signal?.throwIfAborted()
+    const res = await fetch(url, { signal: opts.signal })
+    if (res.ok || (res.status < 500 && res.status !== 429) || i === attempts - 1) return res
+    const delayMs = 200 * 2 ** i
+    opts.onRetry?.({ attempt: i + 1, status: res.status, delayMs })
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, delayMs)
+      const onAbort = () => { clearTimeout(timer); reject(opts.signal?.reason ?? new Error('Aborted')) }
+      opts.signal?.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+  throw new Error('Retry attempts exhausted')
+}
+`,
+    ][index]
+    const testCode = `import assert from 'node:assert/strict'
+import test from 'node:test'
+import { fetchWithRetry } from './retry.ts'
+
+test('fetchWithRetry stops immediately on aborted signal', async () => {
+  const ctrl = new AbortController()
+  ctrl.abort(new Error('cancelled'))
+  await assert.rejects(() => fetchWithRetry('https://example.invalid', { signal: ctrl.signal }))
+})
+`
+    item.files = { 'src/retry.ts': retryCode, 'src/retry.test.ts': testCode }
+    item.markdown = `### 구현 전략\n${summary}\n\n- **핵심 설계**: ${a}\n- **안전 장치**: ${b}`
   } else {
     item.files['index.html'] = demoHtml(s.id, index, f)
     item.checks = [{ selector: 'button' }]

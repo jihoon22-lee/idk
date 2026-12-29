@@ -8,9 +8,12 @@ import type {
   A11yViolationSummary,
   BrowserAuditResult,
   BrowserCheck,
+  CaptureState,
   Check,
   ExecutionOptions,
 } from './types.ts'
+
+const VALID_CAPTURE_STATES = new Set<CaptureState>(['loading', 'empty', 'error', 'long'])
 
 const MAX_CONSOLE_ERRORS = 200
 const MAX_CONSOLE_ERROR_CHARS = 1800
@@ -340,6 +343,7 @@ export async function browserAudit(
   checks: BrowserCheck[],
   opts: ExecutionOptions,
   preferred?: string,
+  captureStates?: CaptureState[],
 ): Promise<BrowserAuditResult> {
   opts.signal.throwIfAborted()
   const file = browserCommand(preferred)
@@ -353,8 +357,12 @@ export async function browserAudit(
         },
       ],
     }
+  const requestedStates = [
+    ...new Set((captureStates ?? []).filter((st): st is CaptureState => VALID_CAPTURE_STATES.has(st))),
+  ].slice(0, 4)
   const result: Check[] = []
   const screenshots: { desktop?: string; mobile?: string } = {}
+  const stateScreenshots: Partial<Record<CaptureState, string>> = {}
   const consoleErrors: string[] = []
   const brokenImages: string[] = []
   const a11yMap = new Map<string, A11yViolationSummary>()
@@ -364,6 +372,7 @@ export async function browserAudit(
     )
     const out: BrowserAuditResult = { checks: finalChecks }
     if (screenshots.desktop || screenshots.mobile) out.screenshots = screenshots
+    if (Object.keys(stateScreenshots).length) out.stateScreenshots = stateScreenshots
     if (consoleErrors.length) out.consoleErrors = consoleErrors
     if (brokenImages.length) out.brokenImages = brokenImages
     if (a11yViolations.length) out.a11yViolations = a11yViolations
@@ -400,7 +409,9 @@ export async function browserAudit(
     type ViewportOutcome = {
       key: (typeof VIEWPORTS)[number]['key']
       check: Check
+      extraChecks: Check[]
       screenshot?: string
+      stateShots?: Partial<Record<CaptureState, string>>
       consoleErrors: string[]
       brokenImages: string[]
       a11y: A11yViolationSummary[]
@@ -423,6 +434,8 @@ export async function browserAudit(
         const viewportBroken: string[] = []
         const viewportA11yMap = new Map<string, A11yViolationSummary>()
         let screenshot: string | undefined
+        const stateShots: Partial<Record<CaptureState, string>> = {}
+        const extraChecks: Check[] = []
         try {
           await context.route('**/*', (route) => route.abort())
           await context.routeWebSocket('**/*', (socket) => socket.close())
@@ -550,6 +563,51 @@ export async function browserAudit(
             // Best-effort screenshot capture must not fail verification.
           }
 
+          if (vp.key === 'desktop' && requestedStates.length) {
+            for (const st of requestedStates) {
+              if (signal.aborted) break
+              const errsBefore = viewportPageErrors.length
+              try {
+                await frame.evaluate((targetState) => {
+                  window.postMessage({ type: 'idk:state', state: targetState }, '*')
+                }, st)
+                await page.waitForTimeout(220)
+                const stateOverflows = await frame.evaluate(
+                  () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+                )
+                const stateBuf = await page.screenshot({ type: 'jpeg', quality: 56, fullPage: false })
+                if (stateBuf.length > 0 && stateBuf.length <= MAX_SCREENSHOT_BYTES) {
+                  stateShots[st] = 'data:image/jpeg;base64,' + stateBuf.toString('base64')
+                }
+                const newErrs = viewportPageErrors.length - errsBefore
+                const stateProblems: string[] = []
+                if (newErrs > 0) stateProblems.push(`JavaScript errors (${newErrs})`)
+                if (stateOverflows) stateProblems.push('Horizontal overflow')
+                extraChecks.push({
+                  name: `browser state:${st}`,
+                  status: stateProblems.length ? 'failed' : 'passed',
+                  detail: stateProblems.length
+                    ? stateProblems.join(' · ')
+                    : `Captured ${st} state at ${width}×${height}`,
+                })
+              } catch {
+                if (signal.aborted) throw new Error('Browser interrupted')
+                extraChecks.push({
+                  name: `browser state:${st}`,
+                  status: 'unknown',
+                  detail: `Could not capture ${st} state`,
+                })
+              }
+            }
+            // Restore default state before accessibility inspection so baseline audit matches default view.
+            await frame
+              .evaluate(() => {
+                window.postMessage({ type: 'idk:state', state: 'default' }, '*')
+              })
+              .catch(() => {})
+            await page.waitForTimeout(80).catch(() => {})
+          }
+
           const domViolations = await runDomA11yAudit(frame).catch(() => [] as A11yViolationSummary[])
           for (const v of domViolations) mergeViolation(viewportA11yMap, v)
           const axeViolations = await runOptionalAxe(frame, opts.onLog)
@@ -613,7 +671,9 @@ export async function browserAudit(
           return {
             key: vp.key,
             check,
+            extraChecks,
             screenshot,
+            stateShots: Object.keys(stateShots).length ? stateShots : undefined,
             consoleErrors: viewportAllErrors,
             brokenImages: viewportBroken,
             a11y: viewportA11y,
@@ -634,7 +694,9 @@ export async function browserAudit(
           return {
             key: vp.key,
             check: { name, status: 'failed', detail },
+            extraChecks,
             screenshot,
+            stateShots: Object.keys(stateShots).length ? stateShots : undefined,
             consoleErrors: viewportAllErrors,
             brokenImages: viewportBroken,
             a11y: [...viewportA11yMap.values()],
@@ -646,7 +708,13 @@ export async function browserAudit(
     )
     for (const outcome of outcomes) {
       result.push(outcome.check)
+      if (outcome.extraChecks.length) result.push(...outcome.extraChecks)
       if (outcome.screenshot) screenshots[outcome.key] = outcome.screenshot
+      if (outcome.stateShots) {
+        for (const [k, v] of Object.entries(outcome.stateShots)) {
+          if (v) stateScreenshots[k as CaptureState] = v
+        }
+      }
       for (const err of outcome.consoleErrors) addUnique(consoleErrors, err, MAX_CONSOLE_ERRORS)
       for (const img of outcome.brokenImages) addUnique(brokenImages, img, MAX_BROKEN_IMAGES)
       for (const v of outcome.a11y) mergeViolation(a11yMap, v)

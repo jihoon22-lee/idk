@@ -372,10 +372,12 @@ function Changes({ left, right }: { left: Version; right: Version }) {
 
 export default function Comparison({
   base,
+  initialOtherId,
   close,
   mix,
 }: {
   base: Candidate
+  initialOtherId?: string
   close: () => void
   mix: (ids: string[]) => void
 }) {
@@ -398,9 +400,12 @@ export default function Comparison({
   )
   const [a, left] = useState(base.id)
   const [b, right] = useState(() =>
-    [...s.selection, ...(activeRound(s)?.parents ?? []), ...entries.map((v) => v.c.id)].find(
-      (id) => id !== a && entries.some((v) => v.c.id === id),
-    ),
+    [
+      ...(initialOtherId ? [initialOtherId] : []),
+      ...s.selection,
+      ...(activeRound(s)?.parents ?? []),
+      ...entries.map((v) => v.c.id),
+    ].find((id) => id !== a && entries.some((v) => v.c.id === id)),
   )
   const [view, show] = useState<'results' | 'diff' | 'docs'>('results')
   const [width, setWidth] = useState(0)

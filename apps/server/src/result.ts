@@ -46,6 +46,14 @@ const build = z.object({
       mobile: safeTextSchema.max(4_000_000).optional(),
     })
     .optional(),
+  stateScreenshots: z
+    .object({
+      loading: safeTextSchema.max(4_000_000).optional(),
+      empty: safeTextSchema.max(4_000_000).optional(),
+      error: safeTextSchema.max(4_000_000).optional(),
+      long: safeTextSchema.max(4_000_000).optional(),
+    })
+    .optional(),
   consoleErrors: z.array(safeTextSchema.max(2000)).max(200).optional(),
   brokenImages: z.array(safeTextSchema.max(2048)).max(200).optional(),
   a11yViolations: z.array(a11yViolation).max(200).optional(),

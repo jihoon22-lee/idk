@@ -296,6 +296,8 @@ test('v2 portable bundle deduplicates data:image assets, reserves existing token
 
   const fromZip = readProjectBundle(bundle.bytes)
   assert.deepEqual(fromZip, restored)
+  assert.ok(fromZip.evidence)
+  assert.equal(fromZip.evidence.checksSummary.length, 1)
 
   // Uncompressed JSON Uint8Array and string bundle round-trip
   const plainBundle = writeProjectBundle({ title: project.title, state: s }, 'all', results, {
@@ -304,7 +306,7 @@ test('v2 portable bundle deduplicates data:image assets, reserves existing token
   })
   assert.equal(plainBundle.filename, '이동하는 결과.idk.json')
   assert.equal(plainBundle.mime, 'application/json')
-  assert.deepEqual(readProjectBundle(plainBundle.bytes), restored)
+  assert.deepEqual(readProjectBundle(plainBundle.bytes), { title: restored.title, state: restored.state })
   assert.deepEqual(readProjectBundle(v2Text), restored)
 })
 

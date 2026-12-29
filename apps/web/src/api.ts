@@ -2,6 +2,8 @@ import {
   editsBetween,
   type Bucket,
   type Checkpoint,
+  type ExplorationPreset,
+  type ExplorationPresetConfig,
   isActive,
   ticketOf,
   type Job,
@@ -375,3 +377,9 @@ export function watchProject(
   }
   return { close, healthy: () => !closed && Date.now() - alive < 25_000 }
 }
+
+export const listPresets = (signal?: AbortSignal) =>
+  api<{ presets: ExplorationPreset[] }>('presets', 'GET', undefined, signal)
+export const createPreset = (name: string, config: ExplorationPresetConfig) =>
+  api<ExplorationPreset>('presets', 'POST', { name, config })
+export const deletePreset = (id: string) => api<void>('presets/' + encodeURIComponent(id), 'DELETE')

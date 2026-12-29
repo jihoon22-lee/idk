@@ -41,6 +41,34 @@ export const samples = [
     type: '의사결정',
     goal: '접근성과 조용한 환경을 놓치지 않으면서 작업 공간을 고르고 싶어.',
   },
+  {
+    id: 'arch',
+    title: '주문 처리 아키텍처',
+    format: 'diagram',
+    type: '다이어그램',
+    goal: '결제 승인부터 재고 차감, 배송 알림까지 장애에 안전한 주문 처리 흐름을 세 가지 구조로 그려 줘.',
+  },
+  {
+    id: 'deck',
+    title: '분기 제품 리뷰 덱',
+    format: 'slide',
+    type: '슬라이드',
+    goal: '이번 분기 핵심 지표와 다음 분기 우선순위를 4장 분량의 팀 리뷰 슬라이드로 구성해 줘.',
+  },
+  {
+    id: 'poster',
+    title: '로스터리 비주얼 시안',
+    format: 'image',
+    type: '이미지',
+    goal: '동네 스페셜티 커피 로스터리의 시즌 원두 패키지 비주얼 방향 세 가지를 비교해 줘.',
+  },
+  {
+    id: 'hook',
+    title: 'API 재시도 유틸리티',
+    format: 'code',
+    type: '코드',
+    goal: '지수 백오프와 AbortSignal 취소를 지원하는 TypeScript HTTP 재시도 유틸리티와 테스트를 설계해 줘.',
+  },
 ] as const
 
 export type Sample = (typeof samples)[number]

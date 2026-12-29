@@ -380,6 +380,116 @@ function ChartView({ table, onChange }: { table: Chart; onChange?: (t: Chart) =>
   )
 }
 
+import { escapeHtmlText, renderSlideMarkdownHtml, resolveSafeSlideVisual } from './formats/SlideStage.tsx'
+import { isSafeRasterDataImage } from './lib/sanitize.ts'
+
+function escapeCsvCell(value: string): string {
+  const safe = value.replace(/\r\n?/g, '\n')
+  return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
+}
+
+function tableToCsv(table: Chart): string {
+  const header = table.columns.map(escapeCsvCell).join(',')
+  const body = table.rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n')
+  return '\uFEFF' + header + '\r\n' + body + '\r\n'
+}
+
+function buildOfflineSlidesHtml(a: Artifact): string {
+  const slides = a.slides ?? []
+  const sections = slides
+    .map((sl, idx) => {
+      const visual = resolveSafeSlideVisual(sl.visual)
+      const visualTag = visual
+        ? `<div class="visual"><img src="${escapeHtmlText(visual)}" alt="${escapeHtmlText(sl.title)}" /></div>`
+        : ''
+      const notesTag = sl.notes?.trim()
+        ? `<aside class="notes"><strong>발표 노트</strong><p>${escapeHtmlText(sl.notes.trim())}</p></aside>`
+        : ''
+      return `<section class="slide" data-slide="${idx}"${idx === 0 ? '' : ' hidden'}>
+  <header class="meta"><span>${idx + 1} / ${slides.length}</span><span>${escapeHtmlText(a.title)}</span></header>
+  <div class="content layout-${escapeHtmlText(sl.layout ?? 'content')}">
+    <div class="copy"><h1>${escapeHtmlText(sl.title)}</h1><div class="body">${renderSlideMarkdownHtml(sl.body)}</div></div>
+    ${visualTag}
+  </div>
+  ${notesTag}
+</section>`
+    })
+    .join('\n')
+  return `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<title>${escapeHtmlText(a.title)}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:#12131a;color:#18181f;font-family:system-ui,-apple-system,sans-serif}
+main{flex:1;display:grid;place-items:center;padding:24px}
+.slide{width:min(1040px,100%);min-height:min(600px,78vh);background:#fff;border-radius:16px;padding:40px 48px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 24px 64px rgba(0,0,0,.35)}
+.slide[hidden]{display:none}
+.meta{display:flex;justify-content:space-between;font-size:12px;color:#686675;margin-bottom:20px}
+.content{flex:1;display:flex;gap:32px;align-items:center}
+.copy{flex:1;min-width:0}
+h1{margin:0 0 18px;font-size:clamp(26px,3.2vw,42px);line-height:1.2;letter-spacing:-0.03em}
+.body{font-size:17px;line-height:1.65;color:#2b2a36}
+.body ul,.body ol{padding-left:22px}
+.body code{background:#f1f0f6;padding:2px 6px;border-radius:4px;font-size:.9em}
+.visual{flex:1;max-width:46%;display:flex;justify-content:center}
+.visual img{max-width:100%;max-height:380px;border-radius:10px;object-fit:contain}
+.notes{margin-top:20px;padding-top:12px;border-top:1px solid #e6e5ee;font-size:13px;color:#5a586a}
+.notes p{margin:4px 0 0;white-space:pre-wrap}
+nav{display:flex;align-items:center;justify-content:center;gap:12px;padding:12px 16px;background:#1a1b24;color:#e5e4ee}
+nav button{border:1px solid #353749;background:#262837;color:#fff;padding:8px 16px;border-radius:8px;font-weight:600;cursor:pointer}
+nav button:disabled{opacity:.4;cursor:not-allowed}
+@media print{body{background:#fff}nav{display:none}.slide{display:flex!important;box-shadow:none;page-break-after:always;border:1px solid #ddd}}
+</style>
+</head>
+<body>
+<main>${sections}</main>
+<nav aria-label="슬라이드 이동">
+  <button type="button" id="prev">이전</button>
+  <span id="pos">1 / ${slides.length}</span>
+  <button type="button" id="next">다음</button>
+</nav>
+<script>
+(function(){
+  var slides=Array.prototype.slice.call(document.querySelectorAll('[data-slide]'));
+  var pos=document.getElementById('pos'),prev=document.getElementById('prev'),next=document.getElementById('next');
+  var idx=0;
+  function show(n){
+    idx=Math.max(0,Math.min(slides.length-1,n));
+    for(var i=0;i<slides.length;i++)slides[i].hidden=i!==idx;
+    if(pos)pos.textContent=(idx+1)+' / '+slides.length;
+    if(prev)prev.disabled=idx===0;
+    if(next)next.disabled=idx===slides.length-1;
+  }
+  if(prev)prev.addEventListener('click',function(){show(idx-1);});
+  if(next)next.addEventListener('click',function(){show(idx+1);});
+  document.addEventListener('keydown',function(e){
+    if(e.key==='ArrowRight'||e.key==='PageDown')show(idx+1);
+    else if(e.key==='ArrowLeft'||e.key==='PageUp')show(idx-1);
+    else if(e.key==='Home')show(0);
+    else if(e.key==='End')show(slides.length-1);
+  });
+  show(0);
+})();
+</script>
+</body>
+</html>`
+}
+
+function decodeRasterDataUrl(src: string): { ext: string; bytes: Uint8Array } | null {
+  if (!isSafeRasterDataImage(src)) return null
+  const match = /^data:image\/(png|jpeg|webp|gif);base64,([\s\S]+)$/i.exec(src.trim())
+  if (!match) return null
+  const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase()
+  const raw = atob(match[2].replace(/\s+/g, ''))
+  const bytes = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
+  return { ext, bytes }
+}
+
 export function ExportMenu({
   artifact: a,
   state,
@@ -401,6 +511,24 @@ export function ExportMenu({
     })
     saveFile(a.title + '.zip', zip, 'application/zip')
   }
+  async function downloadMediaZip() {
+    const { zipSync, strToU8 } = await import('fflate')
+    const entries: Record<string, Uint8Array> = {}
+    const manifest: { file: string; alt: string; prompt?: string }[] = []
+    let count = 0
+    for (const item of a.media ?? []) {
+      const decoded = decodeRasterDataUrl(item.src)
+      if (!decoded) continue
+      count++
+      const file = `image-${String(count).padStart(2, '0')}.${decoded.ext}`
+      entries[file] = decoded.bytes
+      manifest.push({ file, alt: item.alt, prompt: item.prompt })
+    }
+    if (!count) throw new Error('내보낼 수 있는 이미지 파일이 없습니다.')
+    entries['manifest.json'] = strToU8(JSON.stringify({ title: a.title, images: manifest }, null, 2))
+    saveFile(a.title + '-images.zip', zipSync(entries), 'application/zip')
+  }
+  const hasSafeMedia = (a.media ?? []).some((m) => isSafeRasterDataImage(m.src))
   return (
     <Menu
       align="end"
@@ -429,6 +557,34 @@ export function ExportMenu({
           icon: <Download size={16} />,
           run: () => saveFile(a.title + '.md', md, 'text/markdown;charset=utf-8'),
         },
+        ...(a.table
+          ? [
+              {
+                label: 'CSV 표 (.csv)',
+                icon: <Download size={16} />,
+                run: () => saveFile(a.title + '.csv', tableToCsv(a.table!), 'text/csv;charset=utf-8'),
+              },
+            ]
+          : []),
+        ...(a.slides?.length
+          ? [
+              {
+                label: '오프라인 프레젠테이션 (.html)',
+                icon: <Download size={16} />,
+                run: () =>
+                  saveFile(a.title + '-slides.html', buildOfflineSlidesHtml(a), 'text/html;charset=utf-8'),
+              },
+            ]
+          : []),
+        ...(hasSafeMedia
+          ? [
+              {
+                label: '이미지 묶음 (.zip)',
+                icon: <ArrowDownToLine size={16} />,
+                run: () => app.safe(downloadMediaZip),
+              },
+            ]
+          : []),
         {
           label: 'JSON 데이터',
           icon: <FileJson size={16} />,

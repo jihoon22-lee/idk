@@ -17,11 +17,13 @@ import { runFor } from '@idk/engine'
 import {
   exportRounds,
   fileLimit,
+  mergePortableRounds,
   readProjectBundle,
   writeProjectBundle,
   type FileScope,
   type PortableBundle,
 } from '@idk/engine/portable'
+import { actions } from '@idk/contracts/lite'
 import { api, jobs as fullHistory } from './api.ts'
 import { Modal, classNames, failText, saveFile } from './common.tsx'
 import { useApp } from './state.tsx'
@@ -362,12 +364,40 @@ export function ImportProject() {
       warn(failText(e))
     }
   }
+  async function mergeIntoCurrent() {
+    if (!data || !app.project || busy) return
+    wait(true)
+    warn('')
+    try {
+      let summary = { addedRounds: 0, addedCandidates: 0 }
+      await app.update((base) => {
+        const merged = mergePortableRounds(base, data.state)
+        summary = { addedRounds: merged.addedRounds, addedCandidates: merged.addedCandidates }
+        return merged.state
+      })
+      app.show(undefined)
+      app.notify(
+        `탐색 ${summary.addedRounds}개(후보 ${summary.addedCandidates}개)를 현재 프로젝트에 새 분기로 합류했습니다.`,
+      )
+    } catch (e) {
+      warn(failText(e))
+    } finally {
+      wait(false)
+    }
+  }
   const rounds = data?.state.rounds ?? []
   const candidates = rounds.flatMap((r) => r.candidates).filter((c) => c.content)
+  const evidence = data?.evidence
+  const totalEvidenceChecks = evidence
+    ? evidence.checksSummary.reduce((sum, item) => sum + item.checks.length, 0)
+    : 0
+  const totalEvidenceDecisions = evidence
+    ? evidence.timeline.reduce((sum, item) => sum + item.decisions.length, 0)
+    : 0
   return (
     <Modal
       title="idk 파일 열기"
-      description="이 탭에 새 임시 사본으로 엽니다. 현재 프로젝트와 계정에는 변화가 없습니다."
+      description="이 탭에 새 임시 사본으로 열거나 현재 프로젝트에 회차를 합류할 수 있습니다."
       close={() => app.show(undefined)}
     >
       <div className="flex flex-col gap-4">
@@ -409,15 +439,85 @@ export function ImportProject() {
                 </p>
               </div>
             </div>
+            {evidence && (evidence.timeline.length > 0 || evidence.checksSummary.length > 0) && (
+              <details className="rounded-md border border-caution/35 bg-caution-bg/40 p-3 text-xs">
+                <summary className="flex cursor-pointer items-center justify-between gap-2 font-semibold text-ink">
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldCheck size={14} className="text-caution shrink-0" />
+                    이전 환경 참고 기록 (미검증 · 실행 권한 없음)
+                  </span>
+                  <span className="font-normal text-muted tabular-nums">
+                    결정 {totalEvidenceDecisions} · 검사 {totalEvidenceChecks}
+                  </span>
+                </summary>
+                <div className="mt-2.5 space-y-2 border-t border-line pt-2 text-body">
+                  <p className="m-0 text-[11px] text-muted">
+                    내보낸 환경의 참고 요약입니다. 현재 환경에서 다시 실행·검증하기 전에는 원본 반영이나 게시
+                    근거로 사용할 수 없습니다.
+                  </p>
+                  {evidence.timeline.length > 0 && (
+                    <ul className="m-0 max-h-32 list-none space-y-1 overflow-auto p-0">
+                      {evidence.timeline.slice(0, 12).map((t, idx) => (
+                        <li
+                          key={idx}
+                          className="flex flex-wrap items-baseline justify-between gap-1 rounded-xs bg-panel/80 px-2 py-1"
+                        >
+                          <span className="font-semibold text-ink">
+                            {t.round}차 · {actions[t.action]}
+                          </span>
+                          <span className="text-[11px] text-muted">
+                            {new Date(t.at).toLocaleDateString('ko-KR')}
+                            {t.decisions.length ? ` · 결정 ${t.decisions.length}개` : ''}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {evidence.checksSummary.length > 0 && (
+                    <div className="space-y-1">
+                      {evidence.checksSummary.slice(0, 8).map((item, idx) => (
+                        <div
+                          key={idx}
+                          className="flex flex-wrap items-center justify-between gap-1 rounded-xs border border-line bg-panel px-2 py-1"
+                        >
+                          <span className="font-medium text-ink">
+                            후보 {idx + 1} · 통과 {item.passed} / 실패 {item.failed}
+                          </span>
+                          <span className="text-[11px] text-muted">
+                            {item.checks
+                              .slice(0, 4)
+                              .map((c) => `${c.name}:${c.status}`)
+                              .join(', ')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </details>
+            )}
             <p className="text-[13px] leading-relaxed break-words text-muted [word-break:keep-all]">
               저장한 결정과 메모를 함께 엽니다. 파일 속 실행 이력이나 원본 연결은 사용하지 않습니다.
               {candidates.some((c) => c.content?.files['index.html']) &&
                 ' HTML 화면은 격리된 미리보기에서 실행됩니다. 신뢰하는 시안인지 확인하세요.'}
             </p>
-            <button type="button" className="primary" onClick={open}>
-              이 탭에서 열기
-              <ArrowRight size={16} />
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className="primary flex-1" disabled={busy} onClick={open}>
+                이 탭에서 열기
+                <ArrowRight size={16} />
+              </button>
+              {app.project && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => void mergeIntoCurrent()}
+                >
+                  <Layers size={15} />
+                  현재 프로젝트에 회차 합류
+                </button>
+              )}
+            </div>
           </>
         )}
       </div>

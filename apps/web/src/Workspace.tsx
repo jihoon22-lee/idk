@@ -52,6 +52,7 @@ import {
   now,
   visibleTickets,
 } from '@idk/engine'
+import { newReview, recordReview } from '@idk/engine/match'
 import { useApp } from './state.tsx'
 import {
   blankArtifact,
@@ -108,9 +109,10 @@ import { isSafeRasterDataImage as isSafeDataImage } from './lib/sanitize.ts'
 function mixKindOf(
   a: Artifact,
   format: Format,
-): 'document' | 'code' | 'table' | 'prototype' | 'slide' | null {
+): 'document' | 'code' | 'table' | 'prototype' | 'slide' | 'diagram' | null {
   if (a.proposal) return null
   if (a.slides?.length) return 'slide'
+  if (format === 'diagram' || a.diagram?.code.trim()) return 'diagram'
   if (format === 'prototype' && a.files['index.html']) return 'prototype'
   if (format === 'code' && Object.keys(a.files).length) return 'code'
   if (a.table) return 'table'
@@ -681,11 +683,8 @@ export default function WorkspacePage() {
             ]
           }),
         )
-        const hasElementPin = s.pins.some((p) => !!p.element)
         const sameKind = new Set(resolved.map((item) => item.kind)).size === 1
-        const prototypeWithElementPin =
-          hasElementPin && resolved.length >= 2 && resolved.every((item) => item.kind === 'prototype')
-        if (!prototypeWithElementPin && sameKind && resolved.length >= 2 && resolved.length === ids.size) {
+        if (sameKind && resolved.length >= 2 && resolved.length === ids.size) {
           app.notify('')
           mix({
             candidates: resolved.map(({ id, label, roundLabel, artifact }) => ({
@@ -801,7 +800,46 @@ export default function WorkspacePage() {
           ) : view === 'map' ? (
             <Recovery key="map" onRetry={() => switchView('compare')}>
               <Suspense fallback={<CardSkeleton count={3} />}>
-                <Graph state={state} jobs={app.jobs} go={handle} />
+                <Graph
+                  state={state}
+                  jobs={app.jobs}
+                  go={handle}
+                  onPairSelected={(ids) => {
+                    if (!round || ids.length < 2) return
+                    app.safe(async () => {
+                      const tickets: string[] = []
+                      for (const id of ids) {
+                        for (const r of state.rounds) {
+                          const found = r.candidates.find((c) => c.id === id)
+                          if (found?.ticket && !contentOf(found, app.jobs)) tickets.push(found.ticket)
+                        }
+                      }
+                      if (tickets.length) await app.hydrate(tickets)
+                      const nextRev = newReview(ids, { adaptive: ids.length >= 5 })
+                      await app.update((s) => {
+                        const targetRound = s.rounds.find((r) => r.id === round.id) ?? round
+                        return recordReview(s, targetRound, nextRev)
+                      })
+                      show('pairs')
+                      app.notify(`선택한 ${ids.length}개 후보로 둘씩 고르기를 시작합니다.`)
+                    })
+                  }}
+                  onMixSelected={(ids) => {
+                    if (!round || ids.length < 2) return
+                    app.safe(async () => {
+                      const tickets: string[] = []
+                      for (const id of ids) {
+                        for (const r of state.rounds) {
+                          const found = r.candidates.find((c) => c.id === id)
+                          if (found?.ticket && !contentOf(found, app.jobs)) tickets.push(found.ticket)
+                        }
+                      }
+                      if (tickets.length) await app.hydrate(tickets)
+                      await app.update({ selection: ids })
+                      generate({ action: 'mix', parentIds: ids })
+                    })
+                  }}
+                />
               </Suspense>
             </Recovery>
           ) : view === 'build' && result && current ? (
