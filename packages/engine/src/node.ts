@@ -1,6 +1,20 @@
-import { PostProviderError, PreflightError, jobSchema } from '@idk/contracts'
-import type { Artifact, Citation, Generation, Outcome, RunInput, StreamDelta } from '@idk/contracts'
-import { configFromEnv as providerConfig, generate, listProviders } from '@idk/providers'
+import { PostProviderError, PreflightError, jobSchema, supportsImageModel } from '@idk/contracts'
+import type {
+  Artifact,
+  Citation,
+  Generation,
+  Outcome,
+  ProbeResult,
+  RunInput,
+  StreamDelta,
+} from '@idk/contracts'
+import {
+  configFromEnv as providerConfig,
+  generate,
+  listProviders,
+  probe,
+  refreshProviderCatalog,
+} from '@idk/providers'
 import {
   configFromEnv as executionConfig,
   createExecutor,
@@ -147,7 +161,10 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
   if (mode === 'paired') ec.destinations = destinationsFromEnv(env, ec)
   if (!local) ec.localRoots = []
   const executor = createExecutor(ec)
-  const providers = (key?: string) =>
+  const catalogCache = new Map<string, { expiresAt: number; config: ReturnType<typeof providerConfig> }>()
+  const catalogCacheKey = (key?: string) =>
+    key ? createHash('sha256').update(key).digest('hex').slice(0, 16) : 'host'
+  const baseProviders = (key?: string) =>
     providerConfig({
       ...(pub
         ? {
@@ -157,22 +174,43 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         : env),
       ...(key ? { OPENROUTER_API_KEY: key } : {}),
     })
-  const enabled = (key?: string) =>
-    listProviders(providers(key))
+  const providers = (key?: string) => {
+    const ck = catalogCacheKey(key)
+    const hit = catalogCache.get(ck)
+    if (hit && hit.expiresAt > Date.now()) return hit.config
+    if (hit) catalogCache.delete(ck)
+    return baseProviders(key)
+  }
+  const enabledFrom = (cfg: ReturnType<typeof providerConfig>, key?: string) =>
+    listProviders(cfg)
       .filter((p) => !pub || p.id === 'openrouter')
       .map((p) => ({
         ...p,
         auth: p.id === 'openrouter' ? (key ? ('oauth' as const) : ('host' as const)) : undefined,
       }))
+  const enabled = (key?: string) => enabledFrom(providers(key), key)
   const searchKey = pub ? undefined : env.IDK_BRAVE_SEARCH_KEY
-  const info = (key?: string) => {
-    const list = enabled(key)
-    return {
-      providers: list,
-      local,
-      cloud: !!ec.cloud,
-      search: !!searchKey || list.some((p) => p.available && p.capabilities.webSearch),
+  const buildInfo = (list: ReturnType<typeof enabled>) => ({
+    providers: list,
+    local,
+    cloud: !!ec.cloud,
+    search: !!searchKey || list.some((p) => p.available && p.capabilities.webSearch),
+  })
+  const info = (key?: string) => buildInfo(enabled(key))
+  async function refreshInfo(key?: string, signal?: AbortSignal) {
+    const base = baseProviders(key)
+    if (env.IDK_DISABLE_CATALOG_DISCOVERY === '1') return buildInfo(enabledFrom(base, key))
+    const refreshed = await refreshProviderCatalog(base, signal)
+    const ck = catalogCacheKey(key)
+    if (catalogCache.size >= 32 && !catalogCache.has(ck)) {
+      const oldest = catalogCache.keys().next().value
+      if (oldest !== undefined) catalogCache.delete(oldest)
     }
+    catalogCache.set(ck, { expiresAt: Date.now() + 5 * 60_000, config: refreshed })
+    return buildInfo(enabledFrom(refreshed, key))
+  }
+  async function probeProvider(providerId: string, key?: string, signal?: AbortSignal): Promise<ProbeResult> {
+    return probe(providers(key), providerId, signal)
   }
   async function run(input: RunInput, options: RunOptions): Promise<Outcome> {
     const { user, project, uploads } = input
@@ -416,7 +454,11 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
     signal.throwIfAborted()
 
     if (p.format === 'image' && p.action !== 'discuss' && p.action !== 'propose') {
-      if (provider.capabilities.imageGeneration) {
+      const modelCanGenerateImage =
+        !!provider.capabilities.imageGeneration &&
+        (provider.modelCapabilities?.[p.route.model]?.imageGeneration ??
+          supportsImageModel(p.route.provider, p.route.model))
+      if (modelCanGenerateImage) {
         // Conservative per-image cost guard so image generation cannot bypass tight USD caps.
         const MIN_IMAGE_UNIT_COST_USD = 0.04
         if (p.limits.maxCostUsd !== undefined && p.limits.maxCostUsd < MIN_IMAGE_UNIT_COST_USD) {
@@ -424,10 +466,42 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         }
         log('선택한 실행기로 이미지 생성 요청 전송')
         const mg = material.generation
+        // Carry forward parent visual references (up to 4) and parent prompts for refine/branch/mix.
+        const parentRefImages: { data: string; mimeType: string }[] = []
+        const parentRefNotes: string[] = []
+        if (provider.capabilities.images && p.parents.length) {
+          for (const parent of p.parents) {
+            const firstPrompt = parent.media?.find((m) => m.prompt?.trim())?.prompt?.trim()
+            if (parent.title || firstPrompt) {
+              parentRefNotes.push(
+                [
+                  parent.title,
+                  firstPrompt ? `프롬프트: ${firstPrompt.slice(0, 400)}` : parent.summary.slice(0, 300),
+                ]
+                  .filter(Boolean)
+                  .join(' — '),
+              )
+            }
+            for (const m of parent.media ?? []) {
+              if (parentRefImages.length >= 4) break
+              const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([0-9a-zA-Z+/=\s]+)$/i.exec(
+                m.src.trim(),
+              )
+              if (match) {
+                parentRefImages.push({
+                  mimeType: match[1].toLowerCase(),
+                  data: match[2].replace(/\s+/g, ''),
+                })
+              }
+            }
+          }
+        }
+        const combinedImages = [...images, ...parentRefImages].slice(0, 12)
         const imagePrompt = [
           mg.goal,
           mg.change ? '수정 요청: ' + mg.change : '',
           mg.angle ? '시각 방향: ' + mg.angle : '',
+          parentRefNotes.length ? '이전 시안 참고:\n' + parentRefNotes.join('\n') : '',
           mg.pins.length
             ? '유지할 조건: ' + mg.pins.map((pin) => `${pin.label}: ${pin.value}`).join('; ')
             : '',
@@ -443,8 +517,8 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
             provider: p.route.provider,
             model: p.route.model,
             prompt: imagePrompt,
-            images: images.length ? images : undefined,
-            imageGeneration: { count: 1 },
+            images: combinedImages.length ? combinedImages : undefined,
+            imageGeneration: { count: 1, ...(p.imageSize ? { size: p.imageSize } : {}) },
           },
           { signal },
         )
@@ -629,5 +703,5 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
   async function archive(user: string, project: string, buildId: string, signal: AbortSignal) {
     return executor.archive({ owner: ownerId(user, project), buildId }, { signal })
   }
-  return { run, archive, info }
+  return { run, archive, info, refreshInfo, probeProvider }
 }

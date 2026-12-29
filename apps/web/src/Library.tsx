@@ -76,6 +76,9 @@ const filters = [
 
 const formatChips = [
   ['all', '전체'],
+  ['idea', '아이디어'],
+  ['plan', '제품 기획'],
+  ['research', '정보 조사'],
   ['prototype', '프로토타입'],
   ['document', '문서'],
   ['code', '코드'],
@@ -662,8 +665,22 @@ export default function Library() {
               })}
             </section>
           )}
-          {items.length > limit && (
-            <button type="button" className="secondary mx-auto my-6 flex" onClick={() => more((n) => n + 24)}>
+          {(items.length > limit || app.hasMoreProjects) && (
+            <button
+              type="button"
+              className="secondary mx-auto my-6 flex"
+              disabled={!!busy}
+              onClick={() => {
+                if (items.length > limit) {
+                  more((n) => n + 24)
+                } else if (app.hasMoreProjects) {
+                  act('more', async () => {
+                    await app.loadMoreProjects()
+                    more((n) => n + 24)
+                  })
+                }
+              }}
+            >
               프로젝트 더 보기
             </button>
           )}

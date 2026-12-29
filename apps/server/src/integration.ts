@@ -1,9 +1,11 @@
+import { z } from 'zod'
 import {
   RELEASE,
   VERSION,
   jobSchema,
   type Options,
   type Payload,
+  type ProbeResult,
   type RunInput,
   type Outcome,
 } from '@idk/contracts'
@@ -23,7 +25,11 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
       app.get('/api/options', async (req) => {
         const { id } = await s.requireUser(req)
         const remote = bridge.connected(id)
-        const local = runtime.info(await s.getOpenRouterKey(id))
+        const key = await s.getOpenRouterKey(id)
+        const refresh = (req.query as { refresh?: unknown } | undefined)?.refresh === '1'
+        const local = refresh
+          ? await runtime.refreshInfo(key, AbortSignal.timeout(4500)).catch(() => runtime.info(key))
+          : runtime.info(key)
         return {
           version: VERSION,
           release: RELEASE,
@@ -40,6 +46,26 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
           server: { local: local.local, cloud: local.cloud, search: local.search },
           remote: remote ? { local: remote.local, cloud: remote.cloud, search: remote.search } : undefined,
         } satisfies Options
+      })
+      const probeBodySchema = z.object({
+        provider: z.string().min(1).max(40),
+        via: z.enum(['server', 'runner']).default('server'),
+      })
+      app.post('/api/providers/probe', async (req) => {
+        const { id } = await s.requireUser(req)
+        const parsed = probeBodySchema.safeParse(req.body)
+        if (!parsed.success) throw new ApiError(400, 'BAD_PROBE', '확인할 공급자를 선택해 주세요.')
+        const { provider, via } = parsed.data
+        const signal = AbortSignal.timeout(18_000)
+        if (via === 'runner') {
+          return (await bridge.probe(id, provider, signal)) as ProbeResult
+        }
+        const key = await s.getOpenRouterKey(id)
+        try {
+          return await runtime.probeProvider(provider, key, signal)
+        } catch {
+          return { id: provider, status: 'unconfigured', available: false } satisfies ProbeResult
+        }
       })
       app.get<{ Params: { id: string } }>('/api/runs/:id/archive', async (req, reply) => {
         const { id } = await s.requireUser(req)

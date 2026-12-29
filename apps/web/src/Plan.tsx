@@ -4,6 +4,7 @@ import {
   actions,
   formats,
   strategies,
+  supportsImageModel,
   type Attachment,
   type Format,
   type Settings,
@@ -197,7 +198,14 @@ export default function Plan({
       (connectionFor(app.options, d.route)?.capabilities.webSearch ||
         (d.route.via === 'server' ? app.options.server.search : app.options.remote?.search)),
   )
-  const imageGenSupported = ds.some((d) => connectionFor(app.options, d.route)?.capabilities.imageGeneration)
+  const imageGenSupported = ds.some((d) => {
+    const conn = connectionFor(app.options, d.route)
+    if (!conn?.capabilities.imageGeneration || !d.route) return false
+    return (
+      conn.modelCapabilities?.[d.route.model]?.imageGeneration ??
+      supportsImageModel(d.route.provider, d.route.model)
+    )
+  })
   useEffect(() => {
     if (!searchReady && useSearch) setSearch(false)
   }, [searchReady, useSearch])

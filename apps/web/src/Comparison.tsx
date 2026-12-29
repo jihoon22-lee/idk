@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { createTwoFilesPatch } from 'diff'
 import {
   CodeXml,
@@ -11,15 +11,25 @@ import {
   Highlighter,
   ChevronUp,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react'
 import { type Candidate, type Artifact } from '@idk/contracts'
 import { activeRound, contentOf, titleOf, markdownFor, pin } from '@idk/engine'
 import { useApp } from './state.tsx'
 import { Modal, clean, Busy, failText, classNames } from './common.tsx'
+import { isSafeRasterDataImage } from './lib/sanitize.ts'
 import { PreviewFrame } from './Preview.tsx'
 import DocumentView from './Document.tsx'
 import { btn, scrollBehavior, ui } from './ui/primitives.tsx'
 import { computeInlineDiffParts, DiffInlineText, parseUnifiedPatchRows } from './ui/CodeDiff.tsx'
+
+const ImageView = lazy(() => import('./formats/ImageView.tsx'))
+const ImageWipeCompare = lazy(() =>
+  import('./formats/ImageView.tsx').then((m) => ({ default: m.ImageWipeCompare })),
+)
+const DiagramView = lazy(() => import('./formats/DiagramView.tsx'))
+const SlideView = lazy(() => import('./formats/SlideView.tsx'))
 
 type Version = { c: Candidate; a: Artifact; label: string; format: string }
 
@@ -414,8 +424,34 @@ export default function Comparison({
     }
   }, [a, b, attempt])
 
+  const [syncSlide, setSyncSlide] = useState(0)
+  const [wipeOpen, setWipeOpen] = useState(false)
+
+  const bothSafeImages = useMemo(() => {
+    if (!before || !after) return null
+    const leftImg = before.a.media?.find((m) => isSafeRasterDataImage(m.src))
+    const rightImg = after.a.media?.find((m) => isSafeRasterDataImage(m.src))
+    if (!leftImg || !rightImg) return null
+    return {
+      left: { label: '기준', title: before.a.title, src: leftImg.src },
+      right: { label: '비교', title: after.a.title, src: rightImg.src },
+    }
+  }, [before, after])
+
+  const maxSlides = useMemo(() => {
+    if (!before || !after) return 0
+    if (!before.a.slides?.length || !after.a.slides?.length) return 0
+    return Math.max(before.a.slides.length, after.a.slides.length)
+  }, [before, after])
+
   const render = (v: Version, side: string) => {
-    const html = v.a.files['index.html']
+    const html = v.format !== 'image' ? v.a.files['index.html'] : undefined
+    const hasMedia = Boolean(v.a.media?.length) && (v.format === 'image' || !html)
+    const hasDiagram = !html && !hasMedia && Boolean(v.a.diagram?.code.trim())
+    const hasSlides = !html && !hasMedia && !hasDiagram && Boolean(v.a.slides?.length)
+    const onPin = (p: Omit<import('@idk/contracts').Constraint, 'id'>) =>
+      app.safe(() => app.update((state) => pin(state, { ...p, candidateId: v.c.id })))
+
     return (
       <section
         key={v.c.id}
@@ -425,14 +461,28 @@ export default function Comparison({
         <strong className="flex-none truncate text-[13px] font-semibold text-ink px-3.5 py-2.5 border-b border-line bg-soft/60">
           {v.label}
         </strong>
-        {html && view === 'results' ? (
+        {view === 'results' && html ? (
           <PreviewFrame html={html} width={width} state={stage} />
+        ) : view === 'results' && hasMedia ? (
+          <Suspense fallback={<Busy />}>
+            <ImageView artifact={v.a} state={s} pin={onPin} />
+          </Suspense>
+        ) : view === 'results' && hasDiagram ? (
+          <Suspense fallback={<Busy />}>
+            <DiagramView artifact={v.a} state={s} pin={onPin} />
+          </Suspense>
+        ) : view === 'results' && hasSlides ? (
+          <Suspense fallback={<Busy />}>
+            <SlideView
+              artifact={v.a}
+              state={s}
+              pin={onPin}
+              slideIndex={maxSlides > 0 ? Math.min(syncSlide, (v.a.slides?.length ?? 1) - 1) : undefined}
+              onSlideIndex={maxSlides > 0 ? setSyncSlide : undefined}
+            />
+          </Suspense>
         ) : (
-          <DocumentView
-            artifact={v.a}
-            state={s}
-            pin={(p) => app.safe(() => app.update((state) => pin(state, { ...p, candidateId: v.c.id })))}
-          />
+          <DocumentView artifact={v.a} state={s} pin={onPin} />
         )}
       </section>
     )
@@ -537,6 +587,41 @@ export default function Comparison({
                   </select>
                 </div>
               )}
+              {view === 'results' && bothSafeImages && (
+                <button
+                  type="button"
+                  className={btn('secondary', 'sm', 'text-link border-accent-edge/70 hover:bg-accent-soft')}
+                  onClick={() => setWipeOpen(true)}
+                >
+                  <Columns2 size={14} />
+                  와이프 비교
+                </button>
+              )}
+              {view === 'results' && maxSlides > 0 && (
+                <div className="flex items-center gap-1 rounded-sm border border-line bg-soft px-2 py-1 text-xs">
+                  <button
+                    type="button"
+                    className={btn('ghost', 'sm', 'min-h-6 px-1.5 text-xs')}
+                    aria-label="비교 이전 슬라이드"
+                    disabled={syncSlide <= 0}
+                    onClick={() => setSyncSlide((n) => Math.max(0, n - 1))}
+                  >
+                    <ChevronLeft size={13} />
+                  </button>
+                  <span className="tabular-nums font-semibold text-body">
+                    {syncSlide + 1} / {maxSlides}
+                  </span>
+                  <button
+                    type="button"
+                    className={btn('ghost', 'sm', 'min-h-6 px-1.5 text-xs')}
+                    aria-label="비교 다음 슬라이드"
+                    disabled={syncSlide >= maxSlides - 1}
+                    onClick={() => setSyncSlide((n) => Math.min(maxSlides - 1, n + 1))}
+                  >
+                    <ChevronRight size={13} />
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 className={btn('primary', 'sm', 'primary max-[680px]:text-xs')}
@@ -578,6 +663,15 @@ export default function Comparison({
           </div>
         )}
       </div>
+      {wipeOpen && bothSafeImages && (
+        <Suspense fallback={<Busy />}>
+          <ImageWipeCompare
+            left={bothSafeImages.left}
+            right={bothSafeImages.right}
+            close={() => setWipeOpen(false)}
+          />
+        </Suspense>
+      )}
     </Modal>
   )
 }

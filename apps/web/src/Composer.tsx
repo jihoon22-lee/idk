@@ -65,7 +65,7 @@ export const formatIcon: Record<Format, typeof Lightbulb> = {
   slide: Presentation,
 }
 const supported =
-  'image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.pdf,.docx,.log,.xml,.ts,.tsx,.js,.jsx,.go,.py,.java,.c,.cpp,.rs,.css,.html,.sql,.yaml'
+  'image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.tsv,.xlsx,.ods,.pptx,.pdf,.docx,.log,.xml,.ts,.tsx,.js,.jsx,.go,.py,.java,.c,.cpp,.rs,.css,.html,.sql,.yaml'
 
 // Keep unsubmitted input in the originating exploration. A late attachment upload
 // closes over its original key even after navigating to another round.

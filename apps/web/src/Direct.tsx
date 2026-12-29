@@ -6,6 +6,8 @@ import {
   Images,
   Network,
   Presentation,
+  Table2,
+  Terminal,
   Plus,
   FolderOpen,
   Trash2,
@@ -13,7 +15,7 @@ import {
   Monitor,
 } from 'lucide-react'
 import { empty, now, uid } from '@idk/engine'
-import type { Artifact, Format, SlideItem, Workspace } from '@idk/contracts'
+import type { Artifact, Chart, Format, SlideItem, Workspace } from '@idk/contracts'
 import { Modal, IconButton, failText, useLeaveWarning, classNames } from './common.tsx'
 import { askConfirm } from './ConfirmDialog.tsx'
 import { useApp } from './state.tsx'
@@ -24,11 +26,60 @@ const modes = [
   ['image', '이미지', Images],
   ['diagram', '다이어그램', Network],
   ['slide', '슬라이드', Presentation],
+  ['table', '표', Table2],
+  ['code', '코드', Terminal],
 ] as const
 type Mode = (typeof modes)[number][0]
-type Field = { id: string; name: string; value: string }
+type Field = { id: string; name: string; value: string; filename?: string }
 const letter = (i: number) => String.fromCharCode(65 + i)
 const fresh = (): Field => ({ id: uid(), name: '', value: '' })
+
+function parseDelimitedTable(raw: string): Chart | undefined {
+  const text = raw
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .trim()
+  if (!text) return undefined
+  const firstLine = text.split('\n')[0] ?? ''
+  const delim = firstLine.includes('\t') && !firstLine.includes(',') ? '\t' : ','
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let inQuotes = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        cell += '"'
+        i++
+      } else if (ch === '"') {
+        inQuotes = false
+      } else {
+        cell += ch
+      }
+    } else if (ch === '"' && !cell) {
+      inQuotes = true
+    } else if (ch === delim) {
+      row.push(cell.trim().slice(0, 1000))
+      cell = ''
+    } else if (ch === '\n') {
+      row.push(cell.trim().slice(0, 1000))
+      if (row.some(Boolean)) rows.push(row)
+      row = []
+      cell = ''
+    } else {
+      cell += ch
+    }
+  }
+  row.push(cell.trim().slice(0, 1000))
+  if (row.some(Boolean)) rows.push(row)
+  if (rows.length < 2) return undefined
+  const colCount = Math.min(24, Math.max(2, Math.max(...rows.map((r) => r.length))))
+  const pad = (r: string[]) => Array.from({ length: colCount }, (_, idx) => r[idx] ?? '')
+  const columns = pad(rows[0]).map((c, idx) => c || `열 ${idx + 1}`)
+  const body = rows.slice(1, 1001).map(pad)
+  return body.length ? { columns, rows: body } : undefined
+}
 
 function parseDirectSlides(raw: string): SlideItem[] {
   const chunks = raw
@@ -68,14 +119,15 @@ function parseDirectSlides(raw: string): SlideItem[] {
 
 function workspace(mode: Mode, title: string, fields: Field[]): Workspace {
   const id = uid()
-  const candidates = fields.map(({ name, value }, i) => {
+  const candidates = fields.map(({ name, value, filename }, i) => {
     const heading = name.trim() || '시안 ' + letter(i)
     const content: Artifact = { title: heading, summary: '', markdown: '', files: {}, parts: [], sources: [] }
     if (mode === 'text') content.markdown = value
     if (mode === 'html') content.files['index.html'] = value
-    if (mode === 'image')
-      content.files['index.html'] =
-        `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>시안</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#ffffff}img{display:block;width:100%;cursor:zoom-in}img:focus-visible{outline:2px solid #6947e9}img[aria-pressed=true]{width:auto;cursor:zoom-out}</style></head><body><img src="${value}" data-idk="screenshot" alt="이미지 시안, 누르면 크기 전환" role="button" tabindex="0" aria-pressed="false"><script>const el=document.querySelector('img');el.onclick=()=>el.setAttribute('aria-pressed',String(el.getAttribute('aria-pressed')!=='true'));el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click()}}</script></body></html>`
+    if (mode === 'image') {
+      content.media = [{ src: value, alt: heading }]
+      content.summary = heading
+    }
     if (mode === 'diagram') {
       const trimmed = value.trim()
       content.diagram = {
@@ -89,10 +141,36 @@ function workspace(mode: Mode, title: string, fields: Field[]): Workspace {
       content.markdown = value
       content.summary = `슬라이드 ${slides.length}장`
     }
+    if (mode === 'table') {
+      const parsed = parseDelimitedTable(value)
+      if (!parsed) throw new Error('표 비교에는 헤더 포함 2행·2열 이상의 CSV/TSV 데이터가 필요합니다.')
+      content.table = parsed
+      content.summary = `${parsed.columns.length}열 · ${parsed.rows.length}행`
+    }
+    if (mode === 'code') {
+      const safeName = (filename || `${heading.replace(/[^a-zA-Z0-9._-]/g, '_') || 'snippet'}.ts`).slice(
+        0,
+        120,
+      )
+      content.files[safeName] = value
+      content.summary = safeName
+    }
     return { id: uid(), angle: heading, content }
   })
   const format: Format =
-    mode === 'text' ? 'document' : mode === 'diagram' ? 'diagram' : mode === 'slide' ? 'slide' : 'prototype'
+    mode === 'text'
+      ? 'document'
+      : mode === 'image'
+        ? 'image'
+        : mode === 'diagram'
+          ? 'diagram'
+          : mode === 'slide'
+            ? 'slide'
+            : mode === 'table'
+              ? 'data'
+              : mode === 'code'
+                ? 'code'
+                : 'prototype'
   return {
     ...empty(),
     active: id,
@@ -149,6 +227,8 @@ const limits: Record<Mode, number> = {
   image: 840000,
   diagram: 200_000,
   slide: 300_000,
+  table: 300_000,
+  code: 1_500_000,
 }
 const options: Record<Mode, { accept: string; detail: string }> = {
   text: {
@@ -161,7 +241,7 @@ const options: Record<Mode, { accept: string; detail: string }> = {
   },
   image: {
     accept: 'image/png,image/jpeg,image/webp',
-    detail: '10MB 이하 PNG, JPG, WebP를 탭 안에서 압축합니다. 시안을 누르면 크기가 바뀝니다.',
+    detail: '10MB 이하 PNG, JPG, WebP를 탭 안에서 압축합니다. 확대·와이프 비교를 바로 사용할 수 있습니다.',
   },
   diagram: {
     accept: '.mmd,.mermaid,.svg,image/svg+xml,text/plain',
@@ -171,13 +251,36 @@ const options: Record<Mode, { accept: string; detail: string }> = {
     accept: '.md,.txt,.markdown,text/plain,text/markdown',
     detail: '--- 구분선으로 슬라이드를 나눠 작성하거나 Markdown 파일을 선택하세요.',
   },
+  table: {
+    accept: '.csv,.tsv,text/csv,text/tab-separated-values,text/plain',
+    detail: '첫 줄이 헤더인 CSV 또는 TSV 표 데이터를 붙여 넣거나 파일을 선택하세요.',
+  },
+  code: {
+    accept: '.ts,.tsx,.js,.jsx,.py,.go,.rs,.css,.json,.sql,.yaml,.yml,.sh,.java,.c,.cpp,text/plain',
+    detail: '소스 코드를 붙여 넣거나 파일을 선택해 나란히 비교·조합하세요.',
+  },
 }
 
-function kind(file: File): Mode | undefined {
+const CODE_FILE_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|css|scss|json|sql|ya?ml|sh|java|c|cpp|h|rb|php)$/i
+
+function kind(file: File, activeMode?: Mode): Mode | undefined {
   if (/^image\/(png|jpeg|webp)$/.test(file.type)) return 'image'
   if (/\.(mmd|mermaid|svg)$/i.test(file.name) || file.type === 'image/svg+xml') return 'diagram'
+  if (/\.(csv|tsv)$/i.test(file.name) || /^text\/(?:csv|tab-separated-values)$/.test(file.type))
+    return 'table'
   if (/\.html?$/i.test(file.name) || file.type === 'text/html') return 'html'
-  if (/\.(md|markdown|txt)$/i.test(file.name) || /^text\/(plain|markdown)$/.test(file.type)) return 'text'
+  if (CODE_FILE_RE.test(file.name)) return 'code'
+  if (/\.(md|markdown|txt)$/i.test(file.name) || /^text\/(plain|markdown)$/.test(file.type)) {
+    if (
+      activeMode === 'slide' ||
+      activeMode === 'diagram' ||
+      activeMode === 'table' ||
+      activeMode === 'code'
+    ) {
+      return activeMode
+    }
+    return 'text'
+  }
 }
 
 async function read(mode: Mode, file: File) {
@@ -199,6 +302,8 @@ export default function Direct() {
     image: [fresh(), fresh()],
     diagram: [fresh(), fresh()],
     slide: [fresh(), fresh()],
+    table: [fresh(), fresh()],
+    code: [fresh(), fresh()],
   }))
   const fields = groups[mode]
   const [busy, wait] = useState(false)
@@ -222,9 +327,11 @@ export default function Direct() {
   }
   async function files(list: File[], source: 'picker' | 'paste' | 'drop') {
     if (!list.length || busy) return
-    const section = source === 'picker' ? mode : kind(list[0])
-    if (!section || list.some((file) => kind(file) !== section))
-      return warning('글, HTML, 이미지, 다이어그램, 슬라이드 중 같은 종류의 시안을 한 번에 가져오세요.')
+    const section = source === 'picker' ? mode : kind(list[0], mode)
+    if (!section || list.some((file) => kind(file, section) !== section))
+      return warning(
+        '글, HTML, 이미지, 다이어그램, 슬라이드, 표, 코드 중 같은 종류의 시안을 한 번에 가져오세요.',
+      )
     const next = [...groups[section]]
     // A deliberate file picker on a specific card is the only way to replace its draft.
     const index = source === 'picker' ? target.current : undefined
@@ -244,6 +351,7 @@ export default function Direct() {
             (source === 'paste'
               ? '시안 ' + letter(ordinal)
               : file.name.replace(/\.[^.]+$/, '').slice(0, 100)),
+          filename: source === 'paste' ? old.filename : file.name.replace(/[\\/\0]/g, '_').slice(0, 120),
           value,
         }
       }
@@ -491,7 +599,8 @@ export default function Direct() {
                 <textarea
                   className={classNames(
                     'block h-[105px] min-h-[84px] w-full min-w-0 resize-y border-0 bg-transparent px-1 pt-2.5 text-base leading-relaxed font-normal text-ink sm:text-sm min-[661px]:h-[166px] min-[661px]:min-h-[110px]',
-                    (mode === 'html' || mode === 'diagram') && 'font-mono sm:text-[13px]',
+                    (mode === 'html' || mode === 'diagram' || mode === 'code' || mode === 'table') &&
+                      'font-mono sm:text-[13px]',
                   )}
                   disabled={busy}
                   aria-label={letter(i) + ' 내용'}
@@ -503,7 +612,11 @@ export default function Direct() {
                         ? 'flowchart TD\n  A[시작] --> B[비교]'
                         : mode === 'slide'
                           ? '# 첫 슬라이드\n요약\n\n---\n\n## 두 번째 슬라이드\n- 핵심 포인트'
-                          : letter(i) + ' 시안을 입력하세요.'
+                          : mode === 'table'
+                            ? '항목,속도,비용\n시안 A,90,10\n시안 B,80,15'
+                            : mode === 'code'
+                              ? 'export function example() {\n  return true\n}'
+                              : letter(i) + ' 시안을 입력하세요.'
                   }
                   value={value}
                   onChange={(e) => item(i, { value: e.target.value })}

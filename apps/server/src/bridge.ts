@@ -42,7 +42,18 @@ const hello = z.object({
         kind: z.enum(['api', 'harness']),
         available: z.boolean(),
         capabilities: z.record(z.string(), z.boolean()),
-        pricing: z.record(z.string(), z.object({ input: z.number(), output: z.number() })).optional(),
+        modelCapabilities: z.record(z.string(), z.record(z.string(), z.boolean())).optional(),
+        pricing: z
+          .record(
+            z.string(),
+            z.object({
+              input: z.number(),
+              output: z.number(),
+              cachedInput: z.number().nonnegative().optional(),
+              source: z.enum(['env', 'catalog', 'builtin']).optional(),
+            }),
+          )
+          .optional(),
       }),
     )
     .max(40),
@@ -266,5 +277,9 @@ export class Bridge {
     )
     if (typeof result !== 'string') throw new Error('압축 파일을 만들 수 없습니다.')
     return Buffer.from(result, 'base64')
+  }
+  async probe(user: string, provider: string, signal?: AbortSignal) {
+    const sig = signal ? AbortSignal.any([signal, AbortSignal.timeout(18_000)]) : AbortSignal.timeout(18_000)
+    return await this.request(user, { type: 'probe', provider }, sig, () => {})
   }
 }

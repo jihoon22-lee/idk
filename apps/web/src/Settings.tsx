@@ -20,6 +20,7 @@ import {
   type Connection,
   type Attachment,
   type ExtendedCapability,
+  type ProbeResult,
 } from '@idk/contracts'
 import { Brand, Modal, Pill, IconButton, Empty, selectDefault, failText } from './common.tsx'
 import { askConfirm, askPrompt } from './ConfirmDialog.tsx'
@@ -40,7 +41,17 @@ const pricingSourceBadgeLabels = {
   builtin: '기본 기준표',
 } as const
 
+const probeStatusLabel: Record<ProbeResult['status'], { text: string; cls: string }> = {
+  handshake: { text: '연결 확인됨', cls: 'succeeded' },
+  configured: { text: '키·엔드포인트 설정됨', cls: 'succeeded' },
+  unconfigured: { text: '미설정', cls: '' },
+  error: { text: '연결 오류', cls: 'failed' },
+}
+
 function ListProvider({ p }: { p: Connection }) {
+  const [probing, setProbing] = useState(false)
+  const [probeResult, setProbeResult] = useState<ProbeResult | null>(null)
+  const [probeError, setProbeError] = useState('')
   const labels = {
     images: '이미지',
     files: '파일',
@@ -59,6 +70,22 @@ function ListProvider({ p }: { p: Connection }) {
         Object.values(p.pricing!).some((entry) => entry?.source === src),
       )
     : []
+
+  async function runProbe() {
+    if (probing) return
+    setProbing(true)
+    setProbeError('')
+    try {
+      const res = await api.probeProvider(p.id, p.via)
+      setProbeResult(res)
+    } catch (err) {
+      setProbeError(failText(err))
+      setProbeResult(null)
+    } finally {
+      setProbing(false)
+    }
+  }
+
   return (
     <div className="provider flex min-w-0 items-center gap-3 border-b border-line pb-3 text-sm break-words">
       <Cpu size={18} className="text-muted shrink-0" />
@@ -97,8 +124,31 @@ function ListProvider({ p }: { p: Connection }) {
             ))}
           </div>
         )}
+        {probeResult && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+            <Pill className={probeStatusLabel[probeResult.status].cls}>
+              {probeStatusLabel[probeResult.status].text}
+              {probeResult.version ? ` v${probeResult.version}` : ''}
+            </Pill>
+            {probeResult.detail && <span className="text-muted">{probeResult.detail}</span>}
+          </div>
+        )}
+        {probeError && <p className="mt-1 text-xs font-medium text-error">{probeError}</p>}
       </div>
-      <Pill className={p.available ? 'succeeded' : ''}>{p.available ? '설정됨' : '미연결'}</Pill>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {p.available && (
+          <button
+            type="button"
+            className="ghost small"
+            disabled={probing}
+            title="프롬프트 전송 없이 연결 상태만 확인 (무과금)"
+            onClick={() => void runProbe()}
+          >
+            {probing ? '확인 중…' : '연결 테스트'}
+          </button>
+        )}
+        <Pill className={p.available ? 'succeeded' : ''}>{p.available ? '설정됨' : '미연결'}</Pill>
+      </div>
     </div>
   )
 }
@@ -115,6 +165,8 @@ export default function SettingsModal() {
   const [pair, setPair] = useState<{ token: string; origin: string }>()
   const [pref, setPref] = useState('')
   const [files, setFiles] = useState<Attachment[]>([])
+  const [filesCursor, setFilesCursor] = useState<string | undefined>(undefined)
+  const [loadingMoreFiles, setLoadingMoreFiles] = useState(false)
   const [waiting, setWaiting] = useState(false)
   const active = app.options.providers.filter((p) => p.available)
 
@@ -141,7 +193,11 @@ export default function SettingsModal() {
 
   useEffect(() => {
     if (tab !== '파일') return
-    app.safe(async () => setFiles((await api.api<{ uploads: Attachment[] }>('uploads')).uploads))
+    app.safe(async () => {
+      const res = await api.uploadsPage()
+      setFiles(res.uploads)
+      setFilesCursor(res.nextCursor)
+    })
   }, [tab])
   async function savePrefs(items: string[]) {
     const saved = await api.api<{ items: string[] }>('preferences', 'PUT', { items })
@@ -198,7 +254,7 @@ export default function SettingsModal() {
                 app.safe(async () => {
                   setWaiting(true)
                   try {
-                    const opts = await app.connections()
+                    const opts = await app.connections(true)
                     const refreshed = selectDefault(local, opts)
                     setLocal(refreshed)
                     if (!settingsDirty) setBaseline(refreshed)
@@ -529,6 +585,30 @@ export default function SettingsModal() {
               </IconButton>
             </div>
           ))}
+          {filesCursor && (
+            <button
+              type="button"
+              className="secondary small mx-auto mt-3 flex"
+              disabled={loadingMoreFiles}
+              onClick={() =>
+                app.safe(async () => {
+                  setLoadingMoreFiles(true)
+                  try {
+                    const next = await api.uploadsPage(filesCursor)
+                    setFiles((prev) => {
+                      const seen = new Set(prev.map((f) => f.id))
+                      return [...prev, ...next.uploads.filter((f) => !seen.has(f.id))]
+                    })
+                    setFilesCursor(next.nextCursor)
+                  } finally {
+                    setLoadingMoreFiles(false)
+                  }
+                })
+              }
+            >
+              {loadingMoreFiles ? '불러오는 중…' : '파일 더 보기'}
+            </button>
+          )}
         </div>
       )}
       <div className="mt-5 flex items-center justify-between gap-2 border-t border-line pt-4 text-sm font-semibold text-ink">

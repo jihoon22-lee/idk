@@ -38,6 +38,7 @@ export type {
   Part,
   Payload,
   PinStatus,
+  ProbeResult,
   Project,
   ProjectInfo,
   ProjectMatch,
@@ -112,6 +113,24 @@ export type Action = keyof typeof actions
 
 export const ticketOf = (run: Job) => String(run.payload.ticket ?? '')
 export const isActive = (run: Pick<Job, 'status'>) => run.status === 'queued' || run.status === 'running'
+
+/** Model-level detection for native image generation endpoints (shared across engine, providers, and web UI). */
+export function supportsImageModel(providerId: string, model: string): boolean {
+  const m = model.trim().toLowerCase()
+  if (!m) return false
+  if (providerId === 'openai') {
+    return /^(?:gpt-image|dall-e|chatgpt-image)/i.test(m)
+  }
+  if (providerId === 'gemini') {
+    return /(?:imagen|image)/i.test(m)
+  }
+  if (providerId === 'openrouter') {
+    return /(?:gpt-image|dall-e|imagen|flux|stable-diffusion|stabilityai|black-forest-labs|ideogram|recraft|seedream|-image\b|\/image)/i.test(
+      m,
+    )
+  }
+  return false
+}
 
 /** The enqueue transaction and client projection must advance the same immutable candidate. */
 export function bindExecution(state: Workspace, request: ExecutionRequest): Workspace | undefined {

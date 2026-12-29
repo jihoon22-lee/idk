@@ -324,7 +324,7 @@ function SlideEditorModal({
               <label className="flex flex-col gap-1 text-xs font-semibold text-ink">
                 본문 (Markdown)
                 <textarea
-                  rows={7}
+                  rows={6}
                   maxLength={20_000}
                   readOnly={!onSave}
                   className={ui.input + ' font-mono text-[13px] font-normal leading-relaxed resize-y'}
@@ -332,6 +332,58 @@ function SlideEditorModal({
                   onChange={(e) => patchCurrent({ body: e.target.value })}
                 />
               </label>
+              <div className="flex flex-col gap-1.5 text-xs font-semibold text-ink">
+                <div className="flex items-center justify-between gap-2">
+                  <span>시각 자료 (이미지 업로드 또는 SVG 마크업)</span>
+                  <div className="flex items-center gap-1.5">
+                    {onSave && (
+                      <label className={btn('secondary', 'sm', 'min-h-7 cursor-pointer px-2 text-[11px]')}>
+                        이미지 파일
+                        <input
+                          type="file"
+                          hidden
+                          accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0]
+                            e.target.value = ''
+                            if (!file) return
+                            if (file.size > 1_200_000) return
+                            if (file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)) {
+                              void file
+                                .text()
+                                .then((svg) => patchCurrent({ visual: svg.trim() || undefined }))
+                              return
+                            }
+                            const reader = new FileReader()
+                            reader.onload = () => {
+                              if (typeof reader.result === 'string') patchCurrent({ visual: reader.result })
+                            }
+                            reader.readAsDataURL(file)
+                          }}
+                        />
+                      </label>
+                    )}
+                    {onSave && current.visual && (
+                      <button
+                        type="button"
+                        className={btn('ghost', 'sm', 'min-h-7 px-2 text-[11px] text-error')}
+                        onClick={() => patchCurrent({ visual: undefined })}
+                      >
+                        제거
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <textarea
+                  rows={2}
+                  maxLength={1_500_000}
+                  readOnly={!onSave}
+                  placeholder="<svg viewBox='0 0 200 100'>...</svg> 또는 이미지 파일 선택"
+                  className={ui.input + ' font-mono text-xs font-normal leading-relaxed resize-y'}
+                  value={current.visual ?? ''}
+                  onChange={(e) => patchCurrent({ visual: e.target.value.trim() || undefined })}
+                />
+              </div>
               <label className="flex flex-col gap-1 text-xs font-semibold text-ink">
                 발표자 노트
                 <textarea

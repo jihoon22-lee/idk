@@ -82,6 +82,14 @@ function mapMaterial(g: Generation, files: Files, transform: (value: string) => 
               })),
             }
           : {}),
+        ...(p.diagram
+          ? {
+              diagram: {
+                ...p.diagram,
+                code: transform(p.diagram.code),
+              },
+            }
+          : {}),
         ...(p.slides
           ? {
               slides: p.slides.map((s) => ({
@@ -135,6 +143,9 @@ function visitMaterial(g: Generation, files: Files, visit: (value: string) => vo
         visit(m.src)
         visit(m.alt)
       }
+    }
+    if (p.diagram) {
+      visit(p.diagram.code)
     }
     if (p.slides) {
       for (const s of p.slides) {
@@ -246,6 +257,14 @@ export function prepareMaterial(
               src: recover(m.src, maxFile),
               alt: recover(m.alt, maxMarkdown),
             })),
+          }
+        : {}),
+      ...(a.diagram
+        ? {
+            diagram: {
+              ...a.diagram,
+              code: recover(a.diagram.code, maxFile),
+            },
           }
         : {}),
       ...(a.slides
@@ -632,6 +651,11 @@ function sentenceCheck(g: Generation, a: Artifact) {
     )
       return true
     if (a.parts.some((part) => hasSentence(part.value, phrase))) return true
+    if (
+      a.diagram?.code &&
+      (normalizeWhitespace(a.diagram.code).includes(phrase) || hasSentence(a.diagram.code, phrase))
+    )
+      return true
     if (a.slides?.some((slide) => hasSentence(slide.title, phrase) || hasSentence(slide.body, phrase)))
       return true
     return false
@@ -659,7 +683,12 @@ export function ensurePins(
     if (p.label === '문장') {
       if (sentence(p.value, p.candidateId)) {
         pinStatuses[index] = { id: p.id, label: p.label, status: 'verified' }
-      } else if (g.format === 'code' || g.format === 'prototype') {
+      } else if (
+        g.format === 'code' ||
+        g.format === 'prototype' ||
+        g.format === 'diagram' ||
+        g.format === 'image'
+      ) {
         warnings.add('출력 형식이 달라 고정한 문장을 확인할 수 없습니다. 결과를 직접 확인하세요.')
         pinStatuses[index] = {
           id: p.id,

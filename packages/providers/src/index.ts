@@ -16,7 +16,13 @@ import {
   type ProviderId,
 } from './types.ts'
 
-export { capabilitiesFor, clearConfigCache, configFromEnv, listProviders } from './config.ts'
+export {
+  capabilitiesFor,
+  clearConfigCache,
+  configFromEnv,
+  listProviders,
+  supportsImageGeneration,
+} from './config.ts'
 export { PRICING_UPDATED_AT, builtinPricing } from './pricing.ts'
 export { clearCatalogCache, discoverCatalog, refreshProviderCatalog, type CatalogResult } from './catalog.ts'
 export { sanitizeGeminiSchema } from './http.ts'

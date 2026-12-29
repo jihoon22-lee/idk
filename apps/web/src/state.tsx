@@ -65,6 +65,7 @@ export function useWorkbench() {
   const [options, setOptions] = useState<Options>(noOptions)
   const [preferences, setPreferences] = useState<string[]>([])
   const [projects, setProjects] = useState<ProjectInfo[]>([])
+  const [projectsNextCursor, setProjectsNextCursor] = useState<string | undefined>(undefined)
   const [locals, setLocals] = useState<Project[]>([])
   const localRef = useRef(new Map<string, Project>())
   const [project, setProject] = useState<Project>()
@@ -182,10 +183,21 @@ export function useWorkbench() {
   const refreshProjects = useCallback(async () => {
     const res = await api.list()
     setProjects(res.projects)
+    setProjectsNextCursor(res.nextCursor)
   }, [])
 
-  const connections = useCallback(async () => {
-    const result = await api.options()
+  const loadMoreProjects = useCallback(async () => {
+    if (!projectsNextCursor) return
+    const res = await api.list(projectsNextCursor)
+    setProjects((prev) => {
+      const seen = new Set(prev.map((p) => p.id))
+      return [...prev, ...res.projects.filter((p) => !seen.has(p.id))]
+    })
+    setProjectsNextCursor(res.nextCursor)
+  }, [projectsNextCursor])
+
+  const connections = useCallback(async (refresh = false) => {
+    const result = await api.options(refresh)
     knownConnections.current = result
     setOptions(result)
     setSettings((s) => selectDefault(s, result))
@@ -1303,6 +1315,8 @@ export function useWorkbench() {
       signOut,
       connections,
       refreshProjects,
+      hasMoreProjects: !!projectsNextCursor,
+      loadMoreProjects,
       fileProject,
       purgeProject,
       removeProject,
@@ -1376,6 +1390,8 @@ export function useWorkbench() {
       signOut,
       connections,
       refreshProjects,
+      projectsNextCursor,
+      loadMoreProjects,
       fileProject,
       purgeProject,
       removeProject,

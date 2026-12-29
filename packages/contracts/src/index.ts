@@ -16,6 +16,7 @@ export {
   ticketOf,
   isActive,
   bindExecution,
+  supportsImageModel,
   type Format,
   type Strategy,
   type Action,
@@ -61,10 +62,18 @@ export type Connection = {
   available: boolean
   models: string[]
   capabilities: Record<CoreCapability, boolean> & Partial<Record<ExtendedCapability, boolean>>
+  modelCapabilities?: Record<string, Partial<Record<Capability, boolean>>>
   pricing?: Record<
     string,
     { input: number; output: number; cachedInput?: number; source?: 'env' | 'catalog' | 'builtin' }
   >
+}
+export type ProbeResult = {
+  id: string
+  available: boolean
+  version?: string
+  status: 'unconfigured' | 'configured' | 'handshake' | 'error'
+  detail?: string
 }
 export interface Options {
   release?: string
@@ -323,6 +332,9 @@ export type Checkpoint = {
   revision: number
   kind: 'manual' | 'recovery' | 'automatic'
   rounds: number
+  candidates?: number
+  pins?: number
+  decisions?: number
 }
 export type ProjectMatch = {
   id: string
@@ -553,6 +565,10 @@ export const jobSchema = z.discriminatedUnion('kind', [
       .max(6),
     urls: z.array(z.url({ protocol: /^https$/ }).max(2048)).max(6),
     search: z.boolean(),
+    imageSize: z
+      .string()
+      .regex(/^\d{2,4}x\d{2,4}$/)
+      .optional(),
     projectFiles: z.object({ source, paths, digest: id }).optional(),
     sourceConsent: z.boolean().optional(),
   }),

@@ -321,7 +321,7 @@ export default function Usage() {
     const ctrl = new AbortController()
     wait(true)
     warn('')
-    void api<UsageReport>('usage', 'GET', undefined, ctrl.signal)
+    void api<UsageReport>(`usage?period=${period}`, 'GET', undefined, ctrl.signal)
       .then((v) => {
         if (!ctrl.signal.aborted) set(v)
       })
@@ -332,7 +332,7 @@ export default function Usage() {
         if (!ctrl.signal.aborted) wait(false)
       })
     return () => ctrl.abort()
-  }, [changes])
+  }, [changes, period])
 
   const breakdowns = useMemo(
     () =>
@@ -426,6 +426,7 @@ export default function Usage() {
           </strong>
           <span className="ml-auto text-xs font-normal min-[581px]:ml-0">
             입력 {num(sum('input'))} · 출력 {num(sum('output'))}
+            {sum('cachedInput') > 0 ? ` · 캐시 ${num(sum('cachedInput'))}` : ''}
           </span>
         </div>
         <div className={statCardCls}>

@@ -1,6 +1,7 @@
 import { accessSync, constants, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { delimiter, isAbsolute, join } from 'node:path'
+import { supportsImageModel } from '@idk/contracts'
 import { builtinPricing } from './pricing.ts'
 import {
   ids,
@@ -339,16 +340,27 @@ export function capabilitiesFor(id: ProviderId): Capabilities {
   }
 }
 
+export function supportsImageGeneration(providerId: string, model: string): boolean {
+  return supportsImageModel(providerId, model)
+}
+
 export function listProviders(config: ProviderConfig): ProviderInfo[] {
   return ids.map((id) => {
     const connection = config.connections[id]
+    const caps = capabilitiesFor(id)
+    const models = [...(connection?.models ?? [])]
+    const modelCapabilities: Record<string, Partial<Capabilities>> | undefined =
+      caps.imageGeneration && models.length
+        ? Object.fromEntries(models.map((m) => [m, { imageGeneration: supportsImageGeneration(id, m) }]))
+        : undefined
     return {
       id,
       name: names[id],
       kind: id in apis ? 'api' : 'harness',
       available: !!connection,
-      models: [...(connection?.models ?? [])],
-      capabilities: capabilitiesFor(id),
+      models,
+      capabilities: caps,
+      ...(modelCapabilities ? { modelCapabilities } : {}),
       ...(connection?.pricing ? { pricing: connection.pricing } : {}),
     }
   })

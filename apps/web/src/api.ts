@@ -6,12 +6,15 @@ import {
   ticketOf,
   type Job,
   type Project,
+  type ProbeResult,
   type Session,
   type ProjectInfo,
+  type ProjectMatch,
   type Payload,
   type Options,
   type Attachment,
   type StreamDelta,
+  type Via,
 } from '@idk/contracts/lite'
 import { versionedPayload } from '@idk/engine/lite'
 let identity: string | undefined
@@ -56,9 +59,27 @@ export async function api<T>(path: string, method = 'GET', data?: unknown, signa
 export const session = () => api<Session>('session')
 export const authenticate = (action: 'login' | 'register', email: string, password: string) =>
   api<Session>('auth/' + action, 'POST', { email, password })
-export const list = () => api<{ projects: ProjectInfo[] }>('projects?bucket=all')
+export const list = (cursor?: string, limit = 100) => {
+  const params = new URLSearchParams({ bucket: 'all', limit: String(limit) })
+  if (cursor) params.set('cursor', cursor)
+  return api<{ projects: ProjectInfo[]; nextCursor?: string }>('projects?' + params.toString())
+}
+export const findPage = (q: string, cursor?: string, signal?: AbortSignal) =>
+  api<{ items: ProjectMatch[]; more: boolean; nextCursor?: string }>(
+    'find',
+    'POST',
+    cursor ? { q, cursor } : { q },
+    signal,
+  )
+export const uploadsPage = (cursor?: string, limit = 100) => {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (cursor) params.set('cursor', cursor)
+  return api<{ uploads: Attachment[]; nextCursor?: string }>('uploads?' + params.toString())
+}
 export const preferences = () => api<{ items: string[] }>('preferences')
-export const options = () => api<Options>('options')
+export const options = (refresh = false) => api<Options>(refresh ? 'options?refresh=1' : 'options')
+export const probeProvider = (provider: string, via: Via) =>
+  api<ProbeResult>('providers/probe', 'POST', { provider, via })
 export const get = (id: string) => api<Project>('projects/' + encodeURIComponent(id))
 export async function create(title: string, state: Project['state']): Promise<Project> {
   const creationReceipt = crypto.randomUUID()

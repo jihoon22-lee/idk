@@ -46,7 +46,11 @@ const organization = z.union([
 ])
 const meta = `id,title,starred,bucket,overview AS info,revision::integer,updated_at AS "updatedAt"`
 const shape = `${meta},state`
-const checkpointMeta = `id,name,kind,rounds,revision::integer,created_at AS "createdAt"`
+const checkpointMeta = `id,name,kind,rounds,revision::integer,created_at AS "createdAt",
+  (SELECT coalesce(sum(jsonb_array_length(coalesce(r->'candidates','[]'::jsonb))),0)::int
+   FROM jsonb_array_elements(coalesce(state->'rounds','[]'::jsonb)) r) AS candidates,
+  jsonb_array_length(coalesce(state->'pins','[]'::jsonb))::int AS pins,
+  jsonb_array_length(coalesce(state->'decisions','[]'::jsonb))::int AS decisions`
 const checkpointName = z.string().trim().min(1).max(90)
 const checkpointParams = z.object({ id: z.uuid(), point: z.uuid() })
 const cursorTimestamp = z

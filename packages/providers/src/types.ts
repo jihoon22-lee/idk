@@ -37,6 +37,7 @@ export interface ProviderInfo {
   available: boolean
   models: string[]
   capabilities: Capabilities
+  modelCapabilities?: Record<string, Partial<Capabilities>>
   pricing?: Pricing
 }
 

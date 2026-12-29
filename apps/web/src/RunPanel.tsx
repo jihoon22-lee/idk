@@ -16,6 +16,7 @@ import { useApp } from './state.tsx'
 import type { StreamPreview } from './state/types.ts'
 import { Busy, classNames, Empty, Pill, StatusBadge, relative, statusNames } from './common.tsx'
 import { btn, ui } from './ui/primitives.tsx'
+import { PinStatusBadge } from './workspace/PinStatusBadge.tsx'
 
 const kinds = {
   generate: '후보 생성',
@@ -285,11 +286,16 @@ export function RunPanel({
                     {new Date(job.updatedAt).toLocaleString('ko-KR')}
                   </small>
                   {u && (
-                    <p className="m-0 text-xs text-body">
-                      입력 {u.input ?? '미확인'} · 출력 {u.output ?? '미확인'} ·{' '}
+                    <p className="m-0 text-xs text-body tabular-nums">
+                      입력 {u.input ?? '미확인'} · 출력 {u.output ?? '미확인'}
+                      {u.cachedInput ? ` · 캐시 ${u.cachedInput.toLocaleString('ko-KR')}` : ''}
+                      {u.reasoningTokens ? ` · 추론 ${u.reasoningTokens.toLocaleString('ko-KR')}` : ''} ·{' '}
                       {u.costUsd === undefined ? '비용 미확인' : '$' + u.costUsd}
                     </p>
                   )}
+                  {job.result?.pinStatuses?.length ? (
+                    <PinStatusBadge statuses={job.result.pinStatuses} />
+                  ) : null}
                   {job.result?.build?.checks.map((c, i) => (
                     <div className="flex items-center gap-2 text-xs text-body" key={i}>
                       <Pill className={c.status}>{c.status}</Pill>
