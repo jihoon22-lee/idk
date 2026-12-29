@@ -3,8 +3,12 @@ export { applyEdits, editsBetween, allowedKey, type Edit } from './delta.ts'
 import { z } from 'zod'
 
 // A release can change without requiring a new runner wire protocol.
-export const RELEASE = '0.1.0'
+export const RELEASE = '0.2.0'
 export const VERSION = 1 as const
+export const WIRE_VERSION = VERSION
+export const STATE_VERSION = 1 as const
+export const PORTABLE_VERSION = 1 as const
+export const PORTABLE_V2 = 2 as const
 export const formats = {
   idea: '아이디어',
   plan: '제품 기획',
@@ -14,6 +18,9 @@ export const formats = {
   decision: '비교·결정',
   data: '데이터',
   code: '개발',
+  image: '이미지',
+  diagram: '다이어그램',
+  slide: '슬라이드',
 } as const
 export type Format = keyof typeof formats
 export const strategies = {
@@ -57,7 +64,7 @@ export type Source = { kind: 'local' | 'github'; ref: string }
 export type Via = 'server' | 'runner'
 export type Role = 'planner' | 'designer' | 'developer' | 'reviewer'
 export type Route = { via: Via; provider: string; model: string; reasoning?: string; auth?: 'oauth' | 'host' }
-export type Capability =
+export type CoreCapability =
   | 'images'
   | 'files'
   | 'tools'
@@ -68,6 +75,8 @@ export type Capability =
   | 'cost'
   | 'reasoning'
   | 'tokenLimit'
+export type ExtendedCapability = 'structuredOutput' | 'promptCaching' | 'webSearch' | 'imageGeneration'
+export type Capability = CoreCapability | ExtendedCapability
 export type Connection = {
   id: string
   via: Via
@@ -76,8 +85,11 @@ export type Connection = {
   kind: 'api' | 'harness'
   available: boolean
   models: string[]
-  capabilities: Record<Capability, boolean>
-  pricing?: Record<string, { input: number; output: number }>
+  capabilities: Record<CoreCapability, boolean> & Partial<Record<ExtendedCapability, boolean>>
+  pricing?: Record<
+    string,
+    { input: number; output: number; cachedInput?: number; source?: 'env' | 'catalog' | 'builtin' }
+  >
 }
 export interface Options {
   release?: string
@@ -99,6 +111,32 @@ export type Constraint = {
 }
 export type Part = { label: string; value: string }
 export type Chart = { columns: string[]; rows: string[][]; weights?: number[] }
+export type MediaAsset = {
+  src: string
+  alt: string
+  width?: number
+  height?: number
+  prompt?: string
+}
+export type DiagramData = {
+  kind: 'mermaid' | 'svg'
+  code: string
+}
+export type SlideLayout = 'cover' | 'content' | 'two-column' | 'quote' | 'metric' | 'image'
+export type SlideItem = {
+  id: string
+  title: string
+  body: string
+  notes?: string
+  layout?: SlideLayout
+  visual?: string
+}
+export type PinStatus = {
+  id: string
+  label: string
+  status: 'verified' | 'repaired' | 'unverified' | 'violated'
+  detail?: string
+}
 export type Artifact = {
   proposal?: Proposal
   title: string
@@ -110,8 +148,18 @@ export type Artifact = {
   table?: Chart
   assumption?: string
   checks?: { selector: string; text?: string }[]
+  media?: MediaAsset[]
+  diagram?: DiagramData
+  slides?: SlideItem[]
 }
-export type Usage = { input?: number; output?: number; costUsd?: number }
+export type Usage = {
+  input?: number
+  output?: number
+  costUsd?: number
+  cachedInput?: number
+  reasoningTokens?: number
+  durationMs?: number
+}
 export type Check = { name: string; status: 'passed' | 'failed' | 'unknown' | 'skipped'; detail?: string }
 export type Inspect = { paths: string[]; truncated: boolean; digest: string }
 export const channelSchema = z.enum(['git', 'site'])
@@ -121,10 +169,16 @@ export const publicationTarget = z.object({
   seal: z.string().regex(/^[0-9a-f]{64}$/),
 })
 export const publicationSchema = z.object({
-  git: publicationTarget.extend({ paths: z.array(z.string().min(1).max(500)).min(1).max(4096) }).optional(),
+  git: publicationTarget
+    .extend({
+      paths: z.array(z.string().min(1).max(500)).min(1).max(4096),
+      parented: z.boolean().optional(),
+    })
+    .optional(),
   site: publicationTarget.extend({ name: z.url({ protocol: /^https$/ }).max(800) }).optional(),
 })
 export type Publication = z.infer<typeof publicationSchema>
+export type A11yViolationSummary = { id: string; impact: string; help: string; count: number }
 export type Build = {
   publication?: Publication
   buildId: string
@@ -137,7 +191,12 @@ export type Build = {
   sourceDigest?: string
   previewTruncated?: boolean
   error?: string
+  screenshots?: { desktop?: string; mobile?: string }
+  consoleErrors?: string[]
+  brokenImages?: string[]
+  a11yViolations?: A11yViolationSummary[]
 }
+export type StreamDelta = { text?: string; reasoning?: string }
 export type Outcome = {
   usage?: Usage
   artifact?: Artifact
@@ -147,6 +206,7 @@ export type Outcome = {
   applied?: { applied: string[]; digest: string }
   sourceDigest?: string
   warnings?: string[]
+  pinStatuses?: PinStatus[]
   model?: string
 }
 export type Job = {
@@ -183,8 +243,19 @@ export type Candidate = {
 }
 export type Exchange = { question: string; at: string; ticket: string; parents: string[] }
 export type PairChoice = 'left' | 'right' | 'both' | 'neither' | 'skip'
-export type PairResponse = { choice: PairChoice; note: string }
-export type PairReview = { ids: string[]; answers: PairResponse[] }
+export type PairResponse = {
+  choice: PairChoice
+  note: string
+  leftId?: string
+  rightId?: string
+  criterion?: string
+}
+export type PairReview = {
+  ids: string[]
+  answers: PairResponse[]
+  criteria?: string[]
+  adaptive?: boolean
+}
 export type FollowUp = { note: string; items: { id: string; label: string; done: boolean }[] }
 export type Round = {
   nextAlternative?: number
@@ -296,7 +367,8 @@ export type Session = {
 export const ticketOf = (run: Job) => String(run.payload.ticket ?? '')
 export const isActive = (run: Pick<Job, 'status'>) => run.status === 'queued' || run.status === 'running'
 const id = z.string().min(1).max(100)
-const safePath = z
+export const safeTextSchema = z.string().refine((s) => !s.includes('\0') && s.isWellFormed())
+export const safePathSchema = z
   .string()
   .min(1)
   .max(500)
@@ -304,12 +376,63 @@ const safePath = z
     (p) =>
       !p.startsWith('/') &&
       !p.includes('\\') &&
+      !/^[a-zA-Z]:/.test(p) &&
       !/[\0\r\n]/.test(p) &&
+      p.isWellFormed() &&
       !p
         .split('/')
         .some((f) => !f || ['.', '..', '.git', '__proto__', 'prototype', 'constructor'].includes(f)),
   )
-const files = z.record(safePath, z.string().max(1_500_000)).refine((v) => Object.keys(v).length <= 180)
+const safePath = safePathSchema
+const files = z.record(safePath, safeTextSchema.max(1_500_000)).refine((v) => Object.keys(v).length <= 180)
+export const citationSchema = z.object({
+  url: z.url({ protocol: /^https$/ }).max(2048),
+  title: safeTextSchema.max(500),
+  quote: safeTextSchema.max(1200).optional(),
+})
+export const tableSchema = z
+  .object({
+    columns: z.array(safeTextSchema.max(1000)).min(2).max(24),
+    rows: z
+      .array(z.array(safeTextSchema.max(1000)).max(24))
+      .min(1)
+      .max(1000),
+    weights: z.array(z.number().nonnegative()).max(23).optional(),
+  })
+  .refine((t) => t.rows.every((row) => row.length === t.columns.length))
+export const mediaAssetSchema = z.object({
+  src: safeTextSchema.max(2_000_000),
+  alt: safeTextSchema.max(500),
+  width: z.number().int().positive().max(16384).optional(),
+  height: z.number().int().positive().max(16384).optional(),
+  prompt: safeTextSchema.max(4000).optional(),
+})
+export const diagramSchema = z.object({
+  kind: z.enum(['mermaid', 'svg']),
+  code: safeTextSchema.max(200_000),
+})
+export const slideSchema = z.object({
+  id: safeTextSchema.min(1).max(100),
+  title: safeTextSchema.max(300),
+  body: safeTextSchema.max(20_000),
+  notes: safeTextSchema.max(10_000).optional(),
+  layout: z.enum(['cover', 'content', 'two-column', 'quote', 'metric', 'image']).optional(),
+  visual: safeTextSchema.max(1_500_000).optional(),
+})
+export const pinStatusSchema = z.object({
+  id,
+  label: safeTextSchema.max(160),
+  status: z.enum(['verified', 'repaired', 'unverified', 'violated']),
+  detail: safeTextSchema.max(400).optional(),
+})
+export const usageSchema = z.object({
+  input: z.number().int().nonnegative().optional(),
+  output: z.number().int().nonnegative().optional(),
+  costUsd: z.number().nonnegative().optional(),
+  cachedInput: z.number().int().nonnegative().optional(),
+  reasoningTokens: z.number().int().nonnegative().optional(),
+  durationMs: z.number().int().nonnegative().optional(),
+})
 const source = z.object({ kind: z.enum(['local', 'github']), ref: z.string().trim().min(1).max(2048) })
 const route = z.object({
   provider: id,
@@ -318,12 +441,44 @@ const route = z.object({
   reasoning: z.string().max(26).optional(),
   auth: z.enum(['oauth', 'host']).optional(),
 })
-const part = z.object({ label: z.string().max(160), value: z.string().max(16000) })
-const element = z.object({ selector: z.string().max(1200), html: z.string().max(30000), file: safePath })
+const part = z.object({ label: safeTextSchema.max(160), value: safeTextSchema.max(16000) })
+const element = z.object({
+  selector: safeTextSchema.max(1200),
+  html: safeTextSchema.max(30000),
+  file: safePath,
+})
 const pin = part.extend({ id, candidateId: id.optional(), element: element.optional() })
-export { files as artifactFilesSchema, pin as constraintSchema }
+const check = z.object({ selector: safeTextSchema.max(500), text: safeTextSchema.max(200).optional() })
+export const artifactSchema = z
+  .object({
+    title: safeTextSchema.max(300),
+    summary: safeTextSchema.max(12000),
+    markdown: safeTextSchema.max(300000),
+    assumption: safeTextSchema.max(12000).optional(),
+    proposal: proposalSchema.optional(),
+    files,
+    parts: z.array(part).max(120),
+    sources: z.array(citationSchema).max(60),
+    table: tableSchema.optional(),
+    checks: z.array(check).max(24).optional(),
+    media: z.array(mediaAssetSchema).max(12).optional(),
+    diagram: diagramSchema.optional(),
+    slides: z.array(slideSchema).max(60).optional(),
+  })
+  .refine(
+    (a) =>
+      !!(
+        a.summary.trim() ||
+        a.markdown.trim() ||
+        Object.keys(a.files).length ||
+        a.table ||
+        a.media?.length ||
+        a.diagram?.code.trim() ||
+        a.slides?.length
+      ),
+  )
+export { files as artifactFilesSchema, pin as constraintSchema, part as partSchema, check as checkSchema }
 const paths = z.array(safePath).max(180)
-const check = z.object({ selector: z.string().max(500), text: z.string().max(200).optional() })
 const args = z.array(z.string().max(1024)).min(1).max(48)
 const common = z.object({
   version: z.literal(VERSION),
@@ -364,6 +519,7 @@ export const jobSchema = z.discriminatedUnion('kind', [
       runId: z.uuid(),
       seal: publicationTarget.shape.seal,
       confirmed: z.literal(true),
+      gitMode: z.enum(['orphan', 'parented']).optional(),
     })
     .strict(),
   common.extend({ kind: z.literal('apply'), binding, buildId: id, paths: paths.optional() }),
@@ -414,23 +570,11 @@ export const jobSchema = z.discriminatedUnion('kind', [
           summary: z.string().max(12000),
           markdown: z.string().max(300000),
           files,
-          table: z
-            .object({
-              columns: z.array(z.string().max(1000)).min(2).max(24),
-              rows: z.array(z.array(z.string().max(1000)).max(24)).max(1000),
-              weights: z.array(z.number().nonnegative()).max(23).optional(),
-            })
-            .optional(),
-          sources: z
-            .array(
-              z.object({
-                url: z.url({ protocol: /^https$/ }).max(2048),
-                title: z.string().max(500),
-                quote: z.string().max(1200).optional(),
-              }),
-            )
-            .max(30)
-            .optional(),
+          table: tableSchema.optional(),
+          sources: z.array(citationSchema).max(60).optional(),
+          media: z.array(mediaAssetSchema).max(12).optional(),
+          diagram: diagramSchema.optional(),
+          slides: z.array(slideSchema).max(60).optional(),
         }),
       )
       .max(6),

@@ -1,7 +1,7 @@
 import { acp, ompArgs } from './acp.ts'
 import { claude, claudeArgs, codex, codexArgs, pi, piArgs } from './chat-harnesses.ts'
 import { withChild } from './child.ts'
-import { capabilitiesFor } from './config.ts'
+import { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_TTFB_TIMEOUT_MS, capabilitiesFor } from './config.ts'
 import { generateHttp } from './http.ts'
 import { openCode } from './opencode.ts'
 import { ProviderError, type Connection, type Input } from './protocol.ts'
@@ -15,8 +15,11 @@ import {
   type ProviderId,
 } from './types.ts'
 
-export { configFromEnv, listProviders } from './config.ts'
-export { ProviderError } from './protocol.ts'
+export { capabilitiesFor, configFromEnv, listProviders } from './config.ts'
+export { PRICING_UPDATED_AT, builtinPricing } from './pricing.ts'
+export { clearCatalogCache, discoverCatalog, refreshProviderCatalog, type CatalogResult } from './catalog.ts'
+export { sanitizeGeminiSchema } from './http.ts'
+export { ProviderError, httpError, parseRetryAfter, type ProviderErrorCode } from './protocol.ts'
 export type * from './types.ts'
 
 function resolve(config: ProviderConfig, provider: string) {
@@ -33,9 +36,39 @@ function validate(id: ProviderId, connection: Connection, input: GenerationReque
   if (
     typeof input.prompt !== 'string' ||
     !input.prompt.trim() ||
-    (input.system !== undefined && typeof input.system !== 'string')
+    (input.system !== undefined && typeof input.system !== 'string') ||
+    (input.cachePrefix !== undefined && typeof input.cachePrefix !== 'string') ||
+    (input.cacheKey !== undefined &&
+      (typeof input.cacheKey !== 'string' ||
+        input.cacheKey.length > 256 ||
+        /[\x00-\x1f]/.test(input.cacheKey)))
   )
     throw new ProviderError('invalid')
+  const cachePrefix = input.cachePrefix?.trim() ? input.cachePrefix : undefined
+  const cacheKey = input.cacheKey?.trim() || undefined
+  let schema: GenerationRequest['schema']
+  let schemaBytes = 0
+  if (input.schema !== undefined) {
+    if (
+      !input.schema ||
+      typeof input.schema !== 'object' ||
+      Array.isArray(input.schema) ||
+      typeof input.schema.name !== 'string' ||
+      !input.schema.name ||
+      input.schema.name.length > 128 ||
+      !/^[a-zA-Z0-9_-]+$/.test(input.schema.name) ||
+      !input.schema.schema ||
+      typeof input.schema.schema !== 'object' ||
+      Array.isArray(input.schema.schema)
+    )
+      throw new ProviderError('invalid')
+    try {
+      schemaBytes = Buffer.byteLength(JSON.stringify(input.schema))
+    } catch {
+      throw new ProviderError('invalid')
+    }
+    schema = { name: input.schema.name, schema: input.schema.schema }
+  }
   if (input.maxTokens !== undefined && !capabilitiesFor(id).tokenLimit) throw new ProviderError('unsupported')
   if (
     input.maxTokens !== undefined &&
@@ -52,7 +85,33 @@ function validate(id: ProviderId, connection: Connection, input: GenerationReque
   if (input.images && (!Array.isArray(input.images) || input.images.length > 12))
     throw new ProviderError('invalid')
   if (input.images?.length && !caps.images) throw new ProviderError('unsupported')
-  let size = Buffer.byteLength(input.prompt) + Buffer.byteLength(input.system ?? '')
+  if (input.webSearch !== undefined && typeof input.webSearch !== 'boolean')
+    throw new ProviderError('invalid')
+  if (input.webSearch === true && !caps.webSearch) throw new ProviderError('unsupported')
+  let imageGeneration: GenerationRequest['imageGeneration']
+  if (input.imageGeneration !== undefined) {
+    if (
+      !input.imageGeneration ||
+      typeof input.imageGeneration !== 'object' ||
+      Array.isArray(input.imageGeneration)
+    )
+      throw new ProviderError('invalid')
+    if (!caps.imageGeneration) throw new ProviderError('unsupported')
+    const { size, count } = input.imageGeneration
+    if (size !== undefined && (typeof size !== 'string' || !/^\d{2,4}x\d{2,4}$/.test(size)))
+      throw new ProviderError('invalid')
+    if (count !== undefined && (!Number.isSafeInteger(count) || count < 1 || count > 4))
+      throw new ProviderError('invalid')
+    imageGeneration = {
+      ...(size !== undefined ? { size } : {}),
+      ...(count !== undefined ? { count } : {}),
+    }
+  }
+  let size =
+    Buffer.byteLength(input.prompt) +
+    Buffer.byteLength(input.system ?? '') +
+    Buffer.byteLength(cachePrefix ?? '') +
+    schemaBytes
   const images = input.images?.map((img) => {
     if (
       !img ||
@@ -74,6 +133,11 @@ function validate(id: ProviderId, connection: Connection, input: GenerationReque
     prompt: input.prompt,
     system: input.system,
     maxTokens: input.maxTokens,
+    ...(cachePrefix ? { cachePrefix } : {}),
+    ...(cacheKey ? { cacheKey } : {}),
+    ...(schema ? { schema } : {}),
+    ...(input.webSearch ? { webSearch: true } : {}),
+    ...(imageGeneration ? { imageGeneration } : {}),
   }
 }
 
@@ -120,12 +184,35 @@ export async function generate(
   const { id, connection } = resolve(config, input.provider)
   const req = validate(id, connection, input)
   const timeout = AbortSignal.timeout(config.timeoutMs)
-  const opts = { ...options, signal: AbortSignal.any([timeout, options.signal]) }
+  const onReasoningDelta =
+    options.onReasoningDelta && input.onReasoningDelta && options.onReasoningDelta !== input.onReasoningDelta
+      ? (text: string) => {
+          options.onReasoningDelta?.(text)
+          input.onReasoningDelta?.(text)
+        }
+      : (options.onReasoningDelta ?? input.onReasoningDelta)
+  const opts: GenerationOptions = {
+    ...options,
+    ...(onReasoningDelta ? { onReasoningDelta } : {}),
+    signal: AbortSignal.any([timeout, options.signal]),
+  }
+  const ttfbTimeoutMs = Math.min(
+    config.timeoutMs,
+    Number.isSafeInteger(config.ttfbTimeoutMs) && config.ttfbTimeoutMs! > 0
+      ? config.ttfbTimeoutMs!
+      : DEFAULT_TTFB_TIMEOUT_MS,
+  )
+  const idleTimeoutMs = Math.min(
+    config.timeoutMs,
+    Number.isSafeInteger(config.idleTimeoutMs) && config.idleTimeoutMs! > 0
+      ? config.idleTimeoutMs!
+      : DEFAULT_IDLE_TIMEOUT_MS,
+  )
   try {
     opts.signal.throwIfAborted()
     const result = connection.binary
       ? await native(id, connection, opts, req)
-      : await generateHttp(connection, req, opts)
+      : await generateHttp(connection, req, opts, { ttfbTimeoutMs, idleTimeoutMs })
     opts.signal.throwIfAborted()
     if ('text' in result) return result
     throw new ProviderError('incomplete')

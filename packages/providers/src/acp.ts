@@ -1,3 +1,4 @@
+import { RELEASE } from '@idk/contracts'
 import type { ProcessChannel } from './child.ts'
 import type { GenerationOptions } from './types.ts'
 import { ProviderError, Result, obj, rows, nativePrompt, type Input, type ObjectMap } from './protocol.ts'
@@ -36,7 +37,7 @@ export async function acp(p: ProcessChannel, opts: GenerationOptions, req?: Inpu
   send(1, 'initialize', {
     protocolVersion: 1,
     clientCapabilities: {},
-    clientInfo: { name: 'idk', version: '0.1.0' },
+    clientInfo: { name: 'idk', version: RELEASE },
   })
   for await (const message of p.messages()) {
     const { method, id } = message
@@ -88,11 +89,15 @@ export async function acp(p: ProcessChannel, opts: GenerationOptions, req?: Inpu
       if (update.sessionUpdate === 'agent_message_chunk' && obj(update.content).type === 'text') {
         result.append(obj(update.content).text)
       }
+      if (update.sessionUpdate === 'agent_thought_chunk' && obj(update.content).type === 'text') {
+        result.reasoning(obj(update.content).text)
+      }
       if (update.sessionUpdate === 'usage_update') {
         const cost = obj(update.cost)
         if (cost.currency === 'USD') result.counts(undefined, undefined, cost.amount)
       }
     } else if (req && sid && id === 4) {
+      if (value.stopReason === 'max_tokens') throw new ProviderError('truncated')
       if (value.stopReason !== 'end_turn') throw new ProviderError('incomplete')
       const usage = obj(value.usage)
       result.counts(usage.inputTokens, usage.outputTokens)

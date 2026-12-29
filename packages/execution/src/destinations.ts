@@ -100,6 +100,7 @@ export function publicationFor(
       name: gitTargetName(git),
       seal: sealFor('git', git, build.buildId, zipHash),
       paths: [...tree.keys()].sort(),
+      parented: true,
     }
   }
   if (site && build.preview && !build.previewTruncated && browsers && passed('preview')) {

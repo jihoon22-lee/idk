@@ -108,7 +108,7 @@ test('library finds a specific candidate, files projects and restores trash on m
   await expect(entry).toHaveCount(0)
   await button(p, '보관함').click()
   await expect(entry).toBeVisible()
-  await p.keyboard.press('Control+p')
+  await p.keyboard.press('Control+k')
   const box = p.getByRole('combobox', { name: '내 작업 검색' })
   await box.fill('나의 하루 일정')
   await p.getByRole('option').filter({ hasText: markedTitle }).first().click()

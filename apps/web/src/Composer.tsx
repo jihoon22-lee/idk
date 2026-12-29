@@ -18,7 +18,11 @@ import {
   Scale,
   ChartNoAxesCombined,
   CodeXml,
+  Image as ImageIcon,
+  Network,
+  Presentation,
   LoaderCircle,
+  MessageCircle,
 } from 'lucide-react'
 import {
   formats,
@@ -30,7 +34,8 @@ import {
 } from '@idk/contracts'
 import { activeRound, forgets, suggestFormat } from '@idk/engine'
 import { useApp } from './state.tsx'
-import { clean, Modal, Menu, routeName, selectDefault } from './common.tsx'
+import { clean, classNames, Modal, Menu, routeName, selectDefault } from './common.tsx'
+import Recovery from './Recovery.tsx'
 import * as api from './api.ts'
 const Plan = lazy(() => import('./Plan.tsx'))
 
@@ -41,7 +46,12 @@ export type Request = {
   parentIds?: string[]
   proposal?: Proposal
 }
-export const formatIcon = {
+type PendingUpload = {
+  tempId: string
+  name: string
+  previewUrl?: string
+}
+export const formatIcon: Record<Format, typeof Lightbulb> = {
   idea: Lightbulb,
   plan: FileText,
   prototype: LayoutTemplate,
@@ -50,9 +60,13 @@ export const formatIcon = {
   decision: Scale,
   data: ChartNoAxesCombined,
   code: CodeXml,
+  image: ImageIcon,
+  diagram: Network,
+  slide: Presentation,
 }
 const supported =
   'image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.pdf,.docx,.log,.xml,.ts,.tsx,.js,.jsx,.go,.py,.java,.c,.cpp,.rs,.css,.html,.sql,.yaml'
+
 // Keep unsubmitted input in the originating exploration. A late attachment upload
 // closes over its original key even after navigating to another round.
 function useRoundField<T>(key: string, initial: T) {
@@ -69,6 +83,7 @@ function useRoundField<T>(key: string, initial: T) {
   }
   return [get(values), set] as const
 }
+
 export default function Composer({
   nested = false,
   request,
@@ -97,6 +112,9 @@ export default function Composer({
   const [kind, setKind] = useRoundField<Format | undefined>(scope, undefined)
   const KindIcon = kind ? formatIcon[kind] : Compass
   const [files, setFiles] = useRoundField<Attachment[]>(scope, [])
+  const [pendingUploads, setPendingUploads] = useRoundField<PendingUpload[]>(scope, [])
+  const [thumbs, setThumbs] = useState<Record<string, string>>({})
+  const thumbUrlsRef = useRef(new Set<string>())
   const [urls, setUrls] = useRoundField<string[]>(scope, [])
   const [urlForm, editUrl] = useState(false)
   const [url, setUrl] = useRoundField(scope, '')
@@ -107,6 +125,38 @@ export default function Composer({
   const input = useRef<HTMLInputElement>(null)
   const area = useRef<HTMLTextAreaElement>(null)
   const [drop, dropping] = useState(false)
+
+  useEffect(() => {
+    const urlsSet = thumbUrlsRef.current
+    return () => {
+      for (const u of urlsSet) URL.revokeObjectURL(u)
+      urlsSet.clear()
+    }
+  }, [])
+
+  useEffect(() => {
+    const el = area.current
+    if (!el) return
+    const minHeight = nested ? 78 : 92
+    const maxHeight = 240
+    el.style.height = 'auto'
+    const next = Math.min(maxHeight, Math.max(minHeight, el.scrollHeight))
+    el.style.height = next + 'px'
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden'
+  }, [value, nested])
+
+  function revokeThumb(id: string) {
+    setThumbs((prev) => {
+      const url = prev[id]
+      if (!url) return prev
+      URL.revokeObjectURL(url)
+      thumbUrlsRef.current.delete(url)
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }
+
   useEffect(() => {
     if (request) {
       showPlan(request)
@@ -117,6 +167,7 @@ export default function Composer({
       area.current?.focus()
       setKind(undefined)
       setFiles([])
+      setPendingUploads([])
       setUrls([])
       custom(undefined)
       showPlan(undefined)
@@ -130,7 +181,7 @@ export default function Composer({
       return
     }
     if (
-      files.length + items.length > 10 ||
+      files.length + pendingUploads.length + items.length > 10 ||
       files.reduce((sum, f) => sum + f.size, 0) + items.reduce((sum, f) => sum + f.size, 0) >
         12 * 1024 * 1024 ||
       items.some((f) => f.size > 6 * 1024 * 1024)
@@ -142,8 +193,25 @@ export default function Composer({
       spin(true)
       try {
         for (const f of items) {
-          const u = await api.upload(f)
-          setFiles((old) => [...old, u])
+          const tempId = crypto.randomUUID()
+          const previewUrl = f.type.startsWith('image/') ? URL.createObjectURL(f) : undefined
+          if (previewUrl) thumbUrlsRef.current.add(previewUrl)
+          setPendingUploads((old) => [...old, { tempId, name: f.name, previewUrl }])
+          try {
+            const u = await api.upload(f)
+            if (previewUrl) {
+              setThumbs((prev) => ({ ...prev, [u.id]: previewUrl }))
+            }
+            setFiles((old) => [...old, u])
+          } catch (err) {
+            if (previewUrl) {
+              URL.revokeObjectURL(previewUrl)
+              thumbUrlsRef.current.delete(previewUrl)
+            }
+            throw err
+          } finally {
+            setPendingUploads((old) => old.filter((p) => p.tempId !== tempId))
+          }
         }
       } finally {
         spin(false)
@@ -164,6 +232,19 @@ export default function Composer({
       text: value.trim() || '첨부한 자료를 분석하고 새로운 방향을 제안해 줘.',
     })
   }
+  function submitDiscuss() {
+    if (uploading || !nested || !current) return
+    if (!value.trim()) {
+      area.current?.focus()
+      return
+    }
+    showPlan({
+      action: 'discuss',
+      parentIds: !state?.selection.length && focus ? [focus] : undefined,
+      format: 'document',
+      text: value.trim(),
+    })
+  }
   const formatsMenu = Object.entries(formats).map(([k, label]) => {
     const Icon = formatIcon[k as Format]
     return { label, icon: <Icon size={15} />, selected: k === kind, run: () => setKind(k as Format) }
@@ -171,7 +252,7 @@ export default function Composer({
   return (
     <>
       <div
-        className={'composer ' + (nested ? 'mini ' : '') + (drop ? 'dropping' : '')}
+        className={classNames('composer', nested && 'mini', drop && 'dropping')}
         onDragOver={(e) => {
           e.preventDefault()
           dropping(true)
@@ -183,23 +264,57 @@ export default function Composer({
           addFiles(Array.from(e.dataTransfer.files))
         }}
       >
-        {(files.length > 0 || urls.length > 0 || uploading) && (
+        {(files.length > 0 || pendingUploads.length > 0 || urls.length > 0 || uploading) && (
           <div className="attachment-strip">
-            {files.map((f) => (
-              <button key={f.id} onClick={() => setFiles((old) => old.filter((v) => v.id !== f.id))}>
-                <Paperclip size={13} />
-                {clean(f.name, 23)}
-                <X size={13} />
-              </button>
+            {files.map((f) => {
+              const thumb = thumbs[f.id]
+              return (
+                <button
+                  type="button"
+                  key={f.id}
+                  onClick={() => {
+                    revokeThumb(f.id)
+                    setFiles((old) => old.filter((v) => v.id !== f.id))
+                  }}
+                >
+                  {thumb ? (
+                    <img
+                      src={thumb}
+                      alt=""
+                      className="h-5 w-5 shrink-0 rounded-[4px] border border-edge object-cover"
+                    />
+                  ) : (
+                    <Paperclip size={13} />
+                  )}
+                  {clean(f.name, 23)}
+                  <X size={13} />
+                </button>
+              )
+            })}
+            {pendingUploads.map((p) => (
+              <span
+                key={p.tempId}
+                className="inline-flex items-center gap-1.5 rounded-[7px] bg-soft px-2 py-1 text-xs font-medium text-muted border border-line"
+              >
+                {p.previewUrl ? (
+                  <img
+                    src={p.previewUrl}
+                    alt=""
+                    className="h-5 w-5 shrink-0 rounded-[4px] border border-edge object-cover opacity-75"
+                  />
+                ) : null}
+                <LoaderCircle size={13} className="spin text-accent" />
+                {clean(p.name, 20)}
+              </span>
             ))}
             {urls.map((u) => (
-              <button key={u} onClick={() => setUrls((old) => old.filter((v) => v !== u))}>
+              <button type="button" key={u} onClick={() => setUrls((old) => old.filter((v) => v !== u))}>
                 <Link2 size={13} />
                 {new URL(u).hostname}
                 <X size={13} />
               </button>
             ))}
-            {uploading && <LoaderCircle size={17} className="spin" />}
+            {uploading && !pendingUploads.length && <LoaderCircle size={17} className="spin text-accent" />}
           </div>
         )}
         <textarea
@@ -226,8 +341,15 @@ export default function Composer({
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              submit()
+              if (e.altKey && nested && current && !dialogue) {
+                e.preventDefault()
+                submitDiscuss()
+                return
+              }
+              if (!e.altKey && !e.ctrlKey && !e.metaKey) {
+                e.preventDefault()
+                submit()
+              }
             }
           }}
         />
@@ -247,7 +369,7 @@ export default function Composer({
           <Menu
             trigger={
               <button className="add-attach" aria-label="자료 추가" type="button">
-                <Plus size={20} />
+                <Plus size={19} />
               </button>
             }
             options={[
@@ -314,6 +436,19 @@ export default function Composer({
               {clean(routeName(prefs.route, app.options), 26)}
             </button>
           )}
+          {nested && current && !dialogue && (
+            <button
+              type="button"
+              className="tool-btn shrink-0 px-2 text-xs text-muted hover:text-link"
+              aria-label="대화 질문하기"
+              title="결과에 대해 바로 질문하기 (Alt+Enter)"
+              disabled={uploading || !value.trim()}
+              onClick={submitDiscuss}
+            >
+              <MessageCircle size={14} />
+              <span className="max-[340px]:hidden">대화</span>
+            </button>
+          )}
           <button
             className="go"
             type="button"
@@ -322,7 +457,7 @@ export default function Composer({
             disabled={uploading}
             onClick={submit}
           >
-            <ArrowUp size={22} />
+            <ArrowUp size={21} />
           </button>
         </div>
       </div>
@@ -356,32 +491,38 @@ export default function Composer({
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />
-            <button className="primary">URL 추가</button>
+            <button type="submit" className="primary">
+              URL 추가
+            </button>
           </form>
         </Modal>
       )}
       {plan && (
-        <Suspense fallback={<span role="status">탐색 계획을 여는 중…</span>}>
-          <Plan
-            request={plan}
-            state={state}
-            settings={prefs}
-            files={forgets(plan.action) ? [] : files}
-            urls={forgets(plan.action) ? [] : urls}
-            close={() => showPlan(undefined)}
-            onStarted={() => {
-              if (!nested || plan !== request) {
-                set('')
-                setKind(undefined)
-                setFiles([])
-                setUrls([])
-                custom(undefined)
-              }
-              showPlan(undefined)
-              if (plan.action !== 'discuss') onStarted?.()
-            }}
-          />
-        </Suspense>
+        <Recovery overlay onClose={() => showPlan(undefined)}>
+          <Suspense fallback={<span role="status">탐색 계획을 여는 중…</span>}>
+            <Plan
+              request={plan}
+              state={state}
+              settings={prefs}
+              files={forgets(plan.action) ? [] : files}
+              urls={forgets(plan.action) ? [] : urls}
+              close={() => showPlan(undefined)}
+              onStarted={() => {
+                if (!nested || plan !== request) {
+                  for (const f of files) revokeThumb(f.id)
+                  set('')
+                  setKind(undefined)
+                  setFiles([])
+                  setPendingUploads([])
+                  setUrls([])
+                  custom(undefined)
+                }
+                showPlan(undefined)
+                if (plan.action !== 'discuss') onStarted?.()
+              }}
+            />
+          </Suspense>
+        </Recovery>
       )}
     </>
   )

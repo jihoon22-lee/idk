@@ -58,7 +58,9 @@ async function collect(key, depth = 0) {
       clipped = true
       return
     }
-    for (const ref of refs) if (ref.d === -1 && ref.n) links.push(ref.n)
+    for (const ref of refs) {
+      if (ref.n && (ref.d === -1 || /^(?:\.\.?\/|\/)/.test(ref.n))) links.push(ref.n)
+    }
   }
   const source = result.toString('utf8')
   if (isJs) scripts(source)

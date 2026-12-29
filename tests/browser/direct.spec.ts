@@ -46,7 +46,7 @@ test('direct text drafts stay inside this tab until an explicit account save', a
   await button(p, '2번 선택').click()
   await button(p, '선택 적용').click()
   await expect(button(p, '선택됨')).toHaveCount(1)
-  await p.keyboard.press('Control+k')
+  await p.keyboard.press('Alt+n')
   await expect(p.locator('main.home')).toBeVisible()
   await p.locator('.recent-link').filter({ hasText: '첫 방문 환영 문구' }).click()
   await expect(button(p, '선택됨')).toHaveCount(1)
@@ -99,8 +99,8 @@ test('HTML comparison allows local interaction and keeps resources inside the pr
   await expect.poll(() => blocked).toEqual(['csp', 'csp'])
   expect(requests).toEqual([])
   await p.locator('.crumb-title').click()
-  p.once('dialog', (d) => d.accept())
   await p.getByRole('menuitem', { name: '임시 비교 닫기' }).click()
+  await button(p.getByRole('dialog', { name: '임시 비교 닫기' }), '임시 비교 지우기').click()
   await expect(button(p, '직접 비교')).toBeVisible()
   await expect(p.locator('.recent-link .local-indicator')).toHaveCount(0)
 })
@@ -179,8 +179,8 @@ test('discard can be cancelled in a document editor and the preserved version ca
   await button(p.locator('.candidate').first(), '문서 편집').click()
   const body = modal(p).getByLabel('본문 · Markdown')
   await body.fill('수정한 글을 지킵니다.')
-  p.once('dialog', async (dialog) => dialog.dismiss())
   await p.keyboard.press('Escape')
+  await button(p.getByRole('dialog', { name: '문서 편집 닫기' }), '취소').click()
   await expect(body).toHaveValue('수정한 글을 지킵니다.')
   await button(modal(p), '새 버전으로 저장').click()
   await expect(p.locator('.paper')).toContainText('수정한 글을 지킵니다.')
@@ -204,11 +204,11 @@ test('file drops and pasted screenshots fill matching drafts without uploads or 
   async function drop(names: string[]) {
     await content.evaluate((el, names) => {
       const data = new DataTransfer()
-      names.forEach((name) =>
+      names.forEach((name) => {
         data.items.add(
           new File([name + ' 원고'], name, { type: name.endsWith('.html') ? 'text/html' : 'text/plain' }),
-        ),
-      )
+        )
+      })
       for (const type of ['dragover', 'drop']) {
         const handled = !el.dispatchEvent(
           new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }),
@@ -318,8 +318,8 @@ test('a guest mixes paragraphs, keeps the pinned wording and sees both originals
   await dialog.getByLabel('본문 · Markdown').fill('고정한 첫 문장을 지움')
   await button(dialog, '새 버전으로 저장').click()
   await expect(dialog.getByRole('alert')).toContainText(phrase)
-  p.once('dialog', (d) => d.accept())
   await button(dialog, '닫기').click()
+  await button(p.getByRole('dialog', { name: '문서 편집 닫기' }), '저장하지 않고 닫기').click()
   await p.setViewportSize({ width: 1366, height: 900 })
   await button(p, '탐색 지도').click()
   await expect(p.locator('.react-flow__node')).toHaveCount(3)
@@ -351,8 +351,8 @@ test('edited guest examples survive navigation within one tab until explicitly c
   await item.click()
   await expect(p.locator('.paper')).toContainText(sample)
   await p.locator('.crumb-title').click()
-  p.once('dialog', (d) => d.accept())
   await p.getByRole('menuitem', { name: '임시 비교 닫기' }).click()
+  await button(p.getByRole('dialog', { name: '임시 비교 닫기' }), '임시 비교 지우기').click()
   await expect(p.locator('main.home')).toBeVisible()
   await expect(item).toHaveCount(0)
   await p.evaluate(() => {

@@ -1,11 +1,14 @@
 {
   "name": "@idk/providers",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./oauth": "./src/oauth.ts"
+  },
+  "dependencies": {
+    "@idk/contracts": "workspace:*"
   },
   "files": [
     "src"

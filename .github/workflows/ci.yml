@@ -39,9 +39,17 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
       - name: Install the locked workspace
         run: |
           npm install --global pnpm@9.15.9 --no-fund --no-audit
+          pnpm config set store-dir ~/.local/share/pnpm/store
           pnpm install --frozen-lockfile
       - name: Check source and deployment definitions
         run: |
@@ -51,6 +59,8 @@ jobs:
           IDK_ORIGIN=https://idk.example.test IDK_SECRET=ci-validation-example-value-only-0000 docker compose -f compose.yaml -f compose.public.yaml config --quiet
           pnpm release:check
           pnpm format:check
+          pnpm lint:check
+          pnpm typecheck:scripts
           pnpm build
       - name: Test the engine, APIs, PostgreSQL queue, clients, and paired runner
         run: pnpm test
@@ -64,6 +74,14 @@ jobs:
         run: pnpm test:browser
       - name: Check public accounts through local HTTPS
         run: pnpm test:public
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-chromium-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Package this commit and exercise the isolated runner archive
         run: |
           # Packaging must work with no pnpm registry metadata after the frozen install.
@@ -72,3 +90,59 @@ jobs:
           version=$(node -p "require('./package.json').version")
           tar -xzf "dist/idk-runner-$version-linux-x64.tar.gz" -C "$bundle"
           IDK_TEST_RUNNER_DIR="$bundle/idk-runner" node --import tsx --test tests/runner/paired.test.ts
+
+  cross-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, webkit]
+    env:
+      IDK_TEST_DATABASE_URL: postgresql://idk_ci:idk_test_only@127.0.0.1:5432/postgres
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2
+        env:
+          POSTGRES_USER: idk_ci
+          POSTGRES_PASSWORD: idk_test_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U idk_ci -d postgres"
+          --health-interval 5s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
+      - name: Install the locked workspace
+        run: |
+          npm install --global pnpm@9.15.9 --no-fund --no-audit
+          pnpm config set store-dir ~/.local/share/pnpm/store
+          pnpm install --frozen-lockfile
+      - name: Build production web bundle
+        run: pnpm --filter @idk/web build
+      - name: Install ${{ matrix.browser }} test browser
+        run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+      - name: Run core smoke suite in ${{ matrix.browser }}
+        run: pnpm exec playwright test --browser=${{ matrix.browser }} --grep 'primary controls stay|mobile candidates|a guest mixes|portable project files'
+      - name: Upload ${{ matrix.browser }} failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-${{ matrix.browser }}-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

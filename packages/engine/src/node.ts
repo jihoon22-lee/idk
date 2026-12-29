@@ -1,5 +1,5 @@
 import { jobSchema } from '@idk/contracts'
-import type { Citation, Generation, Outcome, RunInput } from '@idk/contracts'
+import type { Artifact, Citation, Generation, Outcome, RunInput, StreamDelta } from '@idk/contracts'
 import { configFromEnv as providerConfig, generate, listProviders } from '@idk/providers'
 import {
   configFromEnv as executionConfig,
@@ -8,17 +8,24 @@ import {
   publishBuild,
   type PublishApproval,
 } from '@idk/execution'
+import { estimateImageTokens, estimateTextTokens } from './index.ts'
 import { readAttachment, search, site } from './material.ts'
-import { createPrompt, readOutput, repeatedDirection } from './prompt.ts'
+import { artifactJsonSchema, createPrompt, readOutput, repeatedDirection } from './prompt.ts'
 import { ensurePins, prepareMaterial } from './preservation.ts'
 import { createHash } from 'node:crypto'
 
-type RunOptions = {
+export type RunOptions = {
   approvePublish?: PublishApproval
   signal: AbortSignal
   log: (line: string) => void
+  onStream?: (delta: StreamDelta) => void
   openRouterKey?: string
   userPrices?: Record<string, { input: number; output: number }>
+}
+
+export const MAX_OUTPUT_TOKENS = 32_768
+export function defaultOutputTokens(format: Generation['format']): number {
+  return format === 'code' || format === 'prototype' ? 16_384 : 8_192
 }
 export function ownerId(owner: string, project: string) {
   return createHash('sha256')
@@ -41,13 +48,28 @@ export function validateIsolation(g: Generation) {
       g.conversation?.length)
   )
     throw new Error('새 탐색에 이전 맥락이 포함됐습니다.')
+  if (g.action === 'reset' && g.pins.length) throw new Error('새 탐색에 이전 맥락이 포함됐습니다.')
   if (g.action !== 'discuss' && g.conversation?.length) throw new Error('대화는 질문에만 포함됩니다.')
   if (g.action === 'other' && g.parents.length) throw new Error('새 방향에 기존 결과가 포함됐습니다.')
   if (g.projectFiles && (!g.sourceConsent || g.projectFiles.paths.length === 0))
     throw new Error('소스 전송 범위를 먼저 검토하세요.')
 }
-function quoteEstimate(inputBytes: number, outputTokens: number, price?: { input: number; output: number }) {
-  return price ? (price.input * inputBytes + price.output * outputTokens) / 1e6 : undefined
+
+export function mergeParentCodeFiles(
+  parents: Generation['parents'],
+  generated: Record<string, string>,
+  deletePaths: string[] = [],
+): Record<string, string> {
+  const merged: Record<string, string> = Object.create(null)
+  for (const parent of parents) {
+    for (const [path, value] of Object.entries(parent.files)) merged[path] = value
+  }
+  for (const path of deletePaths) delete merged[path]
+  for (const [path, value] of Object.entries(generated)) merged[path] = value
+  return merged
+}
+function quoteEstimate(inputTokens: number, outputTokens: number, price?: { input: number; output: number }) {
+  return price ? (price.input * inputTokens + price.output * outputTokens) / 1e6 : undefined
 }
 
 export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal' | 'paired') {
@@ -75,7 +97,15 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         auth: p.id === 'openrouter' ? (key ? ('oauth' as const) : ('host' as const)) : undefined,
       }))
   const searchKey = pub ? undefined : env.IDK_BRAVE_SEARCH_KEY
-  const info = (key?: string) => ({ providers: enabled(key), local, cloud: !!ec.cloud, search: !!searchKey })
+  const info = (key?: string) => {
+    const list = enabled(key)
+    return {
+      providers: list,
+      local,
+      cloud: !!ec.cloud,
+      search: !!searchKey || list.some((p) => p.available && p.capabilities.webSearch),
+    }
+  }
   async function run(input: RunInput, options: RunOptions): Promise<Outcome> {
     const { user, project, uploads } = input
     const p = jobSchema.parse(input.payload)
@@ -88,7 +118,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         throw new Error('개인 실행기에서 게시를 확인해 주세요.')
       const published = await publishBuild(
         ec,
-        { owner, buildId: p.buildId, channel: p.channel, seal: p.seal },
+        { owner, buildId: p.buildId, channel: p.channel, seal: p.seal, gitMode: p.gitMode },
         options.approvePublish,
         ex,
       )
@@ -146,9 +176,18 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         images.push({ mimeType: f.mimeType, data: f.data })
       } else {
         const doc = await readAttachment(f)
-        documents.push(doc)
+        documents.push({
+          name: doc.name,
+          text: doc.text,
+          coverage: doc.coverage,
+          ...(doc.scanned ? { scanned: 'true' } : {}),
+        })
         if (doc.coverage === '부분 발췌')
           warnings.push(doc.name + ' 문서는 길이 제한으로 앞부분만 참고했습니다.')
+        if (doc.scanned)
+          warnings.push(
+            doc.name + ' 문서는 스캔된 PDF로 보입니다. 페이지를 이미지로 첨부하거나 비전 모델을 권장합니다.',
+          )
       }
     }
     const projectFiles: Record<string, string> = Object.create(null)
@@ -165,34 +204,47 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       }
     }
     const pricing = provider.pricing?.[p.route.model]
-    if (images.length && (p.limits.maxCostUsd || p.limits.maxTokens))
-      throw new Error('이미지 토큰 상한을 확인할 수 없습니다. 별도의 한도 설정을 사용하세요.')
     if (p.limits.maxCostUsd && !pricing) throw new Error('연결의 단가를 확인할 수 없습니다.')
     const material = prepareMaterial(p, projectFiles)
+    const imageTokens = estimateImageTokens(images)
+    const defaultOutput = defaultOutputTokens(p.format)
     function prepare(sources: Citation[]) {
-      const { system, prompt } = createPrompt(material.generation, {
+      const { system, cachePrefix, prompt } = createPrompt(material.generation, {
         sources,
         documents,
         projectFiles: material.files,
       })
-      const inputBytes = Buffer.byteLength(system) + Buffer.byteLength(prompt) + 512
-      if (inputBytes > 900000) throw new Error('요청이 너무 큽니다. 참조할 내용이나 파일을 줄여 주세요.')
-      // Conservative, per UTF-8 byte. Reserve a margin for request framing.
-      let output = Math.min(16384, p.limits.maxTokens ? p.limits.maxTokens - inputBytes : 8192)
+      const inputBytes =
+        Buffer.byteLength(system) + Buffer.byteLength(cachePrefix) + Buffer.byteLength(prompt) + 512
+      if (inputBytes > 900_000) throw new Error('요청이 너무 큽니다. 참조할 내용이나 파일을 줄여 주세요.')
+      // Calibrated token estimate across text and images, plus framing margin.
+      const inputTokens =
+        estimateTextTokens(system) +
+        estimateTextTokens(cachePrefix) +
+        estimateTextTokens(prompt) +
+        imageTokens +
+        256
+      let output = Math.min(
+        MAX_OUTPUT_TOKENS,
+        p.limits.maxTokens ? p.limits.maxTokens - inputTokens : defaultOutput,
+      )
       if (output < 256) throw new Error('입력을 포함한 토큰 예산이 부족합니다.')
       if (p.limits.maxCostUsd && pricing) {
         if (pricing.output > 0)
           output = Math.min(
             output,
-            Math.floor((p.limits.maxCostUsd * 1e6 - pricing.input * inputBytes) / pricing.output),
+            Math.floor((p.limits.maxCostUsd * 1e6 - pricing.input * inputTokens) / pricing.output),
           )
-        if (output < 256 || quoteEstimate(inputBytes, output, pricing)! > p.limits.maxCostUsd)
+        if (output < 256 || quoteEstimate(inputTokens, output, pricing)! > p.limits.maxCostUsd)
           throw new Error('입력과 최소 출력을 합친 비용이 상한을 초과합니다.')
       }
-      return { system, prompt, output }
+      return { system, cachePrefix, prompt, output }
     }
     // Reject invalid inputs and impossible budgets before contacting research services.
-    if (p.search && !searchKey) throw new Error('이 실행기에 검색 키가 설정되지 않았습니다.')
+    const useBraveSearch = p.search && !!searchKey
+    const useNativeSearch = p.search && !!provider.capabilities.webSearch
+    if (p.search && !useBraveSearch && !useNativeSearch)
+      throw new Error('이 실행기에 검색 키가 설정되지 않았습니다.')
     if (p.urls.length || p.search) prepare([])
     const sources: Citation[] = []
     for (const url of p.urls) {
@@ -204,14 +256,23 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
         warnings.push(new URL(url).hostname + ' 페이지 확인 불가')
       }
     }
-    if (p.search) {
-      if (!searchKey) throw new Error('이 실행기에 검색 키가 설정되지 않았습니다.')
+    if (useBraveSearch) {
       log('사용자가 선택한 웹 검색 실행')
-      const results = await search(p.goal, searchKey, AbortSignal.any([signal, AbortSignal.timeout(20000)]))
+      const searchQuery = [p.goal, p.change, p.angle]
+        .filter(Boolean)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 380)
+      const results = await search(
+        searchQuery || p.goal,
+        searchKey!,
+        AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+      )
       sources.push(...results)
       warnings.push('검색 결과 요약을 참고했습니다. 원문에서 다시 확인하세요.')
     }
-    if ((p.search || p.urls.length) && !sources.length)
+    if ((useBraveSearch || p.urls.length) && !sources.length && !useNativeSearch)
       throw new Error('요청한 출처를 확인하지 못해 모델 호출을 보류했습니다.')
     // A selected research artifact can carry forward its verified reference list.
     const verified = [...sources]
@@ -219,41 +280,185 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       for (const source of parent.sources ?? []) {
         if (!verified.some((s) => s.url === source.url)) verified.push(source)
       }
-    const { system, prompt, output } = prepare(sources)
+    const { system, cachePrefix, prompt, output } = prepare(sources)
     signal.throwIfAborted()
-    log('선택한 실행기로 요청 전송')
-    let last = 0,
-      total = 0
-    const response = await generate(
-      providers(options.openRouterKey),
-      {
-        provider: p.route.provider,
-        model: p.route.model,
-        reasoning: p.route.reasoning,
-        prompt,
-        system,
-        images: images.length ? images : undefined,
-        maxTokens: provider.capabilities.tokenLimit ? output : undefined,
-      },
-      {
-        signal,
-        onDelta: (t) => {
-          total += t.length
-          if (Date.now() - last > 2500) {
-            last = Date.now()
-            log('결과 수신 중 · ' + total.toLocaleString() + '자')
-          }
+
+    if (p.format === 'image' && p.action !== 'discuss' && p.action !== 'propose') {
+      if (provider.capabilities.imageGeneration) {
+        log('선택한 실행기로 이미지 생성 요청 전송')
+        const mg = material.generation
+        const imagePrompt = [
+          mg.goal,
+          mg.change ? '수정 요청: ' + mg.change : '',
+          mg.angle ? '시각 방향: ' + mg.angle : '',
+          mg.pins.length
+            ? '유지할 조건: ' + mg.pins.map((pin) => `${pin.label}: ${pin.value}`).join('; ')
+            : '',
+          mg.decisions.length ? '확정 사항: ' + mg.decisions.join('; ') : '',
+          mg.excluded.length ? '피할 방향: ' + mg.excluded.slice(-5).join('; ') : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+          .slice(0, 4000)
+        const imageRes = await generate(
+          providers(options.openRouterKey),
+          {
+            provider: p.route.provider,
+            model: p.route.model,
+            prompt: imagePrompt,
+            images: images.length ? images : undefined,
+            imageGeneration: { count: 1 },
+          },
+          { signal },
+        )
+        signal.throwIfAborted()
+        const media = (imageRes.images ?? []).map((img) => ({
+          src: img.dataUrl,
+          alt: img.alt || p.goal.slice(0, 200) || '생성된 이미지',
+          ...(img.width ? { width: img.width } : {}),
+          ...(img.height ? { height: img.height } : {}),
+          prompt: img.prompt || imagePrompt,
+        }))
+        const rawArtifact: Artifact = {
+          title: (p.goal.slice(0, 80) || '이미지 시안').trim(),
+          summary: (p.angle || '요청을 바탕으로 생성한 이미지입니다.').slice(0, 4000),
+          markdown:
+            imageRes.text && imageRes.text.trim() !== imagePrompt.trim()
+              ? imageRes.text.trim()
+              : `생성 프롬프트:\n\n${imagePrompt}`,
+          parts: [
+            { label: '시각 방향', value: p.angle },
+            { label: '이미지 프롬프트', value: imagePrompt },
+          ],
+          files: Object.create(null),
+          sources: verified.slice(0, 60),
+          media,
+          assumption: '구도·스타일·색감이 의도에 맞는지 확인하세요.',
+        }
+        const restored = material.restore(rawArtifact)
+        const checked = ensurePins(p, restored)
+        const duplicate = repeatedDirection(p, checked.artifact)
+        if (duplicate)
+          throw new Error(
+            '이전에 제외한 방향과 같은 결과입니다. 이번 결과는 제외하고 관점을 바꾸어 다시 탐색하세요.',
+          )
+        log('이미지 생성 완료')
+        return {
+          artifact: checked.artifact,
+          model: imageRes.model ?? p.route.model,
+          usage: imageRes.usage,
+          warnings: [...warnings, ...checked.warnings],
+          pinStatuses: checked.pinStatuses,
+          sourceDigest: p.projectFiles?.digest,
+        }
+      }
+      warnings.push(
+        '선택한 실행기는 직접 이미지 생성을 지원하지 않아 이미지 시안과 프롬프트를 텍스트로 작성했습니다.',
+      )
+    }
+
+    log(useNativeSearch ? '선택한 실행기로 네이티브 웹 검색 요청 전송' : '선택한 실행기로 요청 전송')
+    const cacheKey =
+      'idk-' +
+      createHash('sha256')
+        .update(JSON.stringify([owner, p.explorationId]))
+        .digest('hex')
+        .slice(0, 32)
+    let last = 0
+    let total = 0
+    let pendingText = ''
+    let pendingReasoning = ''
+    let flushTimer: NodeJS.Timeout | undefined
+    const flushStream = () => {
+      if (flushTimer) {
+        clearTimeout(flushTimer)
+        flushTimer = undefined
+      }
+      if (!options.onStream || (!pendingText && !pendingReasoning)) return
+      const delta: StreamDelta = {}
+      if (pendingText) {
+        delta.text = pendingText
+        pendingText = ''
+      }
+      if (pendingReasoning) {
+        delta.reasoning = pendingReasoning
+        pendingReasoning = ''
+      }
+      options.onStream(delta)
+    }
+    const scheduleFlush = () => {
+      if (!options.onStream || flushTimer) return
+      flushTimer = setTimeout(flushStream, 120)
+      flushTimer.unref()
+    }
+    let response: Awaited<ReturnType<typeof generate>>
+    try {
+      response = await generate(
+        providers(options.openRouterKey),
+        {
+          provider: p.route.provider,
+          model: p.route.model,
+          reasoning: p.route.reasoning,
+          prompt,
+          cachePrefix,
+          cacheKey,
+          system,
+          schema: provider.capabilities.structuredOutput ? artifactJsonSchema(p.format, p.action) : undefined,
+          images: images.length ? images : undefined,
+          maxTokens: provider.capabilities.tokenLimit ? output : undefined,
+          ...(useNativeSearch ? { webSearch: true } : {}),
         },
-      },
-    )
-    signal.throwIfAborted()
-    const parsed = readOutput(response.text, p.format, verified, p.action)
+        {
+          signal,
+          onDelta: (t) => {
+            total += t.length
+            if (Date.now() - last > 2500) {
+              last = Date.now()
+              log('결과 수신 중 · ' + total.toLocaleString() + '자')
+            }
+            if (options.onStream && t) {
+              pendingText += t
+              scheduleFlush()
+            }
+          },
+          onReasoningDelta: (t) => {
+            if (options.onStream && t) {
+              pendingReasoning += t
+              scheduleFlush()
+            }
+          },
+        },
+      )
+      signal.throwIfAborted()
+      flushStream()
+    } finally {
+      if (flushTimer) {
+        clearTimeout(flushTimer)
+        flushTimer = undefined
+      }
+    }
+    const allVerified = [...verified]
+    if (response.citations?.length) {
+      for (const cit of response.citations) {
+        if (allVerified.length >= 60) break
+        if (!allVerified.some((s) => s.url === cit.url)) allVerified.push(cit)
+      }
+    }
+    const parsed = readOutput(response.text, p.format, allVerified, p.action)
+    if (response.citations?.length) {
+      const mergedSources = [...parsed.artifact.sources]
+      for (const cit of response.citations) {
+        if (mergedSources.length >= 60) break
+        if (!mergedSources.some((s) => s.url === cit.url)) mergedSources.push(cit)
+      }
+      parsed.artifact.sources = mergedSources
+    }
     parsed.artifact = material.restore(parsed.artifact)
-    if (p.format === 'code' && Object.keys(p.parents[0]?.files ?? {}).length)
-      parsed.artifact.files = { ...p.parents[0].files, ...parsed.artifact.files }
+    if (p.format === 'code' && p.parents.some((parent) => Object.keys(parent.files).length > 0))
+      parsed.artifact.files = mergeParentCodeFiles(p.parents, parsed.artifact.files, parsed.deletePaths)
     const checked =
       p.action === 'discuss' || p.action === 'propose'
-        ? { artifact: { ...parsed.artifact, files: {} }, warnings: [] }
+        ? { artifact: { ...parsed.artifact, files: {} }, warnings: [], pinStatuses: [] }
         : ensurePins(p, parsed.artifact)
     const duplicate = p.action !== 'discuss' && repeatedDirection(p, checked.artifact)
     if (duplicate)
@@ -266,6 +471,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       model: response.model ?? p.route.model,
       usage: response.usage,
       warnings: [...warnings, ...parsed.warnings, ...checked.warnings],
+      pinStatuses: checked.pinStatuses,
       sourceDigest: p.projectFiles?.digest,
     }
   }

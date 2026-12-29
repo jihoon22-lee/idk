@@ -4,8 +4,8 @@ import { isActive, type Job, type Source, type Via } from '@idk/contracts'
 import { baseJob, uid } from '@idk/engine'
 import type { SourceProps } from '../buildProps.ts'
 import { failText } from '../common.tsx'
+import { btn, ui } from '../ui/primitives.tsx'
 import { channel, messages, sameSource, sourceOf } from './shared.ts'
-import './build.css'
 
 function resultFor(jobs: Job[], source: Source, via: Via, request?: Job) {
   if (request) return jobs.find((job) => job.id === request.id) ?? request
@@ -115,34 +115,36 @@ export default function SourcePicker({
   }
 
   return (
-    <div className="bld-form bld-source">
-      <div className="bld-segment" role="group" aria-label="프로젝트 유형">
+    <div className="flex flex-col gap-4 min-w-0 text-[13px] text-ink">
+      <div className={ui.segTrack + ' w-full'} role="group" aria-label="프로젝트 유형">
         <button
           type="button"
+          className={ui.segItem + ' flex-1 min-h-9'}
           disabled={busy}
           aria-pressed={kind === 'github'}
           onClick={() => changeKind('github')}
         >
-          <GitBranch />
+          <GitBranch size={15} />
           공개 GitHub
         </button>
         <button
           type="button"
+          className={ui.segItem + ' flex-1 min-h-9'}
           disabled={busy}
           aria-pressed={kind === 'local'}
           onClick={() => changeKind('local')}
         >
-          <Folder />
+          <Folder size={15} />
           로컬 폴더
         </button>
       </div>
-      <div className="bld-form-stack">
-        <div className="bld-between">
-          <label className="bld-title" htmlFor={label}>
+      <div className="flex flex-col gap-2 min-w-0">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <label className="text-sm font-semibold text-ink" htmlFor={label}>
             {kind === 'github' ? '저장소 주소' : '등록된 프로젝트 경로'}
           </label>
           <select
-            className="bld-via"
+            className={ui.select + ' min-h-8 text-[13px]'}
             aria-label="파일 확인 위치"
             disabled={busy}
             value={via}
@@ -155,9 +157,10 @@ export default function SourcePicker({
             <option value="runner">개인 실행기</option>
           </select>
         </div>
-        <div className="bld-row">
+        <div className="flex items-center gap-2 min-w-0">
           <input
             type="text"
+            className={ui.input + ' flex-1 min-w-0'}
             autoComplete="off"
             id={label}
             disabled={busy}
@@ -177,61 +180,68 @@ export default function SourcePicker({
           />
           <button
             type="button"
-            className="bld-btn"
+            className={btn('secondary', 'md', 'shrink-0')}
             disabled={busy || blocked || !source.ref}
             onClick={() => void inspect()}
           >
-            {busy ? <LoaderCircle className="bld-turn" /> : <Search />}파일 확인
+            {busy ? <LoaderCircle size={15} className="spin" /> : <Search size={15} />}파일 확인
           </button>
         </div>
-        <p className="bld-note">
+        <p className="m-0 text-xs text-muted break-keep [overflow-wrap:anywhere]">
           {kind === 'github'
             ? '공개 저장소의 기본 브랜치를 읽습니다. 주소 끝에 #브랜치명을 붙일 수 있어요.'
             : '실행기의 IDK_LOCAL_ROOTS에 등록한 경로만 사용할 수 있습니다.'}
         </p>
         {kind === 'local' && via === 'runner' && (
-          <p className="bld-note">
+          <p className="m-0 text-xs text-muted break-keep [overflow-wrap:anywhere]">
             파일 확인을 누르면 경로 목록과 원본 지문이 idk 서버로 전송됩니다. 실행기 터미널에서 승인 요청을
             확인하세요.
           </p>
         )}
       </div>
       {blocked && (
-        <div className="bld-alert">
-          이 위치에서 프로젝트를 열 수 없습니다.{' '}
-          <button type="button" onClick={openSettings}>
-            실행기 설정
-          </button>
+        <div className={ui.noticeError}>
+          <span>
+            이 위치에서 프로젝트를 열 수 없습니다.{' '}
+            <button
+              type="button"
+              className="bg-transparent border-0 p-0 text-inherit underline font-semibold"
+              onClick={openSettings}
+            >
+              실행기 설정
+            </button>
+          </span>
         </div>
       )}
       {busy && (
-        <p role="status" className="bld-note">
+        <p role="status" className="m-0 text-xs text-muted">
           {job && isActive(job) ? messages[job.status] : '요청 중'}…
         </p>
       )}
       {(error || job?.error) && (
-        <p role="alert" className="bld-alert">
+        <p role="alert" className={ui.noticeError}>
           {error || job?.error}
         </p>
       )}
       {info && (
-        <div className="bld-form-stack">
-          <div className="bld-between">
-            <strong className="bld-title">참고할 파일 · {allowed.length}개 선택</strong>
+        <div className="flex flex-col gap-2 min-w-0">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <strong className="text-sm font-semibold text-ink">참고할 파일 · {allowed.length}개 선택</strong>
             <button
               type="button"
-              className="bld-link"
+              className={btn('ghost', 'sm', 'text-link hover:text-link px-2')}
               disabled={!allowed.length || busy}
               onClick={() => setPaths([])}
             >
               선택 해제
             </button>
           </div>
-          <p className="bld-note">
+          <p className="m-0 text-xs text-muted break-keep [overflow-wrap:anywhere]">
             선택한 파일만 모델 입력 후보가 됩니다. 파일 선택 없이 연결하면 빌드에만 사용할 수 있습니다.
           </p>
           {info.paths.length > 8 && (
             <input
+              className={ui.input}
               placeholder="파일 검색"
               aria-label="파일 검색"
               value={filter}
@@ -241,44 +251,59 @@ export default function SourcePicker({
               }}
             />
           )}
-          <div className="bld-filelist">
+          <div className="flex flex-col max-h-[min(230px,28dvh)] overflow-auto rounded-md border border-line p-1.5">
             {matches.slice(0, count).map((path) => {
               const checked = allowed.includes(path)
               return (
-                <label key={path} className="bld-path">
+                <label
+                  key={path}
+                  className="flex items-center gap-2 cursor-pointer min-h-9 px-2.5 py-1.5 rounded-xs font-mono text-xs text-ink shrink-0 hover:bg-surface-hover has-[:checked]:bg-accent-soft"
+                >
                   <input
                     type="checkbox"
+                    className="h-4 w-4 shrink-0 accent-accent cursor-pointer"
                     checked={checked}
                     disabled={busy || (!checked && allowed.length >= 180)}
                     onChange={() =>
                       setPaths((list) => (checked ? list.filter((p) => p !== path) : [...list, path]))
                     }
                   />
-                  <FileCode2 aria-hidden="true" />
-                  <span>{path}</span>
+                  <FileCode2 size={15} className="text-muted shrink-0" aria-hidden="true" />
+                  <span className="flex-1 min-w-0 [overflow-wrap:anywhere]">{path}</span>
                 </label>
               )
             })}
-            {matches.length === 0 && <p className="bld-note">표시할 텍스트 파일이 없습니다.</p>}
+            {matches.length === 0 && (
+              <p className="p-2.5 m-0 text-xs text-muted">표시할 텍스트 파일이 없습니다.</p>
+            )}
             {matches.length > count && (
-              <button type="button" className="bld-link" onClick={() => setCount((n) => n + 50)}>
+              <button
+                type="button"
+                className={btn('ghost', 'sm', 'text-link hover:text-link self-start mt-1')}
+                onClick={() => setCount((n) => n + 50)}
+              >
                 더 보기 · {matches.length - count}개 남음
               </button>
             )}
           </div>
-          <p className="bld-note">
+          <p className="m-0 text-xs text-muted break-keep [overflow-wrap:anywhere]">
             기준 {info.digest.slice(0, 10)} · 텍스트 {info.paths.length}개
             {info.truncated ? ' · 파일 크기와 형식에 따라 일부 내용은 제외됩니다.' : ''}
           </p>
           {info.digest !== previous?.digest && sameSource(previous?.source, source) && (
-            <p className="bld-alert">원본이 달라졌습니다. 참고할 파일을 다시 선택해 주세요.</p>
+            <p className={ui.noticeError}>원본이 달라졌습니다. 참고할 파일을 다시 선택해 주세요.</p>
           )}
         </div>
       )}
-      <div className="bld-between">
+      <div className="flex items-center justify-between gap-2.5 min-w-0">
         {attached ? (
-          <button type="button" className="bld-link" disabled={busy} onClick={() => void apply(true)}>
-            <Unplug />
+          <button
+            type="button"
+            className={btn('ghost', 'sm', 'text-link hover:text-link px-2')}
+            disabled={busy}
+            onClick={() => void apply(true)}
+          >
+            <Unplug size={15} />
             연결 해제
           </button>
         ) : (
@@ -286,11 +311,11 @@ export default function SourcePicker({
         )}
         <button
           type="button"
-          className="bld-btn bld-primary"
+          className={btn('primary', 'md', 'primary')}
           disabled={busy || !info || blocked}
           onClick={() => void apply()}
         >
-          <Check />
+          <Check size={15} />
           {allowed.length ? allowed.length + '개 선택하고 연결' : '빌드용으로 연결'}
         </button>
       </div>

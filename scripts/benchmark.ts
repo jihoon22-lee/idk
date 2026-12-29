@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { brotliDecompressSync, gunzipSync } from 'node:zlib'
+import { brotliDecompressSync, gunzipSync, gzipSync } from 'node:zlib'
 import { snapshotBytes } from '../apps/web/src/snapshot-size.ts'
 import { startPostgres } from '../apps/server/test/cluster.ts'
 import { serverConfig } from '../apps/server/src/config.ts'
 import { createServer } from '../apps/server/src/app.ts'
+import { StreamBus } from '../apps/server/src/stream-bus.ts'
+import { RegistryCache } from '../packages/execution/src/cache.ts'
 import type { Job } from '../packages/contracts/src/index.ts'
 
 // Use identical rows and HTTP serializers for both paths. No paid model or external database.
@@ -218,6 +221,69 @@ try {
     }
     result.push({ name: '첫 화면 JS·CSS 원본과 Brotli 응답', before: raw, after: br, unit: 'B' })
     assert.ok(br < raw * 0.55)
+    assert.ok(br <= 320 * 1024, 'Initial Brotli bundle must stay <= 320 KiB')
+
+    // v0.2.0: Real-time SSE StreamBus publish -> subscriber delta delivery latency vs legacy 700ms polling
+    const bus = new StreamBus()
+    try {
+      const streamRunId = 'bench-stream-run'
+      const latencies: number[] = []
+      let sentAt = 0
+      let receivedCount = 0
+      const unsubscribe = bus.subscribe(streamRunId, (event) => {
+        if (event.kind !== 'delta') return
+        latencies.push(performance.now() - sentAt)
+        receivedCount++
+        assert.equal(event.chunk.seq, receivedCount)
+      })
+      for (let i = 0; i < 20; i++) {
+        sentAt = performance.now()
+        bus.pushDelta(streamRunId, { text: `chunk-${i}` })
+      }
+      unsubscribe()
+      assert.equal(receivedCount, 20)
+      latencies.sort((a, b) => a - b)
+      const streamMedianMs = Math.round(latencies[Math.floor(latencies.length / 2)] * 100) / 100
+      assert.ok(streamMedianMs < 50, `StreamBus median latency must stay < 50ms (got ${streamMedianMs}ms)`)
+      result.push({
+        name: '실시간 SSE StreamBus 델타 전달 중앙값 (기존 700ms 폴링 대비)',
+        before: 700,
+        after: streamMedianMs,
+        unit: 'ms',
+      })
+    } finally {
+      await bus.close()
+    }
+
+    // v0.2.0: RegistryCache cold write + SRI verify vs warm hit read for a synthetic 64 KiB tarball
+    const cache = new RegistryCache(join(dir, 'registry-cache'))
+    const tarball = gzipSync(randomBytes(64 * 1024))
+    const integrity = 'sha512-' + createHash('sha512').update(tarball).digest('base64')
+    const pkgPath = '/@idk/synthetic-bench/-/synthetic-bench-0.2.0.tgz'
+    const coldStart = performance.now()
+    assert.equal(await cache.get(pkgPath, integrity), undefined)
+    await cache.set(pkgPath, { status: 200, type: 'application/octet-stream', body: tarball })
+    const firstRead = await cache.get(pkgPath, integrity)
+    assert.ok(firstRead && firstRead.body.equals(tarball))
+    const coldMs = Math.round((performance.now() - coldStart) * 100) / 100
+    const warmSamples: number[] = []
+    for (let i = 0; i < 5; i++) {
+      const t0 = performance.now()
+      const hit = await cache.get(pkgPath, integrity)
+      const dt = performance.now() - t0
+      assert.ok(hit && hit.body.equals(tarball))
+      warmSamples.push(dt)
+    }
+    warmSamples.sort((a, b) => a - b)
+    const warmMs = Math.round(warmSamples[2] * 100) / 100
+    assert.ok(warmMs < 15, `Warm RegistryCache hit must stay < 15ms (got ${warmMs}ms)`)
+    result.push({
+      name: 'RegistryCache 64 KiB 타르볼 쓰기+SRI 검증 vs 웜 캐시 히트',
+      before: coldMs,
+      after: warmMs,
+      unit: 'ms',
+    })
+
     if (process.env.IDK_BENCH_REPORT)
       await writeFile(process.env.IDK_BENCH_REPORT, JSON.stringify(result, null, 2))
     console.log(JSON.stringify(result))

@@ -28,8 +28,19 @@ export function moduleMap(tree: Tree) {
     const output: string[] = []
     let cursor = 0
     for (const ref of references) {
-      if (ref.d !== -1) continue
+      const dynamic = ref.d !== -1
       const value = ref.n
+      if (dynamic) {
+        if (!value || !/^(?:\.\.?\/|\/)/.test(value) || value.length > 1024) continue
+        const url = new URL(value, new URL(key, origin))
+        if (url.origin !== origin) continue
+        const targetPath = decodeURIComponent(url.pathname)
+        if (!tree.has(targetPath)) continue
+        const target = register(url.pathname + url.search, undefined, depth + 1)
+        output.push(code.slice(cursor, ref.s), JSON.stringify(target))
+        cursor = ref.e
+        continue
+      }
       if (!value || !/^(?:\.\.?\/|\/)/.test(value) || value.length > 1024)
         throw new Error('Unsupported module URL')
       const url = new URL(value, new URL(key, origin))

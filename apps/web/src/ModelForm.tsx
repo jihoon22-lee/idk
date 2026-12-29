@@ -4,6 +4,7 @@ import { Switch, routeName, connectionFor } from './common.tsx'
 import { useApp } from './state.tsx'
 
 export const locationLabel = (via: string) => (via === 'runner' ? '개인 실행기' : '서버')
+
 export function RouteSelect({
   title,
   value,
@@ -43,6 +44,7 @@ export function RouteSelect({
     </label>
   )
 }
+
 export function Numeric({
   label,
   value,
@@ -75,6 +77,7 @@ export function Numeric({
     </label>
   )
 }
+
 export function ModelForm({ settings, change }: { settings: Settings; change: (s: Settings) => void }) {
   const app = useApp()
   const opts = app.options
@@ -86,7 +89,7 @@ export function ModelForm({ settings, change }: { settings: Settings; change: (s
       {!opts.providers.some((p) => p.available) && (
         <p className="notice">
           연결된 AI가 없습니다.{' '}
-          <button className="textlink" onClick={() => app.show('settings')}>
+          <button type="button" className="textlink" onClick={() => app.show('settings')}>
             연결 설정
           </button>
         </p>

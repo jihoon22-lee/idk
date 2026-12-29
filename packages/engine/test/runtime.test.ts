@@ -5,9 +5,16 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { zipSync, strToU8 } from 'fflate'
 import { createRound, defaultSettings, empty } from '../src/index.ts'
-import { createRuntime, ownerId, validateIsolation } from '../src/node.ts'
+import {
+  MAX_OUTPUT_TOKENS,
+  createRuntime,
+  defaultOutputTokens,
+  mergeParentCodeFiles,
+  ownerId,
+  validateIsolation,
+} from '../src/node.ts'
 import { articleText, readAttachment, publicAddress, site } from '../src/material.ts'
-import type { Generation, RunInput } from '@idk/contracts'
+import type { Generation, RunInput, StreamDelta } from '@idk/contracts'
 
 const generation = () =>
   createRound(
@@ -45,10 +52,14 @@ test('source consent, runner selection and fresh context are checked before exec
     { excluded: ['old'] },
     { uploads: ['old'] },
     { urls: ['https://example.org'] },
+    { pins: [{ id: 'p1', label: '요구사항', value: 'old' }] },
     { projectFiles },
   ]) {
     assert.throws(() => validateIsolation({ ...g, ...mismatch, action: 'reset' }), /이전 맥락/)
   }
+  const keptPin = { id: 'p1', label: '요구사항', value: 'KEEP_ME' }
+  assert.doesNotThrow(() => validateIsolation({ ...g, action: 'keep', pins: [keptPin] }))
+  assert.doesNotThrow(() => validateIsolation({ ...g, action: 'rethink', pins: [keptPin] }))
 })
 test('the public server cannot use operator AI connections or local files, including when BYOK expires', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'idk-mode-'))
@@ -133,12 +144,12 @@ test('invalid budgets, missing files and unsupported input stop before model cal
   await assert.rejects(runtime.run(input({ ...p, uploads: ['not-found'] }), runOptions), /첨부 파일/)
   await assert.rejects(
     runtime.run(
-      input({ ...p, uploads: ['image'], limits: { timeoutSec: 60, maxTokens: 25000 } }, [
+      input({ ...p, uploads: ['image'], limits: { timeoutSec: 60, maxTokens: 1500 } }, [
         { data: 'AAAA', name: 'test.png', mimeType: 'image/png' },
       ]),
       runOptions,
     ),
-    /이미지/,
+    /예산/,
   )
   await assert.rejects(
     runtime.run(input({ ...p, route: { ...p.route, model: 'missing' } }), runOptions),
@@ -227,4 +238,293 @@ test('a PDF is extracted with the server-side PDF reader and no outside font or 
   assert.equal(result.text.trim(), 'idk text fixture')
   assert.equal(result.coverage, '텍스트 추출본')
   assert.equal(sent.mock.callCount(), 0)
+})
+
+test('multi-parent code mix merges files from all parents in order, honors deletePaths, and returns pinStatuses', async (t) => {
+  const merged = mergeParentCodeFiles(
+    [
+      {
+        id: 'p1',
+        title: 'A',
+        summary: 'a',
+        markdown: '',
+        files: { 'a.ts': 'from-p1', 'shared.ts': 'from-p1', 'remove.ts': 'obsolete' },
+      },
+      {
+        id: 'p2',
+        title: 'B',
+        summary: 'b',
+        markdown: '',
+        files: { 'b.ts': 'from-p2', 'shared.ts': 'from-p2' },
+      },
+    ],
+    { 'c.ts': 'from-model', 'b.ts': 'override-by-model' },
+    ['remove.ts'],
+  )
+  assert.deepEqual(
+    { ...merged },
+    {
+      'a.ts': 'from-p1',
+      'b.ts': 'override-by-model',
+      'c.ts': 'from-model',
+      'shared.ts': 'from-p2',
+    },
+  )
+
+  const root = await mkdtemp(join(tmpdir(), 'idk-mix-code-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const runtime = createRuntime(
+    {
+      HOME: root,
+      IDK_EXECUTION_DIR: join(root, 'jobs'),
+      IDK_COMPATIBLE_MODELS: 'fixture',
+      IDK_COMPATIBLE_BASE_URL: 'http://127.0.0.1:1/v1',
+    },
+    'personal',
+  )
+  t.mock.method(globalThis, 'fetch', async () => {
+    const modelPayload = {
+      title: '조합 구현',
+      summary: '두 부모 파일 병합',
+      markdown: '완료',
+      parts: [{ label: '모듈', value: '병합' }],
+      files: {
+        'index.html': '<h1 id="hdr">바뀜</h1>',
+        'c.ts': 'export const c = 3',
+      },
+      deletePaths: ['drop.ts'],
+    }
+    return new Response(
+      JSON.stringify({
+        model: 'fixture',
+        choices: [{ message: { content: JSON.stringify(modelPayload) }, finish_reason: 'stop' }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  })
+  const base = generation()
+  const mixGen: Generation = {
+    ...base,
+    action: 'mix',
+    format: 'code',
+    parents: [
+      { id: 'p0', title: '문서 부모', summary: '문서', markdown: '요약', files: {} },
+      {
+        id: 'p1',
+        title: '코드 부모 1',
+        summary: '코드 1',
+        markdown: '',
+        files: { 'a.ts': 'export const a = 1', 'shared.ts': 'v1', 'drop.ts': 'old' },
+      },
+      {
+        id: 'p2',
+        title: '코드 부모 2',
+        summary: '코드 2',
+        markdown: '',
+        files: { 'b.ts': 'export const b = 2', 'shared.ts': 'v2' },
+      },
+    ],
+    pins: [
+      {
+        id: 'pin-hdr',
+        label: '화면 요소',
+        value: '#hdr',
+        element: { selector: '#hdr', html: '<h1 id="hdr">고정 제목</h1>', file: 'index.html' },
+      },
+    ],
+  }
+  const outcome = await runtime.run(input(mixGen), runOptions)
+  assert.equal(outcome.artifact?.files['a.ts'], 'export const a = 1')
+  assert.equal(outcome.artifact?.files['b.ts'], 'export const b = 2')
+  assert.equal(outcome.artifact?.files['shared.ts'], 'v2')
+  assert.equal(outcome.artifact?.files['c.ts'], 'export const c = 3')
+  assert.equal(outcome.artifact?.files['drop.ts'], undefined)
+  assert.equal(outcome.artifact?.files['index.html'], '<h1 id="hdr">고정 제목</h1>')
+  assert.ok(outcome.warnings?.some((w) => w.includes('복원')))
+  assert.equal(outcome.pinStatuses?.length, 1)
+  assert.equal(outcome.pinStatuses?.[0].id, 'pin-hdr')
+  assert.equal(outcome.pinStatuses?.[0].status, 'repaired')
+})
+
+test('format-aware output token caps, image budgets, cacheKey and structured output schema wire through runtime.run', async (t) => {
+  assert.equal(defaultOutputTokens('code'), 16_384)
+  assert.equal(defaultOutputTokens('prototype'), 16_384)
+  assert.equal(defaultOutputTokens('document'), 8_192)
+  assert.equal(defaultOutputTokens('idea'), 8_192)
+  assert.equal(MAX_OUTPUT_TOKENS, 32_768)
+
+  const root = await mkdtemp(join(tmpdir(), 'idk-caps-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const runtime = createRuntime(
+    {
+      HOME: root,
+      IDK_EXECUTION_DIR: join(root, 'jobs'),
+      OPENAI_API_KEY: 'fixture-key',
+      IDK_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+      IDK_OPENAI_MODELS: 'gpt-fixture',
+      IDK_OPENAI_PRICING: '{"gpt-fixture":{"input":2,"output":8}}',
+    },
+    'personal',
+  )
+
+  const requests: Array<Record<string, unknown>> = []
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    requests.push(parsed)
+    const fmt = String((parsed.text as { format?: { name?: string } })?.format?.name ?? '')
+    const artifact =
+      fmt === 'idk_artifact_prototype'
+        ? {
+            title: '시안',
+            summary: '요약',
+            markdown: '설명',
+            parts: [{ label: '요소', value: '값' }],
+            files: { 'index.html': '<div><h1>ok</h1></div>' },
+          }
+        : {
+            title: '문서',
+            summary: '요약',
+            markdown: '본문 내용',
+            parts: [{ label: '요소', value: '값' }],
+          }
+    return new Response(
+      JSON.stringify({
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(artifact) }] }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  })
+
+  const oaiRoute = { provider: 'openai', model: 'gpt-fixture', via: 'server' as const }
+  const round = createRound(empty({ ...defaultSettings(), route: oaiRoute }), {
+    action: 'new',
+    jobs: [],
+    text: '대시보드 프로토타입을 만들어 줘',
+    format: 'prototype',
+  })
+  // 1. Prototype defaults to 16_384 output tokens and forwards cacheKey + json_schema
+  await runtime.run(input(round.payloads[0]), runOptions)
+  await runtime.run(input(round.payloads[1]), runOptions)
+  assert.equal(requests[0].max_output_tokens, 16_384)
+  assert.equal(requests[0].prompt_cache_key, requests[1].prompt_cache_key)
+  assert.ok(
+    typeof requests[0].prompt_cache_key === 'string' && requests[0].prompt_cache_key.startsWith('idk-'),
+  )
+  assert.equal(
+    (requests[0].text as { format: { type: string; name: string; strict: boolean } }).format.name,
+    'idk_artifact_prototype',
+  )
+  assert.equal((requests[0].text as { format: { strict: boolean } }).format.strict, false)
+
+  // 2. Document defaults to 8_192, high maxTokens is capped at 32_768, and image + budget succeeds
+  const docGen = createRound(empty({ ...defaultSettings(), route: oaiRoute }), {
+    action: 'new',
+    jobs: [],
+    text: '짧은 안내문',
+    format: 'document',
+  }).payloads[0]
+  await runtime.run(input(docGen), runOptions)
+  assert.equal(requests[2].max_output_tokens, 8_192)
+
+  await runtime.run(input({ ...docGen, limits: { timeoutSec: 60, maxTokens: 100_000 } }), runOptions)
+  assert.equal(requests[3].max_output_tokens, 32_768)
+
+  await runtime.run(
+    input({ ...docGen, uploads: ['img1'], limits: { timeoutSec: 60, maxTokens: 6000, maxCostUsd: 1 } }, [
+      { data: 'aGVsbG8=', name: 'shot.png', mimeType: 'image/png' },
+    ]),
+    runOptions,
+  )
+  const imgBudgetMaxOut = Number(requests[4].max_output_tokens)
+  assert.ok(imgBudgetMaxOut >= 256 && imgBudgetMaxOut < 6000 - 1200)
+})
+
+test('runtime.run batches text and reasoning deltas at 120ms and flushes remaining buffer on completion', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'idk-stream-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const runtime = createRuntime(
+    {
+      HOME: root,
+      IDK_EXECUTION_DIR: join(root, 'jobs'),
+      OPENAI_API_KEY: 'fixture-key',
+      IDK_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+      IDK_OPENAI_MODELS: 'gpt-fixture',
+    },
+    'personal',
+  )
+
+  const artifactJson = JSON.stringify({
+    title: '스트림 테스트',
+    summary: '요약',
+    markdown: '본문입니다.',
+    parts: [{ label: '항목', value: '내용' }],
+  })
+  const half = Math.floor(artifactJson.length / 2)
+  const firstPart = artifactJson.slice(0, half)
+  const secondPart = artifactJson.slice(half)
+  const sse = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`
+
+  t.mock.method(globalThis, 'fetch', async () => {
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        // Burst 1: several small deltas arriving within 20ms (should coalesce into 1 batch at ~120ms)
+        controller.enqueue(encoder.encode(sse({ type: 'response.reasoning_text.delta', delta: '생각1-' })))
+        controller.enqueue(encoder.encode(sse({ type: 'response.reasoning_text.delta', delta: '생각2' })))
+        for (let i = 0; i < firstPart.length; i += 8) {
+          controller.enqueue(
+            encoder.encode(sse({ type: 'response.output_text.delta', delta: firstPart.slice(i, i + 8) })),
+          )
+        }
+        // Wait past the 120ms batching window
+        await new Promise((r) => setTimeout(r, 170))
+        // Burst 2: final deltas arriving right before completion (must be flushed immediately on finish)
+        controller.enqueue(encoder.encode(sse({ type: 'response.reasoning_text.delta', delta: '-마무리' })))
+        for (let i = 0; i < secondPart.length; i += 10) {
+          controller.enqueue(
+            encoder.encode(sse({ type: 'response.output_text.delta', delta: secondPart.slice(i, i + 10) })),
+          )
+        }
+        controller.enqueue(
+          encoder.encode(
+            sse({
+              type: 'response.completed',
+              response: { status: 'completed', usage: { input_tokens: 10, output_tokens: 20 } },
+            }),
+          ),
+        )
+        controller.close()
+      },
+    })
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+    })
+  })
+
+  const deltas: StreamDelta[] = []
+  const logs: string[] = []
+  const gen = createRound(
+    empty({ ...defaultSettings(), route: { provider: 'openai', model: 'gpt-fixture', via: 'server' } }),
+    { action: 'new', jobs: [], text: '문서 작성', format: 'document' },
+  ).payloads[0]
+
+  const outcome = await runtime.run(input(gen), {
+    signal: new AbortController().signal,
+    log: (line) => logs.push(line),
+    onStream: (delta) => deltas.push(delta),
+  })
+
+  assert.equal(outcome.artifact?.title, '스트림 테스트')
+  assert.equal(outcome.artifact?.markdown, '본문입니다.')
+  // Batched into 2 flushes (1 timer batch + 1 completion flush) instead of 15+ individual events
+  assert.equal(deltas.length, 2)
+  assert.equal(deltas[0].reasoning, '생각1-생각2')
+  assert.equal(deltas[0].text, firstPart)
+  assert.equal(deltas[1].reasoning, '-마무리')
+  assert.equal(deltas[1].text, secondPart)
+  assert.equal(deltas.map((d) => d.text ?? '').join(''), artifactJson)
+  assert.equal(deltas.map((d) => d.reasoning ?? '').join(''), '생각1-생각2-마무리')
+  assert.ok(logs.some((l) => l.includes('결과 수신 중')))
 })

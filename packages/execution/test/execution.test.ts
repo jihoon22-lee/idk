@@ -1,12 +1,23 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { zipSync } from 'fflate'
 import type { Sandbox } from '@vercel/sandbox'
-import { configFromEnv, createExecutor, type BuildRequest } from '../src/index.ts'
+import { configFromEnv, createExecutor, RegistryCache, type BuildRequest } from '../src/index.ts'
 import { CloudBox } from '../src/cloud.ts'
 import {
   archive,
@@ -22,10 +33,11 @@ import {
 } from '../src/files.ts'
 import { makeDiff, saveBuild } from '../src/storage.ts'
 import { decodeCapture, toPreview } from '../src/preview.ts'
-import { registryFetch } from '../src/docker.ts'
+import { reapOrphanContainers, registryFetch } from '../src/docker.ts'
 import { validateExecution } from '../src/run.ts'
 import { executionFailure } from '../src/executor.ts'
 import { prepareDependencies, installCommands } from '../src/dependencies.ts'
+import { browserAudit, browserChecks, browserCommand } from '../src/browser.ts'
 
 test('cleanup, install and a skipped test cannot authorize source application', () => {
   const checks = [
@@ -269,7 +281,7 @@ test('preview keeps bundled assets, strips external resources and rejects malfor
   assert.equal(doc.clipped, true)
   assert.match(doc.preview!, /Content-Security-Policy/)
   assert.match(doc.preview!, /data:text\/javascript/)
-  assert.match(doc.preview!, /data:text\/css/)
+  assert.match(doc.preview!, /<style>a\{color:blue\}<\/style>/)
   assert.doesNotMatch(doc.preview!, /example\.com|<iframe|<base/)
   assert.throws(() => decodeCapture('{"output":{"//other":"test"},"clipped":false}'))
   assert.throws(() => decodeCapture('{}'))
@@ -325,7 +337,7 @@ test('parallel archive writes honor per-project capacity while different owners 
   const { config, run } = await setup(t)
   config.storageMiB = 1
   const payload: Tree = new Map([['image.png', randomBytes(650_000)]])
-  const save = async (who: string) => {
+  const save = async (who: string): Promise<string> => {
     const buildId = randomUUID()
     await saveBuild(
       config,
@@ -334,13 +346,271 @@ test('parallel archive writes honor per-project capacity while different owners 
       undefined,
       payload,
     )
-    return run.archive({ owner: who, buildId }, opts())
+    return buildId
   }
-  const results = await Promise.allSettled([save(owner), save(owner)])
-  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
-  const issue = results.find((r) => r.status === 'rejected')
-  assert.match(String(issue?.reason), /archive limit/)
-  assert.ok((await save('other-project')).length >= 650_000)
+  const saved = await Promise.all([save(owner), save(owner)])
+  const stored = (await readdir(join(config.stateDir, 'builds', digest(owner)))).filter(
+    (name) => !name.startsWith('.'),
+  )
+  assert.equal(stored.length, 1)
+  assert.ok(saved.includes(stored[0]))
+  assert.ok((await run.archive({ owner, buildId: stored[0] }, opts())).length >= 650_000)
+
+  const oversized: Tree = new Map([['huge.png', randomBytes(1_150_000)]])
+  await assert.rejects(
+    saveBuild(
+      config,
+      owner,
+      {
+        buildId: randomUUID(),
+        location: 'local',
+        checks: [],
+        changedPaths: ['huge.png'],
+        diff: '',
+        canApply: false,
+      },
+      undefined,
+      oversized,
+    ),
+    /archive limit/,
+  )
+  // Oversized rejection must not wipe existing valid builds.
+  assert.ok((await run.archive({ owner, buildId: stored[0] }, opts())).length >= 650_000)
+
+  const otherId = await save('other-project')
+  assert.ok((await run.archive({ owner: 'other-project', buildId: otherId }, opts())).length >= 650_000)
+})
+
+function findDeadPid(): number {
+  for (const candidate of [999_999_999, 2_000_000_000, 500_000_000]) {
+    try {
+      process.kill(candidate, 0)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ESRCH') return candidate
+    }
+  }
+  throw new Error('Could not find an unused PID for testing')
+}
+
+test('stale lock recovery reclaims dead-PID and expired locks for saving and apply while preserving live locks', async (t) => {
+  const { config, source, run } = await setup(t)
+  const deadPid = findDeadPid()
+  const ownerDir = join(config.stateDir, 'builds', digest(owner))
+  await mkdir(ownerDir, { recursive: true })
+
+  // 1) Dead-PID .saving lock is recovered automatically
+  const saveLock = join(ownerDir, '.saving')
+  await mkdir(saveLock, { mode: 0o700 })
+  await writeFile(join(saveLock, 'owner.json'), JSON.stringify({ pid: deadPid, startedAt: Date.now() }))
+  const firstId = randomUUID()
+  await saveBuild(
+    config,
+    owner,
+    { buildId: firstId, location: 'local', checks: [], changedPaths: ['a.txt'], diff: '', canApply: false },
+    undefined,
+    tree({ 'a.txt': 'hello' }),
+  )
+  assert.ok((await run.archive({ owner, buildId: firstId }, opts())).length > 0)
+
+  // 2) Expired .saving lock (>5m, even without owner.json) is recovered automatically
+  await mkdir(saveLock, { mode: 0o700 })
+  const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000)
+  await utimes(saveLock, tenMinAgo, tenMinAgo)
+  const secondId = randomUUID()
+  await saveBuild(
+    config,
+    owner,
+    { buildId: secondId, location: 'local', checks: [], changedPaths: ['b.txt'], diff: '', canApply: false },
+    undefined,
+    tree({ 'b.txt': 'world' }),
+  )
+  assert.ok((await run.archive({ owner, buildId: secondId }, opts())).length > 0)
+
+  // 3) applying-<hash> stale lock recovery vs live lock protection
+  const file = join(source.ref, 'note.md')
+  await writeFile(file, 'old')
+  const base = await snapshot(config, source, opts().signal)
+  const next = tree({ 'note.md': 'updated' })
+  const applyRef = { owner, buildId: randomUUID() }
+  await saveBuild(
+    config,
+    owner,
+    {
+      ...applyRef,
+      ...makeDiff(base, next),
+      location: 'local',
+      canApply: true,
+      sourceDigest: fingerprint(base),
+      checks: [],
+    },
+    source,
+    next,
+  )
+  const applyLock = join(config.stateDir, 'applying-' + digest(source.ref))
+
+  // Live lock (current PID + fresh startedAt) must NOT be stolen
+  await mkdir(applyLock, { mode: 0o700 })
+  await writeFile(join(applyLock, 'owner.json'), JSON.stringify({ pid: process.pid, startedAt: Date.now() }))
+  await assert.rejects(run.apply(applyRef, opts()), /application lock/)
+
+  // Expired lock (live PID but startedAt > 5m ago) MUST be recovered
+  await writeFile(
+    join(applyLock, 'owner.json'),
+    JSON.stringify({ pid: process.pid, startedAt: Date.now() - 6 * 60 * 1000 }),
+  )
+  const applied = await run.apply(applyRef, opts())
+  assert.deepEqual(applied.applied, ['note.md'])
+  assert.equal(await readFile(file, 'utf8'), 'updated')
+
+  // Dead-PID apply lock MUST also be recovered
+  const base2 = await snapshot(config, source, opts().signal)
+  const next2 = tree({ 'note.md': 'final' })
+  const applyRef2 = { owner, buildId: randomUUID() }
+  await saveBuild(
+    config,
+    owner,
+    {
+      ...applyRef2,
+      ...makeDiff(base2, next2),
+      location: 'local',
+      canApply: true,
+      sourceDigest: fingerprint(base2),
+      checks: [],
+    },
+    source,
+    next2,
+  )
+  await mkdir(applyLock, { mode: 0o700 })
+  await writeFile(join(applyLock, 'owner.json'), JSON.stringify({ pid: deadPid, startedAt: Date.now() }))
+  const applied2 = await run.apply(applyRef2, opts())
+  assert.deepEqual(applied2.applied, ['note.md'])
+  assert.equal(await readFile(file, 'utf8'), 'final')
+})
+
+test('build archive LRU GC prunes oldest unlocked builds for storage and count limits while protecting locked builds', async (t) => {
+  const { config, run } = await setup(t)
+  config.storageMiB = 1
+  const ownerDir = join(config.stateDir, 'builds', digest(owner))
+  const saveSized = async (bytes: number, ageOffsetSec: number) => {
+    const buildId = randomUUID()
+    await saveBuild(
+      config,
+      owner,
+      { buildId, location: 'local', checks: [], changedPaths: ['blob.bin'], diff: '', canApply: false },
+      undefined,
+      new Map([['blob.bin', randomBytes(bytes)]]),
+    )
+    const ts = new Date(Date.now() - ageOffsetSec * 1000)
+    await utimes(join(ownerDir, buildId), ts, ts)
+    return buildId
+  }
+
+  // Storage-limit LRU pruning: three 350KB builds exceed 1 MiB, so the oldest is pruned to reach <= 0.9 MiB.
+  const oldest = await saveSized(350_000, 120)
+  const middle = await saveSized(350_000, 60)
+  const newest = await saveSized(350_000, 10)
+  await assert.rejects(run.archive({ owner, buildId: oldest }, opts()), /unavailable/)
+  assert.ok((await run.archive({ owner, buildId: middle }, opts())).length >= 350_000)
+  assert.ok((await run.archive({ owner, buildId: newest }, opts())).length >= 350_000)
+
+  // Locked build cannot be pruned and causes quota rejection when locked entries fill storage.
+  const applyLock = join(config.stateDir, 'applying-' + digest('locked-source'))
+  await mkdir(applyLock, { mode: 0o700 })
+  await writeFile(
+    join(applyLock, 'owner.json'),
+    JSON.stringify({ pid: process.pid, startedAt: Date.now(), buildId: middle }),
+  )
+  const lockedPayload: Tree = new Map([['big.bin', randomBytes(750_000)]])
+  await assert.rejects(
+    saveBuild(
+      config,
+      owner,
+      {
+        buildId: randomUUID(),
+        location: 'local',
+        checks: [],
+        changedPaths: ['big.bin'],
+        diff: '',
+        canApply: false,
+      },
+      undefined,
+      lockedPayload,
+    ),
+    /archive limit/,
+  )
+  // Protected locked build must survive while unlocked newest was pruned trying to free space.
+  assert.ok((await run.archive({ owner, buildId: middle }, opts())).length >= 350_000)
+  await rm(applyLock, { recursive: true, force: true })
+
+  // Count-limit LRU pruning: keep count under maxBuilds by pruning oldest builds.
+  const countOwner = 'count-owner'
+  const countDir = join(config.stateDir, 'builds', digest(countOwner))
+  config.storageMiB = 16
+  config.maxBuilds = 4
+  const ids: string[] = []
+  for (let i = 0; i < 6; i++) {
+    const buildId = randomUUID()
+    await saveBuild(
+      config,
+      countOwner,
+      { buildId, location: 'local', checks: [], changedPaths: ['f.txt'], diff: '', canApply: false },
+      undefined,
+      tree({ 'f.txt': 'build-' + i }),
+    )
+    const ts = new Date(Date.now() - (60 - i * 10) * 1000)
+    await utimes(join(countDir, buildId), ts, ts)
+    ids.push(buildId)
+  }
+  const remaining = (await readdir(countDir)).filter((name) => !name.startsWith('.'))
+  assert.equal(remaining.length, 4)
+  await assert.rejects(run.archive({ owner: countOwner, buildId: ids[0] }, opts()), /unavailable/)
+  await assert.rejects(run.archive({ owner: countOwner, buildId: ids[1] }, opts()), /unavailable/)
+  assert.ok((await run.archive({ owner: countOwner, buildId: ids[5] }, opts())).length > 0)
+})
+
+test('reapOrphanContainers removes dead-runner and expired containers and ignores unavailable Docker', async (t) => {
+  const { dir } = await setup(t)
+  assert.deepEqual(await reapOrphanContainers(join(dir, 'missing-docker')), [])
+
+  const deadPid = findDeadPid()
+  const idLive = 'a'.repeat(64)
+  const idDead = 'b'.repeat(64)
+  const idExpired = 'c'.repeat(64)
+  const logFile = join(dir, 'removed.log')
+  const nowIso = new Date().toISOString()
+  const oldIso = new Date(Date.now() - 20 * 60 * 1000).toISOString()
+  const mockDocker = join(dir, 'mock-docker')
+  await writeFile(
+    mockDocker,
+    [
+      '#!/usr/bin/env node',
+      "const fs = require('node:fs')",
+      'const args = process.argv.slice(2)',
+      "if (args[0] === 'ps') {",
+      `  process.stdout.write(${JSON.stringify([idLive, idDead, idExpired].join('\n') + '\n')})`,
+      '  process.exit(0)',
+      '}',
+      "if (args[0] === 'container' && args[1] === 'inspect') {",
+      `  const lines = [`,
+      `    [${JSON.stringify(idLive)}, ${JSON.stringify(nowIso)}, ${JSON.stringify(nowIso)}, 'running', 'job-1', ${JSON.stringify(String(process.pid))}, ''].join('\\t'),`,
+      `    [${JSON.stringify(idDead)}, ${JSON.stringify(nowIso)}, ${JSON.stringify(nowIso)}, 'running', 'job-2', ${JSON.stringify(String(deadPid))}, ''].join('\\t'),`,
+      `    [${JSON.stringify(idExpired)}, ${JSON.stringify(oldIso)}, ${JSON.stringify(oldIso)}, 'exited', 'job-3', '', ''].join('\\t'),`,
+      '  ]',
+      "  process.stdout.write(lines.join('\\n') + '\\n')",
+      '  process.exit(0)',
+      '}',
+      "if (args[0] === 'rm' && args[1] === '--force') {",
+      `  fs.appendFileSync(${JSON.stringify(logFile)}, args[2] + '\\n')`,
+      "  process.stdout.write(args[2] + '\\n')",
+      '  process.exit(0)',
+      '}',
+      'process.exit(1)',
+    ].join('\n'),
+  )
+  await chmod(mockDocker, 0o755)
+  const removed = await reapOrphanContainers(mockDocker, 60_000)
+  assert.deepEqual(removed, [idDead, idExpired])
+  assert.deepEqual((await readFile(logFile, 'utf8')).trim().split('\n'), [idDead, idExpired])
 })
 
 test('cloud adapter contract test: secrets stay outside commands, registry only for installs, no persistent VM', async () => {
@@ -433,3 +703,258 @@ test('concurrent cloud candidates never share an instance, staged files or teard
   }
   assert.equal(instances[1].deleted, true)
 })
+
+test('RegistryCache caches verified tarballs and packuments, expires metadata TTL and prunes LRU', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'idk-regcache-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const gzipHeader = Buffer.from([0x1f, 0x8b, 0x08, 0x00])
+  const tgzA = Buffer.concat([gzipHeader, Buffer.alloc(600, 0x41)])
+  const tgzB = Buffer.concat([gzipHeader, Buffer.alloc(600, 0x42)])
+  const tgzC = Buffer.concat([gzipHeader, Buffer.alloc(600, 0x43)])
+  const sha512A = 'sha512-' + createHash('sha512').update(tgzA).digest('base64')
+  const cache = new RegistryCache(dir, 1400, 50)
+  await cache.set('/pkg-a/-/pkg-a-1.0.0.tgz', { status: 200, type: 'application/octet-stream', body: tgzA })
+  const hitA = await cache.get('/pkg-a/-/pkg-a-1.0.0.tgz', sha512A)
+  assert.ok(hitA && hitA.body.equals(tgzA))
+  // Wrong integrity invalidates and evicts corrupted cache entry
+  const badIntegrity = await cache.get('/pkg-a/-/pkg-a-1.0.0.tgz', 'sha512-invalid==')
+  assert.equal(badIntegrity, undefined)
+  assert.equal(await cache.get('/pkg-a/-/pkg-a-1.0.0.tgz'), undefined)
+  // Packument TTL expires cleanly
+  const metaBody = Buffer.from(JSON.stringify({ name: 'pkg-a', versions: {} }))
+  await cache.set('/pkg-a', { status: 200, type: 'application/json', body: metaBody })
+  assert.ok((await cache.get('/pkg-a'))?.body.equals(metaBody))
+  await new Promise((r) => setTimeout(r, 70))
+  assert.equal(await cache.get('/pkg-a'), undefined)
+  // LRU eviction when exceeding maxBytes (1400 B)
+  await cache.set('/pkg-a/-/pkg-a-1.0.0.tgz', { status: 200, type: 'application/octet-stream', body: tgzA })
+  await new Promise((r) => setTimeout(r, 15))
+  await cache.set('/pkg-b/-/pkg-b-1.0.0.tgz', { status: 200, type: 'application/octet-stream', body: tgzB })
+  await new Promise((r) => setTimeout(r, 15))
+  await cache.set('/pkg-c/-/pkg-c-1.0.0.tgz', { status: 200, type: 'application/octet-stream', body: tgzC })
+  assert.equal(await cache.get('/pkg-a/-/pkg-a-1.0.0.tgz'), undefined)
+  assert.ok(await cache.get('/pkg-c/-/pkg-c-1.0.0.tgz'))
+})
+
+test('toPreview inlines CSS as <style> without double-base64, supports extended MIME types and static dynamic imports', () => {
+  const bundle: Tree = new Map([
+    [
+      '/index.html',
+      Buffer.from(
+        '<!doctype html><html><head><link rel="stylesheet" href="/app.css" media="screen"></head>' +
+          '<body><video src="/clip.mp4"></video><script type="module" src="/main.js"></script></body></html>',
+      ),
+    ],
+    [
+      '/app.css',
+      Buffer.from(
+        'body { color: #111; content: "</style><script>x</script>"; background: url("/font.otf"); }',
+      ),
+    ],
+    ['/font.otf', Buffer.from('OTTO-font-bytes')],
+    ['/clip.mp4', Buffer.from('mp4-bytes')],
+    [
+      '/main.js',
+      Buffer.from('export async function go(){ const m = await import("./lazy.js"); return m.val }'),
+    ],
+    ['/lazy.js', Buffer.from('export const val = 42')],
+  ])
+  const out = toPreview(bundle)
+  assert.equal(out.clipped, false)
+  assert.ok(out.preview)
+  assert.ok(!out.preview.includes('data:text/css;base64,'), 'CSS should inline into <style> without base64')
+  assert.ok(out.preview.includes('<style media="screen">'))
+  assert.ok(!out.preview.includes('</style><script>x</script>'), 'closing style tag must be escaped')
+  assert.ok(out.preview.includes('data:font/otf;base64,'))
+  assert.ok(out.preview.includes('data:video/mp4;base64,'))
+  assert.ok(out.preview.includes('"@idk/preview-1"'), 'static-literal dynamic import should be mapped')
+})
+
+const hasChromium = !!browserCommand()
+const VALID_PIXEL_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+test(
+  'browserAudit captures desktop & mobile JPEG screenshots on a clean accessible page and preserves browserChecks compatibility',
+  { skip: !hasChromium },
+  async (t) => {
+    const doc =
+      '<!doctype html><html lang="ko"><head><title>Clean Page</title></head>' +
+      `<body><main><h1 data-idk="hero">안녕하세요</h1><img src="${VALID_PIXEL_PNG}" alt="pixel"></main></body></html>`
+    const audit = await browserAudit(doc, [{ selector: '[data-idk="hero"]', text: '안녕하세요' }], {
+      signal: AbortSignal.timeout(40_000),
+    })
+    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.equal(audit.checks.length, 2)
+    assert.ok(audit.checks.every((c) => c.status === 'passed'))
+    assert.match(audit.screenshots?.desktop ?? '', /^data:image\/jpeg;base64,/)
+    assert.match(audit.screenshots?.mobile ?? '', /^data:image\/jpeg;base64,/)
+    assert.equal(audit.consoleErrors, undefined)
+    assert.equal(audit.brokenImages, undefined)
+    assert.equal(audit.a11yViolations, undefined)
+
+    const legacyChecks = await browserChecks(doc, [{ selector: '[data-idk="hero"]', text: '안녕하세요' }], {
+      signal: AbortSignal.timeout(40_000),
+    })
+    assert.equal(legacyChecks.length, 2)
+    assert.ok(legacyChecks.every((c) => c.status === 'passed'))
+  },
+)
+
+test(
+  'browserAudit captures console.error and fails on uncaught pageerror with actionable diagnostics',
+  { skip: !hasChromium },
+  async (t) => {
+    const consoleOnlyDoc =
+      '<!doctype html><html lang="en"><head><title>Console Only</title></head>' +
+      '<body><h1>Loaded</h1><script>console.error("console-diag-123")</script></body></html>'
+    const consoleAudit = await browserAudit(consoleOnlyDoc, [], { signal: AbortSignal.timeout(40_000) })
+    if (consoleAudit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.ok(consoleAudit.checks.every((c) => c.status === 'passed'))
+    assert.deepEqual(consoleAudit.consoleErrors, ['console-diag-123'])
+    assert.match(consoleAudit.checks[0].detail ?? '', /console errors \(1\): console-diag-123/)
+
+    const crashDoc =
+      '<!doctype html><html lang="en"><head><title>Page Error</title></head>' +
+      '<body><h1>Visible</h1><script>console.error("secondary-err")</script><script>throw new Error("boom-runtime-42")</script></body></html>'
+    const crashAudit = await browserAudit(crashDoc, [], { signal: AbortSignal.timeout(40_000) })
+    assert.ok(crashAudit.checks.every((c) => c.status === 'failed'))
+    assert.match(crashAudit.checks[0].detail ?? '', /boom-runtime-42/)
+    assert.ok(crashAudit.consoleErrors?.some((e) => e.includes('boom-runtime-42')))
+    assert.ok(crashAudit.consoleErrors?.includes('secondary-err'))
+    assert.match(crashAudit.screenshots?.desktop ?? '', /^data:image\/jpeg;base64,/)
+  },
+)
+
+test(
+  'browserAudit detects broken images (naturalWidth === 0) while allowing valid images',
+  { skip: !hasChromium },
+  async (t) => {
+    const doc =
+      '<!doctype html><html lang="en"><head><title>Images</title></head><body>' +
+      `<img src="${VALID_PIXEL_PNG}" alt="good-img">` +
+      '<img src="data:image/png;base64,bm90LWEtcG5n" alt="corrupt-img">' +
+      '<img src="" alt="empty-img">' +
+      '</body></html>'
+    const audit = await browserAudit(doc, [], { signal: AbortSignal.timeout(40_000) })
+    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.ok(audit.checks.every((c) => c.status === 'failed'))
+    assert.match(audit.checks[0].detail ?? '', /Broken images \(2\)/)
+    assert.equal(audit.brokenImages?.length, 2)
+    assert.ok(audit.brokenImages?.some((item) => item.includes('corrupt-img')))
+    assert.ok(audit.brokenImages?.some((item) => item.includes('empty-img')))
+    assert.ok(!audit.brokenImages?.some((item) => item.includes('good-img')))
+  },
+)
+
+test(
+  'browserAudit runs built-in WCAG accessibility audit and aggregates unique violation counts',
+  { skip: !hasChromium },
+  async (t) => {
+    const doc =
+      '<!doctype html><html><head></head><body>' +
+      `<img src="${VALID_PIXEL_PNG}">` +
+      '<button></button>' +
+      '<a href="#section"></a>' +
+      '<input type="text">' +
+      '<h1>Title</h1><h3>Skipped Heading</h3>' +
+      '<div id="dup">One</div><div id="dup">Two</div>' +
+      '</body></html>'
+    const audit = await browserAudit(doc, [], { signal: AbortSignal.timeout(40_000) })
+    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.ok(audit.checks.every((c) => c.status === 'passed'))
+    const byId = new Map((audit.a11yViolations ?? []).map((v) => [v.id, v]))
+    for (const expectedId of [
+      'image-alt',
+      'button-name',
+      'link-name',
+      'label',
+      'document-title',
+      'html-has-lang',
+      'heading-order',
+      'duplicate-id',
+    ]) {
+      const entry = byId.get(expectedId)
+      assert.ok(entry, 'missing a11y violation: ' + expectedId)
+      assert.equal(entry.count, 1, 'count should not double across desktop & mobile for ' + expectedId)
+      assert.ok(entry.impact.length > 0)
+      assert.ok(entry.help.length > 0)
+    }
+    assert.match(audit.checks[0].detail ?? '', /a11y issues/)
+  },
+)
+
+test(
+  'browserAudit reports exact failing selector and missing vs text mismatch in Check.detail',
+  { skip: !hasChromium },
+  async (t) => {
+    const doc =
+      '<!doctype html><html lang="en"><head><title>Selectors</title></head>' +
+      '<body><h1 data-idk="hero">Actual Headline</h1></body></html>'
+    const audit = await browserAudit(
+      doc,
+      [
+        { selector: '[data-idk="missing-cta"]' },
+        { selector: '[data-idk="hero"]', text: 'Expected Headline' },
+      ],
+      { signal: AbortSignal.timeout(40_000) },
+    )
+    if (audit.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.ok(audit.checks.every((c) => c.status === 'failed'))
+    for (const check of audit.checks) {
+      assert.match(check.detail ?? '', /Missing element: \[data-idk="missing-cta"\]/)
+      assert.match(
+        check.detail ?? '',
+        /Text mismatch at \[data-idk="hero"\]: expected "Expected Headline" \(got "Actual Headline"\)/,
+      )
+    }
+    assert.match(audit.screenshots?.desktop ?? '', /^data:image\/jpeg;base64,/)
+    assert.match(audit.screenshots?.mobile ?? '', /^data:image\/jpeg;base64,/)
+  },
+)
+
+test(
+  'executor.build attaches browser screenshots, consoleErrors and a11yViolations onto BuildResult',
+  { skip: !hasChromium },
+  async (t) => {
+    const { run } = await setup(t)
+    const built = await run.build(
+      {
+        owner,
+        location: 'local',
+        files: {
+          'index.html':
+            '<!doctype html><html lang="ko"><head><title>Build Audit</title></head>' +
+            '<body><h1 id="title">빌드 확인</h1><button></button><script>console.error("build-diag")</script></body></html>',
+        },
+        checks: [{ selector: '#title', text: '빌드 확인' }],
+      },
+      { signal: AbortSignal.timeout(45_000) },
+    )
+    if (built.checks.some((c) => c.name === 'browser' && c.status === 'unknown')) {
+      t.skip('Sandboxed Chromium unavailable in this environment')
+      return
+    }
+    assert.equal(built.checks.filter((c) => c.name.startsWith('browser ') && c.status === 'passed').length, 2)
+    assert.match(built.screenshots?.desktop ?? '', /^data:image\/jpeg;base64,/)
+    assert.match(built.screenshots?.mobile ?? '', /^data:image\/jpeg;base64,/)
+    assert.deepEqual(built.consoleErrors, ['build-diag'])
+    assert.equal(built.brokenImages, undefined)
+    assert.ok(built.a11yViolations?.some((v) => v.id === 'button-name'))
+  },
+)

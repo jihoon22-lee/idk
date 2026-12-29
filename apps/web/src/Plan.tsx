@@ -1,5 +1,5 @@
-import { useState, useRef, useEffect } from 'react'
-import { ArrowRight, ChevronDown, SlidersHorizontal, Sparkles, Pencil } from 'lucide-react'
+import { useState, useRef, useEffect, useMemo } from 'react'
+import { AlertTriangle, ArrowRight, ChevronDown, SlidersHorizontal, Sparkles, Pencil } from 'lucide-react'
 import {
   actions,
   formats,
@@ -14,6 +14,23 @@ import { useApp } from './state.tsx'
 import { clean, connectionFor, Modal, routeName, Switch } from './common.tsx'
 import { ModelForm, RouteSelect } from './ModelForm.tsx'
 import type { Request } from './Composer.tsx'
+
+const emptyAngles: string[] = []
+
+const pricingSourceLabels = {
+  env: '직접 단가',
+  catalog: '카탈로그 단가',
+  builtin: '기본 기준표',
+} as const
+
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebounced(value), delayMs)
+    return () => window.clearTimeout(timer)
+  }, [value, delayMs])
+  return debounced
+}
 
 export default function Plan({
   request,
@@ -50,19 +67,29 @@ export default function Plan({
         : settings,
   )
   const format = proposing ? 'idea' : preferredFormat
-  const prefs = proposing ? { ...personal, strategy: 'single' as const, count: 1, blind: false } : personal
-  const same = prev && !fresh && (prev.uploads?.length ?? 0) + (prev.urls?.length ?? 0) > 0 ? prev : undefined
-  const uploads = Array.from(
-    new Map([...(reuse && same ? same.uploads : []), ...files].map((f) => [f.id, f])).values(),
+  const prefs = useMemo(
+    () => (proposing ? { ...personal, strategy: 'single' as const, count: 1, blind: false } : personal),
+    [proposing, personal],
   )
-  const addresses = Array.from(new Set([...(reuse && same ? same.urls : []), ...urls]))
+  const same = prev && !fresh && (prev.uploads?.length ?? 0) + (prev.urls?.length ?? 0) > 0 ? prev : undefined
+  const uploads = useMemo(
+    () =>
+      Array.from(new Map([...(reuse && same ? same.uploads : []), ...files].map((f) => [f.id, f])).values()),
+    [reuse, same, files],
+  )
+  const addresses = useMemo(
+    () => Array.from(new Set([...(reuse && same ? same.urls : []), ...urls])),
+    [reuse, same, urls],
+  )
   const [advanced, expand] = useState(false)
   const [pending, wait] = useState(false)
   const source = !fresh && state?.sourceContext?.paths?.length ? state.sourceContext : undefined
   const [includeSource, consent] = useState(false)
   const [useSearch, setSearch] = useState(false)
   const [keep, keepSet] = useState<string[]>(action === 'keep' ? (state?.pins.map((p) => p.id) ?? []) : [])
-  const ds = directions(prefs, format, action, fresh ? 0 : (prev?.nextAlternative ?? 0))
+  const nextAlt = fresh ? 0 : (prev?.nextAlternative ?? 0)
+  const ds = useMemo(() => directions(prefs, format, action, nextAlt), [prefs, format, action, nextAlt])
+  const effectiveRequest = useMemo(() => ({ ...request, action }), [request, action])
   const shown = useRef(false)
   useEffect(() => {
     if (app.overlay) shown.current = true
@@ -165,8 +192,15 @@ export default function Plan({
   }
   const title = action === 'new' ? '탐색 계획' : actions[action]
   const searchReady = ds.every(
-    (d) => d.route && (d.route.via === 'server' ? app.options.server.search : app.options.remote?.search),
+    (d) =>
+      d.route &&
+      (connectionFor(app.options, d.route)?.capabilities.webSearch ||
+        (d.route.via === 'server' ? app.options.server.search : app.options.remote?.search)),
   )
+  const imageGenSupported = ds.some((d) => connectionFor(app.options, d.route)?.capabilities.imageGeneration)
+  useEffect(() => {
+    if (!searchReady && useSearch) setSearch(false)
+  }, [searchReady, useSearch])
   if (app.overlay) return null
   return (
     <Modal
@@ -215,7 +249,7 @@ export default function Plan({
         {proposing ? (
           <div className="notice">
             <span className="inline">
-              <Sparkles size={16} />
+              <Sparkles size={16} className="text-accent" />
               {routeName(ds[0].route, app.options)} · 요청 분석과 방향 추천 1회
             </span>
           </div>
@@ -289,21 +323,28 @@ export default function Plan({
                 </select>
               </label>
             </div>
-            <div className="angle-label row">
-              <small>후보별로 살펴볼 방향</small>
-              <button className="ghost small" aria-pressed={editAngles} onClick={() => edit(!editAngles)}>
+            <div className="row -mb-2.5">
+              <small className="text-[13px] font-semibold text-body">후보별로 살펴볼 방향</small>
+              <button
+                type="button"
+                className="ghost small min-h-8 text-xs aria-pressed:text-link"
+                aria-pressed={editAngles}
+                onClick={() => edit(!editAngles)}
+              >
                 <Pencil size={13} />
                 {editAngles ? '수정 마침' : '직접 수정'}
               </button>
             </div>
-            <div className="directions">
+            <div className="divide-y divide-line rounded-md border border-line bg-panel px-3.5">
               {ds.map(({ route, angle }, i) => (
-                <div key={i} className="direction">
-                  <b>{String.fromCharCode(65 + i)}</b>
-                  <div className="flex-1">
+                <div key={i} className="direction flex min-w-0 items-center gap-3 py-3 text-sm">
+                  <b className="grid h-7 w-7 shrink-0 place-items-center rounded-sm bg-accent-soft text-[13px] font-bold text-link">
+                    {String.fromCharCode(65 + i)}
+                  </b>
+                  <div className="min-w-0 flex-1 font-medium text-ink">
                     {editAngles ? (
                       <textarea
-                        className="input angle"
+                        className="input mb-1 resize-y px-2.5 py-2 text-base leading-normal sm:text-[13px]"
                         rows={2}
                         maxLength={1000}
                         aria-label={String.fromCharCode(65 + i) + ' 탐색 방향'}
@@ -319,21 +360,23 @@ export default function Plan({
                       angles[i]?.trim() || angle
                     )}
                     {prefs.strategy === 'models' ? (
-                      <RouteSelect
-                        title={'후보 ' + (i + 1) + ' 모델'}
-                        value={route}
-                        onChange={(r) => {
-                          if (i === 0) update({ route: r })
-                          else if (r) {
-                            const list = [...prefs.alternatives]
-                            list[i - 1] = r
-                            update({ alternatives: list })
-                          }
-                        }}
-                      />
+                      <div className="mt-1.5">
+                        <RouteSelect
+                          title={'후보 ' + (i + 1) + ' 모델'}
+                          value={route}
+                          onChange={(r) => {
+                            if (i === 0) update({ route: r })
+                            else if (r) {
+                              const list = [...prefs.alternatives]
+                              list[i - 1] = r
+                              update({ alternatives: list })
+                            }
+                          }}
+                        />
+                      </div>
                     ) : (
                       app.signed && (
-                        <small>
+                        <small className="block text-xs font-normal leading-relaxed text-muted">
                           {routeName(route, app.options)}{' '}
                           {route && '· ' + (route.via === 'server' ? '서버' : '개인 실행기')}
                         </small>
@@ -377,21 +420,51 @@ export default function Plan({
                 onChange={setSearch}
               />
             )}
-            <button className="ghost" onClick={() => expand(!advanced)}>
+            {!proposing && (format === 'image' || useSearch) && (
+              <div
+                role="note"
+                className="flex items-start gap-2 rounded-md border border-caution/30 bg-caution-bg px-3.5 py-2.5 text-[13px] leading-relaxed text-caution"
+              >
+                <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <strong className="block font-semibold">
+                    {format === 'image' && useSearch
+                      ? '이미지 생성 및 웹 검색 요청 안내'
+                      : format === 'image'
+                        ? '이미지 생성 요청 안내'
+                        : '웹 검색 요청 안내'}
+                  </strong>
+                  <p className="m-0 text-xs leading-relaxed">
+                    {format === 'image' && useSearch
+                      ? '이미지 생성과 웹 검색 요청이 선택한 공급자 계정으로 전송되며, 일반 텍스트 토큰 외에 별도 공급자 요금이 발생할 수 있습니다.'
+                      : format === 'image'
+                        ? imageGenSupported
+                          ? '이미지 생성 요청이 선택한 공급자 계정으로 전송되며, 이미지 생성 단가에 따라 공급자 요금이 발생할 수 있습니다.'
+                          : '선택한 모델은 직접 이미지 생성을 지원하지 않아 이미지 시안과 프롬프트 문서로 생성됩니다. 이미지 생성이 가능한 모델(OpenAI·Gemini·OpenRouter)을 고르면 실제 이미지가 생성됩니다.'
+                        : '웹 검색 요청이 선택한 공급자 또는 검색 서비스로 전송되며, 별도의 검색 비용이 발생할 수 있습니다.'}
+                  </p>
+                </div>
+              </div>
+            )}
+            <button type="button" className="ghost justify-start" onClick={() => expand(!advanced)}>
               <SlidersHorizontal size={15} />
-              모델 및 예산 설정 <ChevronDown size={14} />
+              모델 및 예산 설정{' '}
+              <ChevronDown
+                size={14}
+                className={advanced ? 'rotate-180 transition-transform' : 'transition-transform'}
+              />
             </button>
             {advanced && <ModelForm settings={prefs} change={custom} />}
             <Estimate
               directions={ds}
               text={text}
               state={state}
-              request={{ ...request, action }}
+              request={effectiveRequest}
               format={format}
               prefs={prefs}
               files={uploads}
               urls={addresses}
-              angles={proposing ? [] : angles}
+              angles={proposing ? emptyAngles : angles}
               keep={keep}
               includeSource={includeSource}
               useSearch={useSearch}
@@ -412,10 +485,11 @@ export default function Plan({
           </p>
         )}
         <div className="row end">
-          <button className="ghost" disabled={pending} onClick={close}>
+          <button type="button" className="ghost" disabled={pending} onClick={close}>
             닫기
           </button>
           <button
+            type="button"
             className="primary"
             disabled={pending || (!text.trim() && ((fresh && !keep.length) || action === 'new' || proposing))}
             onClick={() => app.safe(start)}
@@ -440,6 +514,7 @@ export default function Plan({
     </Modal>
   )
 }
+
 function Estimate({
   directions: ds,
   text,
@@ -468,68 +543,120 @@ function Estimate({
   urls: string[]
 }) {
   const app = useApp()
-  let inputChars = text.length
-  const scope: string[] = []
-  let warning = ''
-  try {
-    const plan = createRound(state ?? empty(prefs), {
-      action: request.action,
-      text,
-      format,
-      jobs: app.jobs,
-      settings: prefs,
-      parentIds: request.parentIds,
-      angles,
-      keepIds: keep,
-      preferences: app.preferences,
-      sourceConsent: includeSource,
-      search: useSearch,
-      uploads: files,
-      urls,
-    })
-    const one = plan.payloads[0]
-    scope.push(
-      ...one.parents.map(
-        (p) => p.title + (Object.keys(p.files).length ? ' · ' + Object.keys(p.files).join(', ') : ''),
-      ),
-    )
-    scope.push(...one.pins.map((p) => p.label + ' · ' + clean(p.value, 120)))
-    if (one.decisions.length) scope.push('확정된 결정 ' + one.decisions.length + '건')
-    if (one.excluded.length) scope.push('제외한 방향 ' + one.excluded.length + '개')
-    if (one.context.length) scope.push('개인 선호 ' + one.context.length + '건')
-    if (one.conversation?.length) scope.push('이전 대화 ' + one.conversation.length + '건')
-    if (one.projectFiles) scope.push('소스 파일 · ' + one.projectFiles.paths.join(', '))
-    scope.push(...files.map((f) => f.name), ...urls)
-    inputChars = JSON.stringify(plan.payloads[0], (k, v) =>
-      typeof v === 'string' && k === 'index.html'
-        ? v.replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, '')
-        : v,
-    ).length
-  } catch (e) {
-    if (ds.every((d) => !!d.route)) warning = e instanceof Error ? e.message : '입력 확인 필요'
-  }
-  const tin = Math.ceil((1300 + inputChars) * 0.65)
-  const tout = ['code', 'prototype'].includes(format) ? 5000 : 1500
-  const prices = ds.map((d) => d.route && connectionFor(app.options, d.route)?.pricing?.[d.route.model])
-  const cost = prices.every(Boolean)
-    ? prices.reduce((sum, p) => sum + (p!.input * tin + p!.output * tout) / 1e6, 0)
-    : undefined
+  const debouncedText = useDebouncedValue(text, 150)
+  const debouncedAngles = useDebouncedValue(angles, 150)
+  const { scope, warning, tin, tout, cost, pricingSources } = useMemo(() => {
+    let inputChars = debouncedText.length
+    const scopeItems: string[] = []
+    let warn = ''
+    try {
+      const plan = createRound(state ?? empty(prefs), {
+        action: request.action,
+        text: debouncedText,
+        format,
+        jobs: app.jobs,
+        settings: prefs,
+        parentIds: request.parentIds,
+        angles: debouncedAngles,
+        keepIds: keep,
+        preferences: app.preferences,
+        sourceConsent: includeSource,
+        search: useSearch,
+        uploads: files,
+        urls,
+      })
+      const one = plan.payloads[0]
+      scopeItems.push(
+        ...one.parents.map(
+          (p) => p.title + (Object.keys(p.files).length ? ' · ' + Object.keys(p.files).join(', ') : ''),
+        ),
+      )
+      scopeItems.push(...one.pins.map((p) => p.label + ' · ' + clean(p.value, 120)))
+      if (one.decisions.length) scopeItems.push('확정된 결정 ' + one.decisions.length + '건')
+      if (one.excluded.length) scopeItems.push('제외한 방향 ' + one.excluded.length + '개')
+      if (one.context.length) scopeItems.push('개인 선호 ' + one.context.length + '건')
+      if (one.conversation?.length) scopeItems.push('이전 대화 ' + one.conversation.length + '건')
+      if (one.projectFiles) scopeItems.push('소스 파일 · ' + one.projectFiles.paths.join(', '))
+      scopeItems.push(...files.map((f) => f.name), ...urls)
+      inputChars = JSON.stringify(plan.payloads[0], (k, v) =>
+        typeof v === 'string' && k === 'index.html'
+          ? v.replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, '')
+          : v,
+      ).length
+    } catch (e) {
+      if (ds.every((d) => !!d.route)) warn = e instanceof Error ? e.message : '입력 확인 필요'
+    }
+    const tokensIn = Math.ceil((1300 + inputChars) * 0.65)
+    const tokensOut = ['code', 'prototype'].includes(format) ? 5000 : 1500
+    const prices = ds.map((d) => d.route && connectionFor(app.options, d.route)?.pricing?.[d.route.model])
+    const hasAllPrices = prices.length > 0 && prices.every(Boolean)
+    const estimatedCost = hasAllPrices
+      ? prices.reduce((sum, p) => sum + (p!.input * tokensIn + p!.output * tokensOut) / 1e6, 0)
+      : undefined
+    const sources = hasAllPrices
+      ? Array.from(
+          new Set(
+            prices
+              .map((p) => p?.source)
+              .filter((s): s is keyof typeof pricingSourceLabels => !!s && s in pricingSourceLabels),
+          ),
+        )
+      : []
+    return {
+      scope: scopeItems,
+      warning: warn,
+      tin: tokensIn,
+      tout: tokensOut,
+      cost: estimatedCost,
+      pricingSources: sources,
+    }
+  }, [
+    state,
+    prefs,
+    request.action,
+    request.parentIds,
+    debouncedText,
+    format,
+    app.jobs,
+    debouncedAngles,
+    keep,
+    app.preferences,
+    includeSource,
+    useSearch,
+    files,
+    urls,
+    ds,
+    app.options,
+  ])
   return (
     <div className="notice">
-      {!!warning && <p className="error">{warning}</p>}
-      <b>
-        {ds.length}회 생성 · 약 {((tin + tout) * ds.length).toLocaleString()} 토큰 ·{' '}
-        {cost == null ? '비용 미확인' : '예상 $' + cost.toFixed(4)}
+      {!!warning && <p className="error font-medium">{warning}</p>}
+      <b className="inline-flex flex-wrap items-center gap-1.5 text-ink">
+        <span>
+          {ds.length}회 생성 · 약 {((tin + tout) * ds.length).toLocaleString()} 토큰 ·{' '}
+          {cost == null ? '비용 미확인' : '예상 $' + cost.toFixed(4)}
+        </span>
+        {cost != null &&
+          pricingSources.map((src) => (
+            <span
+              key={src}
+              className="inline-flex items-center rounded-full bg-inset px-2 py-0.5 text-[11px] font-semibold text-body"
+            >
+              {pricingSourceLabels[src]}
+            </span>
+          ))}
       </b>
       <small>
         텍스트 기준 추정치입니다. 첨부·검색·실행기 내부 사용량은 달라질 수 있습니다. 선택한 모델에 요청과 참고
         자료, 이어갈 후보가 전달됩니다.
       </small>
       {!!scope.length && (
-        <details className="scope-list">
-          <summary>함께 전송할 내용 확인</summary>
+        <details className="mt-2 max-h-[148px] overflow-auto">
+          <summary className="text-xs font-semibold text-ink">함께 전송할 내용 확인</summary>
           {scope.map((v, i) => (
-            <p key={i}>{v}</p>
+            <p key={i} className="my-1.5 border-l-2 border-accent-edge pl-2 text-xs leading-normal text-body">
+              {v}
+            </p>
           ))}
         </details>
       )}

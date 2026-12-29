@@ -28,6 +28,10 @@ COPY apps/web ./apps/web
 RUN pnpm --filter @idk/web build
 
 FROM node AS runtime
+LABEL org.opencontainers.image.title="idk" \
+      org.opencontainers.image.version="0.2.0" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.description="Personal AI workspace for side-by-side exploration and selective composition"
 ENV NODE_ENV=production IDK_PORT=4310 IDK_HOST=0.0.0.0 IDK_DATA_DIR=/var/lib/idk IDK_DISABLE_LOCAL_BUILD=1
 RUN install -d -o node -g node -m 700 /var/lib/idk
 COPY --from=server-deps /opt/idk/ ./

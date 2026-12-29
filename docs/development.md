@@ -20,16 +20,21 @@ pnpm dev
 ```bash
 pnpm release:check
 pnpm format:check
+pnpm lint:check
+pnpm typecheck:scripts
 pnpm build
 pnpm benchmark
 pnpm test
+pnpm test:coverage
 pnpm exec playwright install chromium
 pnpm test:browser
 pnpm test:public
 ```
 
-- `pnpm build`는 모든 모듈의 엄격한 타입 검사를 실행하고 배포용 웹을 빌드한다. 개발 서버를 켜지 않아도 브라우저 테스트는 빌드한 정적 파일을 사용한다.
-- `pnpm test`는 테스트별로 독립된 PostgreSQL과 임시 디렉터리를 사용한다. 로컬에는 `pg_config`와 `initdb`, `pg_ctl`이 필요하다. `IDK_TEST_POSTGRES_BIN`으로 PostgreSQL 바이너리 경로를 지정할 수 있다. 일반 사용자로 실행한다.
+- `pnpm lint:check`는 Biome 린터로 코드 품질·React 훅·보안·접근성 규칙을 검사한다. 코드 서식은 Prettier(`pnpm format:check`)가 전담한다.
+- `pnpm typecheck:scripts`는 `tsconfig.scripts.json`으로 `.mjs` 유틸리티와 빌드 스크립트의 정적 타입을 검사한다.
+- `pnpm build`는 모든 모듈의 엄격한 타입 검사를 실행하고 Tailwind v4 `@theme` 토큰 기반 배포용 웹을 빌드한다. 개발 서버를 켜지 않아도 브라우저 테스트는 빌드한 정적 파일을 사용한다.
+- `pnpm test`는 테스트별로 독립된 PostgreSQL과 임시 디렉터리를 사용한다(`pnpm test:coverage`로 커버리지 요약을 함께 확인). 로컬에는 `pg_config`와 `initdb`, `pg_ctl`이 필요하다. `IDK_TEST_POSTGRES_BIN`으로 PostgreSQL 바이너리 경로를 지정할 수 있다. 일반 사용자로 실행한다.
 - 개발용 서비스가 별도로 있다면 `IDK_TEST_DATABASE_URL`로 테스트 전용 서버를 지정해도 된다. 연결 역할은 임시 데이터베이스 생성·삭제 권한이 필요하다. 운영용 `DATABASE_URL`은 테스트 데이터베이스 선택에 사용되지 않는다.
 - `pnpm test:browser`는 로컬 호환 API의 고정 응답을 사용한다. 실제 세션·프로젝트·첨부·작업·SSE·미리보기·원본 반영을 거쳐 검증하며 접근성 도구로 화면을 확인한다. 테스트가 직접 생성한 원본만 수정한다. 게시 검사는 Linux의 `script`(util-linux)로 실행기 터미널을 열어 임시 Git 저장소와 정적 폴더에만 기록한다. 생성한 페이지 링크는 Playwright가 로컬 파일로 응답한다.
 - `pnpm test:public`은 OpenSSL로 일시적인 로컬 HTTPS 인증서를 만들고 두 계정의 브라우저 및 공개 서비스 모드를 검사한다. 테스트용 인증서 허용은 이 실행에만 적용된다. OpenRouter 코드 교환 함수는 합성 응답을 사용한다. 외부 OAuth 승인이 필요 없다.
@@ -94,11 +99,11 @@ done
 ```bash
 pnpm install --frozen-lockfile
 pnpm pack:release
-(cd dist && sha256sum --check idk-0.1.0-SHA256SUMS)
+(cd dist && sha256sum --check idk-0.2.0-SHA256SUMS)
 ```
 
 `dist`에 커밋한 소스, 현재 컴퓨터와 같은 운영체제·아키텍처의 실행기, 버전과 커밋 및 각 파일의 SHA-256을 담은 매니페스트, 체크섬 목록을 생성한다. `IDK_PACKAGE_DIR`로 출력 위치를 바꿀 수 있다. 실행기는 Node.js 24가 필요하며 하네스 바이너리와 사용자 설정을 포함하지 않는다. 체크섬은 전달 중 파일 손상 확인용이다. 소스와 체크섬의 출처는 별도로 확인한다.
 
 ## 병합 전 확인
 
-GitHub Actions에서 잠금 파일 설치와 Compose 문법, 포맷과 타입, 웹 빌드, 서버와 브라우저 검사, 성능 회귀와 배포 파일 검사를 실행한다. 실사용 계정, 외부 배포, 실제 클라우드 과금과 로컬 하네스 설치를 공용 CI에 연결하지 않는다. 스크린샷과 실패 로그를 공개하기 전에는 민감한 경로와 입력을 확인한다. [구조와 경계](architecture.md), [서버 상태 관리](server.md), [실행 격리](execution.md)를 코드와 함께 유지한다.
+GitHub Actions에서 잠금 파일 설치와 Compose 문법, 포맷·Biome 린트·`.mjs` 정적 검사·타입, 웹 빌드, 서버와 브라우저 검사, 성능 회귀와 배포 파일 검사를 실행한다. 실사용 계정, 외부 배포, 실제 클라우드 과금과 로컬 하네스 설치를 공용 CI에 연결하지 않는다. 스크린샷과 실패 로그를 공개하기 전에는 민감한 경로와 입력을 확인한다. [구조와 경계](architecture.md), [서버 상태 관리](server.md), [실행 격리](execution.md)를 코드와 함께 유지한다.

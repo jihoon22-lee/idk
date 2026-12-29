@@ -19,7 +19,9 @@ const env = { PATH: process.env.PATH, HOME: process.env.HOME, XDG_RUNTIME_DIR: p
 const sock = createServer()
 sock.listen(0, '127.0.0.1')
 await once(sock, 'listening')
-const port = String(sock.address().port)
+const bound = sock.address()
+if (!bound || typeof bound === 'string') throw new Error('Failed to bind ephemeral port')
+const port = String(bound.port)
 const addr = 'http://127.0.0.1:' + port
 const compose = (...args) =>
   execFileSync(

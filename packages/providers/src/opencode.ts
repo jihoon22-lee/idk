@@ -104,6 +104,7 @@ export function openCode(connection: Connection, opts: GenerationOptions, req?: 
         const messages = rows(await call(path + '/message'))
         const response = messages.find((m) => m.type === 'assistant')
         if (!response) continue
+        if (response.finish === 'length') throw new ProviderError('truncated')
         if (response.error || (response.finish && response.finish !== 'stop'))
           throw new ProviderError('incomplete')
         const text = rows(response.content)

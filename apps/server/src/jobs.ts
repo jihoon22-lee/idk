@@ -12,7 +12,7 @@ import {
 import type { ServerConfig } from './config.ts'
 import { MAX_FILE_BYTES } from './uploads.ts'
 import { transaction } from './database.ts'
-import { checkHistory } from './history.ts'
+import { checkHistory, recordHistoryDelta } from './history.ts'
 import { ApiError, conflict, tooLarge, isUuid, notFound, overQuota } from './errors.ts'
 import type { Run, RunStatus } from './ports.ts'
 
@@ -29,6 +29,7 @@ export type Completion = {
   result?: unknown
   usage?: Usage
   error?: string
+  notCharged?: boolean
 }
 const submit = z
   .object({
@@ -73,12 +74,14 @@ function measuredTokens(usage?: Usage) {
 async function bindCandidate(db: PoolClient, user: string, project: string, payload: ExecutionRequest) {
   if (!payload.binding) return
   const { revision, candidateId } = payload.binding
-  const row = await db.query('SELECT state FROM idk_projects WHERE user_id=$1 AND id=$2 AND revision=$3', [
-    user,
-    project,
-    revision,
-  ])
+  const row = await db.query(
+    `SELECT state,
+      (pg_column_size(state)+coalesce(pg_column_size(catalog),0)+coalesce(pg_column_size(overview),0))::bigint AS row_bytes
+     FROM idk_projects WHERE user_id=$1 AND id=$2 AND revision=$3`,
+    [user, project, revision],
+  )
   const state: Workspace = row.rows[0]?.state
+  const oldBytes = Number(row.rows[0]?.row_bytes ?? 0)
   const next = bindExecution(state, payload)
   if (!next) throw conflict()
   const c = state.rounds.find((r) => r.id === state.active)!.candidates.find((c) => c.id === candidateId)!
@@ -108,11 +111,14 @@ async function bindCandidate(db: PoolClient, user: string, project: string, payl
   }
   const encoded = JSON.stringify(next)
   if (Buffer.byteLength(encoded) > MAX_FILE_BYTES) throw tooLarge()
-  await db.query(
+  const updated = await db.query(
     `UPDATE idk_projects SET state=$3,revision=revision+1,updated_at=clock_timestamp(),
-    receipt=NULL,receipt_digest=NULL WHERE user_id=$1 AND id=$2`,
+    receipt=NULL,receipt_digest=NULL WHERE user_id=$1 AND id=$2
+    RETURNING (pg_column_size(state)+coalesce(pg_column_size(catalog),0)+coalesce(pg_column_size(overview),0))::bigint AS row_bytes`,
     [user, project, encoded],
   )
+  const newBytes = Number(updated.rows[0]?.row_bytes ?? 0)
+  await recordHistoryDelta(db, user, { projects: newBytes - oldBytes })
 }
 const mismatch = () => new ApiError(409, 'IDEMPOTENCY_CONFLICT', '이미 다른 요청에 사용된 실행 키입니다.')
 const invalidBudget = (msg: string) => new ApiError(422, 'INVALID_BUDGET', msg)
@@ -214,8 +220,10 @@ export class Jobs {
     const q = await this.db.query(
       `WITH candidates AS MATERIALIZED (
       SELECT id,created_at,
-        octet_length(payload::text)+coalesce(octet_length(result::text),0)+
-        octet_length(logs::text) AS bytes
+        coalesce(
+          size_bytes,
+          octet_length(payload::text)+coalesce(octet_length(result::text),0)+octet_length(logs::text)
+        ) AS bytes
       FROM idk_runs WHERE user_id=$1 AND project_id=$2
       AND ($3::uuid IS NULL OR (created_at,id) < (
         SELECT created_at,id FROM idk_runs WHERE user_id=$1 AND project_id=$2 AND id=$3))
@@ -312,17 +320,27 @@ export class Jobs {
   }
 
   async cancel(user: string, id: string) {
-    const q = await this.db.query(
-      `UPDATE idk_runs SET
-      status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,
-      cancel_requested=true,updated_at=clock_timestamp(),
-      tokens_reserved=CASE WHEN status='queued' THEN 0 ELSE tokens_reserved END,
-      cost_reserved=CASE WHEN status='queued' THEN 0 ELSE cost_reserved END,
-      seconds_reserved=CASE WHEN status='queued' THEN 0 ELSE seconds_reserved END
-      WHERE user_id=$1 AND id=$2 AND status IN ('queued','running') RETURNING *`,
-      [user, id],
-    )
-    return q.rowCount ? asRun(q.rows[0]) : this.get(user, id)
+    const cancelled = await transaction(this.db, async (db) => {
+      const q = await db.query(
+        `UPDATE idk_runs SET
+        status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,
+        cancel_requested=true,updated_at=clock_timestamp(),
+        tokens_reserved=CASE WHEN status='queued' THEN 0 ELSE tokens_reserved END,
+        cost_reserved=CASE WHEN status='queued' THEN 0 ELSE cost_reserved END,
+        seconds_reserved=CASE WHEN status='queued' THEN 0 ELSE seconds_reserved END
+        WHERE user_id=$1 AND id=$2 AND status IN ('queued','running')
+        RETURNING *,
+          (coalesce(pg_column_size(result),0)+pg_column_size(logs)+coalesce(pg_column_size(error),0))::bigint AS terminal_extra`,
+        [user, id],
+      )
+      if (!q.rowCount) return undefined
+      const row = q.rows[0]
+      if (row.status === 'cancelled') {
+        await recordHistoryDelta(db, user, { runs: Number(row.terminal_extra ?? 0) })
+      }
+      return asRun(row)
+    })
+    return cancelled ?? this.get(user, id)
   }
 
   async claim(): Promise<Lease | undefined> {
@@ -330,9 +348,22 @@ export class Jobs {
       // Serialize the short capacity check, including across multiple server processes.
       const lock = await db.query("SELECT pg_try_advisory_xact_lock(hashtext('idk.claim')) AS held")
       if (!lock.rows[0].held) return undefined
-      await db.query(`UPDATE idk_runs SET status='unknown', updated_at=clock_timestamp(),
+      const reaped = await db.query(
+        `UPDATE idk_runs SET status='unknown', updated_at=clock_timestamp(),
         error='실행기 연결이 중단되어 결과를 확인할 수 없습니다. 작업은 자동 재실행되지 않습니다.',
-        claimed_by=NULL,lease_until=NULL WHERE status='running' AND lease_until<=clock_timestamp()`)
+        claimed_by=NULL,lease_until=NULL WHERE status='running' AND lease_until<=clock_timestamp()
+        RETURNING user_id,
+          (coalesce(pg_column_size(result),0)+pg_column_size(logs)+coalesce(pg_column_size(error),0))::bigint AS terminal_extra`,
+      )
+      if (reaped.rowCount) {
+        const byUser = new Map<string, number>()
+        for (const row of reaped.rows) {
+          byUser.set(row.user_id, (byUser.get(row.user_id) ?? 0) + Number(row.terminal_extra ?? 0))
+        }
+        for (const [uid, added] of Array.from(byUser.entries()).sort(([a], [b]) => a.localeCompare(b))) {
+          await recordHistoryDelta(db, uid, { runs: added })
+        }
+      }
       const claim = randomUUID()
       const q = await db.query(
         `WITH candidate AS (
@@ -350,35 +381,65 @@ export class Jobs {
   }
 
   async heartbeat(lease: Lease, logs?: string[]) {
-    const q = await this.db.query(
-      `UPDATE idk_runs SET lease_until=clock_timestamp()+${leaseInterval},
-      logs=coalesce($3::text[],logs),updated_at=CASE WHEN $3::text[] IS NULL THEN updated_at ELSE clock_timestamp() END
-      WHERE id=$1 AND status='running' AND claimed_by=$2 AND lease_until>clock_timestamp()
-      RETURNING cancel_requested`,
-      [lease.id, lease.claim, logs ?? null],
-    )
+    const q =
+      logs === undefined
+        ? await this.db.query(
+            `UPDATE idk_runs SET lease_until=clock_timestamp()+${leaseInterval}
+            WHERE id=$1 AND status='running' AND claimed_by=$2 AND lease_until>clock_timestamp()
+            RETURNING cancel_requested`,
+            [lease.id, lease.claim],
+          )
+        : await this.db.query(
+            `UPDATE idk_runs SET lease_until=clock_timestamp()+${leaseInterval},
+            logs=$3::text[],updated_at=clock_timestamp()
+            WHERE id=$1 AND status='running' AND claimed_by=$2 AND lease_until>clock_timestamp()
+            RETURNING cancel_requested`,
+            [lease.id, lease.claim, logs],
+          )
     return q.rowCount ? (q.rows[0].cancel_requested ? 'cancel' : 'continue') : 'lost'
   }
 
   async finish(lease: Lease, completion: Completion) {
-    const { status, logs, error, usage, result } = completion
-    const q = await this.db.query(
-      `UPDATE idk_runs SET status=$3,logs=$4,
-      error=$5,result=$6,claimed_by=NULL,lease_until=NULL,updated_at=clock_timestamp(),
-      tokens_reserved=coalesce($7,tokens_reserved),cost_reserved=coalesce($8,cost_reserved),
-      seconds_reserved=ceil(greatest(0,extract(epoch FROM clock_timestamp()-started_at)))::integer
-      WHERE id=$1 AND status='running' AND claimed_by=$2 AND lease_until>clock_timestamp()`,
-      [
-        lease.id,
-        lease.claim,
-        status,
-        logs,
-        error ?? null,
-        result === undefined ? null : JSON.stringify(result),
-        measuredTokens(usage),
-        validUsage(usage?.costUsd) ? usage.costUsd : null,
-      ],
-    )
-    return !!q.rowCount
+    const { status, logs, error, usage, result, notCharged } = completion
+    // Only release reservations when failure occurred strictly before contacting an external provider.
+    const release = Boolean(notCharged && status === 'failed')
+    const tokens = release ? 0 : measuredTokens(usage)
+    const cost = release ? 0 : validUsage(usage?.costUsd) ? usage.costUsd : null
+    return transaction(this.db, async (db) => {
+      const prev = await db.query(
+        `SELECT (pg_column_size(payload)+coalesce(pg_column_size(overview),0))::bigint AS old_bytes
+        FROM idk_runs
+        WHERE id=$1 AND status='running' AND claimed_by=$2 AND lease_until>clock_timestamp()
+        FOR UPDATE`,
+        [lease.id, lease.claim],
+      )
+      if (!prev.rowCount) return false
+      const oldBytes = Number(prev.rows[0].old_bytes ?? 0)
+      const q = await db.query(
+        `UPDATE idk_runs SET status=$3,logs=$4,
+        error=$5,result=$6,claimed_by=NULL,lease_until=NULL,updated_at=clock_timestamp(),
+        tokens_reserved=coalesce($7,tokens_reserved),cost_reserved=coalesce($8,cost_reserved),
+        seconds_reserved=ceil(greatest(0,extract(epoch FROM clock_timestamp()-started_at)))::integer
+        WHERE id=$1 AND status='running' AND claimed_by=$2 AND lease_until>clock_timestamp()
+        RETURNING (
+          pg_column_size(payload)+coalesce(pg_column_size(overview),0)+
+          coalesce(pg_column_size(result),0)+pg_column_size(logs)+coalesce(pg_column_size(error),0)
+        )::bigint AS new_bytes`,
+        [
+          lease.id,
+          lease.claim,
+          status,
+          logs,
+          error ?? null,
+          result === undefined ? null : JSON.stringify(result),
+          tokens,
+          cost,
+        ],
+      )
+      if (!q.rowCount) return false
+      const newBytes = Number(q.rows[0].new_bytes ?? 0)
+      await recordHistoryDelta(db, lease.userId, { runs: newBytes - oldBytes })
+      return true
+    })
   }
 }

@@ -1,4 +1,12 @@
-import { RELEASE, VERSION, jobSchema, type Options, type RunInput, type Outcome } from '@idk/contracts'
+import {
+  RELEASE,
+  VERSION,
+  jobSchema,
+  type Options,
+  type Payload,
+  type RunInput,
+  type Outcome,
+} from '@idk/contracts'
 import { createRuntime, validateIsolation } from '@idk/engine/node'
 import type { Integration, RunContext } from './ports.ts'
 import { ApiError, notFound } from './errors.ts'
@@ -50,41 +58,59 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
       })
     },
     async run(ctx: RunContext, raw) {
-      const payload = jobSchema.parse(raw)
-      const input: RunInput = { user: ctx.userId, project: ctx.projectId, payload, uploads: [] }
-      if (payload.kind === 'publish') {
-        const run = await ctx.services.getRun(ctx.userId, payload.runId)
-        const build = (run.result as Outcome | undefined)?.build
-        if (
-          run.projectId !== ctx.projectId ||
-          run.status !== 'succeeded' ||
-          run.payload.kind !== 'build' ||
-          run.payload.via !== 'runner' ||
-          build?.buildId !== payload.buildId ||
-          build.publication?.[payload.channel]?.seal !== payload.seal
-        )
-          throw new Error('개인 실행기에서 검증한 이 프로젝트의 결과만 게시할 수 있습니다.')
-      }
-      if (payload.kind === 'generate') {
-        validateIsolation(payload)
-        let length = 0
-        for (const id of payload.uploads) {
-          const f = await ctx.services.getUpload(ctx.userId, id)
-          length += f.bytes.length
-          if (length > 12 * 1024 * 1024) throw new Error('첨부 파일의 총 크기는 12MB까지입니다.')
-          input.uploads.push({
-            name: f.name,
-            mimeType: f.mimeType,
-            data: Buffer.from(f.bytes).toString('base64'),
-          })
+      let payload: Payload
+      let input: RunInput
+      let openRouterKey: string | undefined
+      try {
+        payload = jobSchema.parse(raw)
+        input = { user: ctx.userId, project: ctx.projectId, payload, uploads: [] }
+        if (payload.kind === 'publish') {
+          const run = await ctx.services.getRun(ctx.userId, payload.runId)
+          const build = (run.result as Outcome | undefined)?.build
+          if (
+            run.projectId !== ctx.projectId ||
+            run.status !== 'succeeded' ||
+            run.payload.kind !== 'build' ||
+            run.payload.via !== 'runner' ||
+            build?.buildId !== payload.buildId ||
+            build.publication?.[payload.channel]?.seal !== payload.seal
+          )
+            throw new Error('개인 실행기에서 검증한 이 프로젝트의 결과만 게시할 수 있습니다.')
         }
+        if (payload.kind === 'generate') {
+          validateIsolation(payload)
+          let length = 0
+          for (const id of payload.uploads) {
+            const f = await ctx.services.getUpload(ctx.userId, id)
+            length += f.bytes.length
+            if (length > 12 * 1024 * 1024) throw new Error('첨부 파일의 총 크기는 12MB까지입니다.')
+            input.uploads.push({
+              name: f.name,
+              mimeType: f.mimeType,
+              data: Buffer.from(f.bytes).toString('base64'),
+            })
+          }
+        }
+        if (
+          payload.via !== 'runner' &&
+          payload.kind === 'generate' &&
+          payload.route.provider === 'openrouter'
+        ) {
+          openRouterKey = await ctx.services.getOpenRouterKey(ctx.userId)
+        }
+      } catch (err) {
+        if (err instanceof ApiError) throw err
+        throw new ApiError(
+          400,
+          'PREFLIGHT_FAILED',
+          err instanceof Error ? err.message : '요청을 확인할 수 없습니다.',
+        )
       }
-      if (payload.via === 'runner') return bridge.run(input, ctx.signal, ctx.log)
-      const key =
-        payload.kind === 'generate' && payload.route.provider === 'openrouter'
-          ? await ctx.services.getOpenRouterKey(ctx.userId)
-          : undefined
-      return runtime.run(input, { signal: ctx.signal, log: ctx.log, openRouterKey: key })
+      if (payload.via === 'runner') return bridge.run(input, ctx.signal, ctx.log, ctx.onStream)
+      return runtime.run(input, { signal: ctx.signal, log: ctx.log, openRouterKey, onStream: ctx.onStream })
+    },
+    close() {
+      bridge.close()
     },
   }
 }

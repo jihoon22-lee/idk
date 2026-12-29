@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
-import type { Artifact, Workspace } from '@idk/contracts'
+import { strToU8, zipSync } from 'fflate'
+import type { Artifact, Job, Workspace } from '@idk/contracts'
 import {
   answerPair,
   confirmCandidate,
@@ -14,7 +16,13 @@ import {
   pin,
   recordReview,
 } from '../src/index.ts'
-import { readProjectFile, writeProjectFile, fileLimit } from '../src/portable.ts'
+import {
+  readProjectBundle,
+  readProjectFile,
+  writeProjectBundle,
+  writeProjectFile,
+  fileLimit,
+} from '../src/portable.ts'
 
 const content: Artifact = {
   title: 'A',
@@ -64,6 +72,7 @@ test('project exchange preserves evidence and relationships but never runnable p
   const { project, results, b } = fixture()
   const newer = editVersion(project.state, b, { ...content, title: '수정본' })
   const body = writeProjectFile({ ...project, state: newer }, 'all', results)
+  assert.equal(JSON.parse(body).version, 1)
   assert.ok(!body.includes('DO_NOT_SEND'))
   assert.ok(!body.includes('ticket'))
   const { state } = readProjectFile(body)
@@ -95,7 +104,7 @@ test('import validates bounds, version, graph, tables and citation data before c
     candidate = round.candidates[0]
   const seen = [...round.pairReview.ids]
   for (const replacement of [
-    { ...base, version: 2 },
+    { ...base, version: 3 },
     { ...base, settings: { route: 'other' } },
     { ...base, rounds: [round, round] },
     { ...base, rounds: [{ ...round, parents: [candidate.id] }] },
@@ -147,4 +156,223 @@ test('the shipped idk study restores its decisions, both ancestors and local-onl
     /\/home\/|\/tmp\/|127\.0\.0\.1|@example\.test|"(buildTicket|uploads|projectFiles|settings|sourceConsent|ticket)":/,
   )
   assert.deepEqual(readProjectFile(writeProjectFile(project, 'all')), project)
+})
+
+test('export succeeds without crashing when a selected candidate is missing content from results', () => {
+  const { project } = fixture()
+  const round = project.state.rounds[0]
+  const [a, b] = round.candidates
+  // Select candidate `a`, whose content lives only in `results` (not inline), while `b` has inline content.
+  const selectedMissing = confirmCandidate(project.state, a, content, '결과 없는 후보 선택')
+  const body = writeProjectFile({ title: project.title, state: selectedMissing }, 'all', new Map())
+  const restored = readProjectFile(body)
+  const importedA = restored.state.rounds[0].candidates.find((c) => c.id === a.id)!
+  const importedB = restored.state.rounds[0].candidates.find((c) => c.id === b.id)!
+  assert.equal(importedA.content, undefined)
+  assert.equal(importedA.selected, undefined)
+  assert.equal(importedA.decision, undefined)
+  assert.ok(importedA.submitError)
+  assert.equal(importedB.content?.title, 'B')
+  assert.equal(restored.state.completed, undefined)
+  assert.deepEqual(restored.state.selection, [])
+})
+
+test('import enforces unified safePathSchema, tableSchema and citationSchema strict checks', () => {
+  const { project, results } = fixture()
+  const original = writeProjectFile(project, 'all', results)
+  for (const patch of [
+    { files: { 'C:/windows/path.ts': 'x' } },
+    { sources: [{ url: 'https://user:pass@example.com', title: 'cred' }] },
+    { sources: [{ url: 'https://example.com', title: 'ok', extra: 1 }] },
+    { table: { columns: ['A', 'B'], rows: [] } },
+    { table: { columns: ['A', 'B'], rows: [['1', '2']], extra: true } },
+  ]) {
+    const copy = JSON.parse(original)
+    Object.assign(copy.rounds[0].candidates[0].content, patch)
+    assert.throws(() => readProjectFile(JSON.stringify(copy)))
+  }
+})
+
+test('v2 portable bundle deduplicates data:image assets, reserves existing tokens, and compresses cleanly', () => {
+  const bigImg = 'data:image/png;base64,' + 'ABCD1234'.repeat(500)
+  const expectedKey = 'idk-asset:' + createHash('sha256').update(bigImg).digest('hex').slice(0, 24)
+  const shortImg = 'data:image/png;base64,iVBORw0KGgo='
+  const { project, results } = fixture()
+  const [, b, c] = project.state.rounds[0].candidates
+  let s = project.state
+  // Put pre-existing matching token in user text to verify zero collision
+  const richContent: Artifact = {
+    ...content,
+    title: '미디어 포함',
+    summary: `미리보기 ${bigImg}`,
+    markdown: `기존 토큰 보존: ${expectedKey}\n![img](${bigImg})\n![small](${shortImg})`,
+    files: { 'index.html': `<img src="${bigImg}">` },
+    parts: [{ label: '배너', value: bigImg }],
+    media: [{ src: bigImg, alt: '생성 이미지' }],
+    slides: [{ id: 'sl-1', title: '표지', body: '내용', visual: bigImg }],
+  }
+  s = mark(s, b.id, { content: richContent })
+  s = mark(s, c.id, { content: { ...content, title: 'C', markdown: `같은 이미지 ${bigImg}` } })
+  s = pin(s, {
+    label: '화면 요소',
+    value: 'img',
+    element: { selector: 'img', html: `<img src="${bigImg}">`, file: 'index.html' },
+  })
+  // Attach synthetic build job for evidence test (with secrets/paths/emails in decision/detail)
+  s = {
+    ...s,
+    decisions: ['유지 결정 · user@example.com · /home/alice/secret · sk-secretkey1234567890'],
+  }
+  const buildJob: Job = {
+    id: crypto.randomUUID(),
+    projectId: crypto.randomUUID(),
+    status: 'succeeded',
+    payload: { ticket: 'DO_NOT_SEND_BUILD', kind: 'build' },
+    result: {
+      build: {
+        buildId: crypto.randomUUID(),
+        checks: [
+          { name: 'build', status: 'passed', detail: '/home/alice/private-log' },
+          { name: 'test', status: 'failed', detail: 'SECRET_TOKEN' },
+        ],
+        diff: '',
+        changedPaths: [],
+        canApply: false,
+        location: 'local',
+      },
+    },
+    logs: ['DO_NOT_SEND_LOG'],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    cancelRequested: false,
+  }
+
+  const v2Text = writeProjectFile({ title: project.title, state: s }, 'all', results, {
+    version: 2,
+    includeEvidence: true,
+    jobs: [buildJob],
+  })
+  const parsed = JSON.parse(v2Text)
+  assert.equal(parsed.version, 2)
+  assert.equal(Object.keys(parsed.assets).length, 1)
+  // Collision avoided because expectedKey existed in user text!
+  assert.equal(Object.keys(parsed.assets)[0], `${expectedKey}-1`)
+  assert.equal(parsed.assets[`${expectedKey}-1`], bigImg)
+  assert.ok(v2Text.includes(shortImg))
+  // Evidence present and strictly stripped of secrets, paths, emails, tickets, details
+  assert.equal(parsed.evidence.timeline.length, 1)
+  assert.equal(parsed.evidence.checksSummary.length, 1)
+  assert.equal(parsed.evidence.checksSummary[0].candidateId, c.id)
+  assert.equal(parsed.evidence.checksSummary[0].passed, 1)
+  assert.equal(parsed.evidence.checksSummary[0].failed, 1)
+  const evidenceJson = JSON.stringify(parsed.evidence)
+  assert.doesNotMatch(
+    evidenceJson,
+    /DO_NOT_SEND|user@example\.com|\/home\/alice|sk-secretkey|SECRET_TOKEN|detail|ticket/,
+  )
+
+  // Round-trip restores exact image URIs AND preserves literal pre-existing token!
+  const restored = readProjectFile(v2Text)
+  const restoredB = restored.state.rounds[0].candidates.find((x) => x.id === b.id)!.content!
+  assert.equal(restoredB.markdown, richContent.markdown)
+  assert.equal(restoredB.summary, richContent.summary)
+  assert.equal(restoredB.files['index.html'], richContent.files['index.html'])
+  assert.equal(restoredB.media?.[0].src, bigImg)
+  assert.equal(restoredB.slides?.[0].visual, bigImg)
+  assert.equal(restoredB.parts[0].value, bigImg)
+  assert.equal(restored.state.pins.at(-1)?.element?.html, `<img src="${bigImg}">`)
+
+  // Compressed ZIP bundle round-trip
+  const bundle = writeProjectBundle({ title: project.title, state: s }, 'all', results, {
+    compressed: true,
+    includeEvidence: true,
+    jobs: [buildJob],
+  })
+  assert.equal(bundle.filename, '이동하는 결과.idk.zip')
+  assert.equal(bundle.mime, 'application/zip')
+  assert.deepEqual([...bundle.bytes.slice(0, 4)], [0x50, 0x4b, 0x03, 0x04])
+  assert.equal(bundle.stats.dedupedAssets, 1)
+  assert.ok(bundle.stats.finalBytes < bundle.stats.rawBytes)
+
+  const fromZip = readProjectBundle(bundle.bytes)
+  assert.deepEqual(fromZip, restored)
+
+  // Uncompressed JSON Uint8Array and string bundle round-trip
+  const plainBundle = writeProjectBundle({ title: project.title, state: s }, 'all', results, {
+    compressed: false,
+    version: 2,
+  })
+  assert.equal(plainBundle.filename, '이동하는 결과.idk.json')
+  assert.equal(plainBundle.mime, 'application/json')
+  assert.deepEqual(readProjectBundle(plainBundle.bytes), restored)
+  assert.deepEqual(readProjectBundle(v2Text), restored)
+})
+
+test('v2 import blocks unsafe asset URIs, expansion bombs, and zip bombs', () => {
+  const { project, results } = fixture()
+  const v2 = JSON.parse(writeProjectFile(project, 'all', results, { version: 2 }))
+  const key = 'idk-asset:' + 'a'.repeat(24)
+
+  // Unsafe non-image data URI rejected
+  assert.throws(() =>
+    readProjectFile(
+      JSON.stringify({
+        ...v2,
+        assets: { [key]: 'data:text/html;base64,PHNjcmlwdD48L3NjcmlwdD4=' },
+      }),
+    ),
+  )
+
+  // Expansion bomb rejected before exceeding fileLimit
+  const oneMbImg = 'data:image/png;base64,' + 'A'.repeat(1_000_000)
+  const bomb = structuredClone(v2)
+  bomb.assets = { [key]: oneMbImg }
+  bomb.rounds[0].candidates[0].content.files = Object.fromEntries(
+    Array.from({ length: 8 }, (_, i) => [`f${i}.html`, key]),
+  )
+  assert.throws(() => readProjectFile(JSON.stringify(bomb)), /6MB/)
+
+  // Zip bomb rejected by readProjectBundle
+  const hugeJson = strToU8('{"pad":"' + 'a'.repeat(fileLimit + 1000) + '"}')
+  const zipBomb = zipSync({ 'project.json': hugeJson }, { level: 9 })
+  assert.ok(zipBomb.byteLength < 100_000)
+  assert.throws(() => readProjectBundle(zipBomb), /6MB/)
+
+  // Zip without project.json rejected
+  const wrongZip = zipSync({ 'other.txt': strToU8('hello') })
+  assert.throws(() => readProjectBundle(wrongZip), /project\.json/)
+})
+
+test('portable v2 supports extended 16-candidate pairReview with up to 120 answers', () => {
+  const base = empty({
+    ...defaultSettings(),
+    route: { provider: 'compatible', via: 'server', model: 'fixture' },
+  })
+  const first = createRound(base, { action: 'new', format: 'document', text: 'round 1', jobs: [] })
+  let s = first.state
+  const ids: string[] = []
+  for (const c of first.round.candidates) {
+    s = mark(s, c.id, { content })
+    ids.push(c.id)
+  }
+  // Create 2 more rounds to reach 9 candidates total across rounds
+  for (let r = 0; r < 2; r++) {
+    const next = createRound(s, { action: 'other', format: 'document', text: `round ${r + 2}`, jobs: [] })
+    s = next.state
+    for (const c of next.round.candidates) {
+      s = mark(s, c.id, { content })
+      ids.push(c.id)
+    }
+  }
+  assert.equal(ids.length, 9)
+  let review = newReview(ids, { criteria: ['품질'] })
+  for (let i = 0; i < 16; i++) review = answerPair(review, 'left', `note-${i}`, { criterion: '품질' })
+  s = recordReview(s, s.rounds.at(-1)!, review)
+
+  const bundle = writeProjectBundle({ title: '대규모 토너먼트', state: s }, 'all', new Map(), {
+    compressed: true,
+  })
+  const restored = readProjectBundle(bundle.bytes)
+  assert.equal(restored.state.rounds.at(-1)!.pairReview?.ids.length, 9)
+  assert.equal(restored.state.rounds.at(-1)!.pairReview?.answers.length, 16)
 })

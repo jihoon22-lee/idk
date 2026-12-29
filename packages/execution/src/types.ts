@@ -28,13 +28,25 @@ export type Check = {
   status: 'passed' | 'failed' | 'skipped' | 'unknown'
   detail?: string
 }
+export type A11yViolationSummary = { id: string; impact: string; help: string; count: number }
+export type BrowserAuditResult = {
+  checks: Check[]
+  screenshots?: { desktop?: string; mobile?: string }
+  consoleErrors?: string[]
+  brokenImages?: string[]
+  a11yViolations?: A11yViolationSummary[]
+}
 export type Destination = { name: string; seal: string }
 export type Publication = {
-  git?: Destination & { paths: string[] }
+  git?: Destination & { paths: string[]; parented?: boolean }
   site?: Destination
 }
 export type Destinations = { git?: string; site?: { root: string; base: string } }
-export type PublishRequest = BuildReference & { channel: 'git' | 'site'; seal: string }
+export type PublishRequest = BuildReference & {
+  channel: 'git' | 'site'
+  seal: string
+  gitMode?: 'orphan' | 'parented'
+}
 export type PublishApproval = (summary: string, buildId: string) => Promise<void>
 export type BuildResult = {
   publication?: Publication
@@ -48,6 +60,10 @@ export type BuildResult = {
   sourceDigest?: string
   previewTruncated?: boolean
   error?: string
+  screenshots?: { desktop?: string; mobile?: string }
+  consoleErrors?: string[]
+  brokenImages?: string[]
+  a11yViolations?: A11yViolationSummary[]
 }
 export type BuildReference = { owner: string; buildId: string }
 export type ApplyRequest = BuildReference & { paths?: string[] }
@@ -66,6 +82,10 @@ export type ExecutionConfig = {
   dockerBin: string
   memoryMiB?: number
   storageMiB?: number
+  maxBuilds?: number
+  registryCacheMiB?: number
+  registryMaxMiB?: number
+  registryMaxRequests?: number
   timeoutMs: number
   maxParallel: number
   browserBin?: string

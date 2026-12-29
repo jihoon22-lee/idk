@@ -1,18 +1,86 @@
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
+import { hostname } from 'node:os'
+import { join } from 'node:path'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import { execFile } from 'node:child_process'
 import { beginTask, type Box, type Output, type RunOptions } from './boxes.ts'
+import { RegistryCache } from './cache.ts'
 import { readBounded, type Tree } from './files.ts'
 import { installCommands } from './dependencies.ts'
 import type { ExecutionConfig, ExecutionOptions } from './types.ts'
 
 const command = promisify(execFile)
 const MiB = 1024 * 1024
+const REGISTRY_CONCURRENCY = 8
+const REGISTRY_FETCH_TIMEOUT_MS = 20_000
+
+function isPidDead(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+/** Non-fatally removes stale or orphaned Docker containers left behind by expired or dead runner invocations. */
+export async function reapOrphanContainers(dockerBin: string, maxTimeoutMs = 600_000): Promise<string[]> {
+  try {
+    const { stdout } = await command(
+      dockerBin,
+      ['ps', '-a', '--no-trunc', '--filter', 'label=idk.execution', '--format', '{{.ID}}'],
+      { timeout: 5_000, maxBuffer: 256 * 1024 },
+    )
+    const ids = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((id) => /^[a-f0-9]{12,64}$/.test(id))
+    if (!ids.length) return []
+    const { stdout: inspected } = await command(
+      dockerBin,
+      [
+        'container',
+        'inspect',
+        '--format',
+        '{{.Id}}\t{{.Created}}\t{{.State.StartedAt}}\t{{.State.Status}}\t{{index .Config.Labels "idk.execution"}}\t{{index .Config.Labels "idk.runner.pid"}}\t{{index .Config.Labels "idk.runner.host"}}',
+        ...ids,
+      ],
+      { timeout: 10_000, maxBuffer: 512 * 1024 },
+    )
+    const now = Date.now()
+    const currentHost = hostname()
+    const removed: string[] = []
+    for (const line of inspected.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const [id, created, startedAt, , execLabel, pidStr, ownerHost] = line.split('\t')
+      if (!id || !/^[a-f0-9]{64}$/.test(id) || !execLabel) continue
+      const createdMs = Date.parse(created || '')
+      const startedMs = startedAt && !startedAt.startsWith('0001-') ? Date.parse(startedAt) : Number.NaN
+      const referenceMs = Number.isFinite(startedMs) ? startedMs : createdMs
+      const expired = Number.isFinite(referenceMs) && now - referenceMs > maxTimeoutMs
+      const ownerPid = pidStr ? Number(pidStr) : Number.NaN
+      const sameHost = !ownerHost || ownerHost === currentHost
+      const deadOwner =
+        sameHost &&
+        Number.isSafeInteger(ownerPid) &&
+        ownerPid > 0 &&
+        ownerPid !== process.pid &&
+        isPidDead(ownerPid)
+      if (!expired && !deadOwner) continue
+      const res = await command(dockerBin, ['rm', '--force', id], { timeout: 15_000 }).catch(() => undefined)
+      if (res) removed.push(id)
+    }
+    return removed
+  } catch {
+    return []
+  }
+}
 const unpack = [
   "const fs=require('fs'),path=require('path')",
   "const list=JSON.parse(fs.readFileSync(0,'utf8'))",
@@ -20,7 +88,7 @@ const unpack = [
 ].join(';\n')
 
 /** The origin and request method are fixed by the runner, never by a model. */
-export async function registryFetch(path: string, signal: AbortSignal) {
+export async function registryFetch(path: string, signal: AbortSignal, cache?: RegistryCache) {
   let decoded = ''
   try {
     decoded = decodeURIComponent(path)
@@ -37,29 +105,41 @@ export async function registryFetch(path: string, signal: AbortSignal) {
   const url = new URL(path, 'https://registry.npmjs.org')
   if (url.origin !== 'https://registry.npmjs.org' || url.username || url.password)
     throw new Error('Invalid registry')
+  if (cache?.enabled) {
+    const cached = await cache.get(decoded)
+    if (cached) return cached
+  }
+  const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(REGISTRY_FETCH_TIMEOUT_MS)])
   const res = await fetch(url, {
-    signal,
+    signal: fetchSignal,
     redirect: 'error',
     credentials: 'omit',
     headers: { accept: 'application/vnd.npm.install-v1+json, application/json;q=0.8, */*' },
   })
   const binary = decoded.endsWith('.tgz')
-  return {
+  const entry = {
     status: res.status,
     type: binary ? 'application/octet-stream' : 'application/json',
     body: await readBounded(res, binary ? 32 * MiB : 8 * MiB),
   }
+  if (cache?.enabled && entry.status === 200) {
+    await cache.set(decoded, entry)
+  }
+  return entry
 }
 
 export class DockerBox implements Box {
   private readonly job = randomUUID()
   private readonly name = 'idk-build-' + this.job
+  private readonly cache: RegistryCache
   private id = ''
   private starting = false
   constructor(
     private readonly cfg: ExecutionConfig,
     private readonly options: ExecutionOptions,
-  ) {}
+  ) {
+    this.cache = new RegistryCache(join(cfg.stateDir, 'registry-cache'), (cfg.registryCacheMiB ?? 512) * MiB)
+  }
   async start() {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.@:/-]*$/.test(this.cfg.image))
       throw new Error('Invalid Docker image setting')
@@ -97,6 +177,10 @@ export class DockerBox implements Box {
         '--env=PATH=/workspace/.idk-tools/node_modules/.bin:/usr/local/bin:/usr/bin:/bin',
         '--label',
         'idk.execution=' + this.job,
+        '--label',
+        'idk.runner.pid=' + process.pid,
+        '--label',
+        'idk.runner.host=' + hostname(),
         '--name',
         this.name,
         '--log-driver=none',
@@ -169,15 +253,41 @@ export class DockerBox implements Box {
       if (!child.killed && child.exitCode === null) fail(e)
     })
     if (registry) {
+      const maxRequests = this.cfg.registryMaxRequests ?? 800
+      const maxRelayBytes = (this.cfg.registryMaxMiB ?? 320) * MiB
       const requestsReader = createInterface({ input: child.stdout, crlfDelay: Infinity })
+      let inFlight = 0
+      const queue: (() => void)[] = []
+      const acquire = async () => {
+        if (inFlight < REGISTRY_CONCURRENCY) {
+          inFlight++
+          return
+        }
+        await new Promise<void>((resolve) => queue.push(resolve))
+        inFlight++
+      }
+      const release = () => {
+        inFlight--
+        const next = queue.shift()
+        if (next) next()
+      }
       requestsReader.on('line', (line) => {
         void (async () => {
           const { id, path } = JSON.parse(line)
-          if (!Number.isInteger(id) || ++requests > 500 || typeof path !== 'string')
+          if (!Number.isInteger(id) || ++requests > maxRequests || typeof path !== 'string')
             throw new Error('Package request limit exceeded')
-          const { status, type, body } = await registryFetch(path, relaySignal)
-          if ((relayBytes += body.length) > 160 * MiB) throw new Error('Dependency download limit exceeded')
-          child.stdin.write(JSON.stringify({ id, status, type, data: body.toString('base64') }) + '\n')
+          await acquire()
+          try {
+            if (relaySignal.aborted) return
+            const { status, type, body } = await registryFetch(path, relaySignal, this.cache)
+            if ((relayBytes += body.length) > maxRelayBytes)
+              throw new Error('Dependency download limit exceeded')
+            if (!relaySignal.aborted) {
+              child.stdin.write(JSON.stringify({ id, status, type, data: body.toString('base64') }) + '\n')
+            }
+          } finally {
+            release()
+          }
         })().catch((error) => {
           if (!abort.signal.aborted) fail(error)
         })

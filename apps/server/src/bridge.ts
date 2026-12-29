@@ -1,13 +1,19 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import type { WebSocket } from 'ws'
-import { VERSION, type RunnerInfo, type RunInput, type Outcome } from '@idk/contracts'
+import { VERSION, type RunnerInfo, type RunInput, type Outcome, type StreamDelta } from '@idk/contracts'
 import { z } from 'zod'
 import type { Services } from './ports.ts'
 import { ApiError } from './errors.ts'
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+const MAX_DELTA_CHARS = 16_384
 type Connection = { ws: WebSocket; info?: RunnerInfo }
-type Pending = { ws: WebSocket; complete: (err?: Error, result?: unknown) => void; log: (s: string) => void }
+type Pending = {
+  ws: WebSocket
+  complete: (err?: Error, result?: unknown) => void
+  log: (s: string) => void
+  onStream?: (delta: StreamDelta) => void
+}
 const hello = z.object({
   protocol: z.literal(VERSION).optional(),
   release: z
@@ -43,9 +49,6 @@ export class Bridge {
     return this.sockets.get(id)?.info
   }
   async attach(app: FastifyInstance, s: Services) {
-    await s.sql.query(
-      'CREATE TABLE IF NOT EXISTS idk_runners (user_id uuid PRIMARY KEY REFERENCES idk_users(id) ON DELETE CASCADE, digest text NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now())',
-    )
     app.post('/api/runner/pair', async (req, reply) => {
       const { id } = await s.requireUser(req)
       const token = 'idkr_' + randomBytes(32).toString('hex')
@@ -111,6 +114,29 @@ export class Bridge {
             const req = this.pending.get(msg.id)
             if (!req || req.ws !== ws) return
             if (msg.type === 'log') req.log(String(msg.line).slice(0, 1500))
+            if (msg.type === 'delta') {
+              if (req.onStream) {
+                const text =
+                  typeof msg.text === 'string' && msg.text.length > 0
+                    ? msg.text.slice(0, MAX_DELTA_CHARS)
+                    : undefined
+                const reasoning =
+                  typeof msg.reasoning === 'string' && msg.reasoning.length > 0
+                    ? msg.reasoning.slice(0, MAX_DELTA_CHARS)
+                    : undefined
+                if (text !== undefined || reasoning !== undefined) {
+                  try {
+                    req.onStream({
+                      ...(text !== undefined ? { text } : {}),
+                      ...(reasoning !== undefined ? { reasoning } : {}),
+                    })
+                  } catch {
+                    // Never close the runner socket due to a stream consumer error.
+                  }
+                }
+              }
+              return
+            }
             if (msg.type === 'cancelled') req.complete(new DOMException('실행 취소', 'AbortError'))
             if (msg.type === 'done') req.complete(undefined, msg.result)
             if (msg.type === 'failed') req.complete(new Error(String(msg.error).slice(0, 500)))
@@ -120,41 +146,62 @@ export class Bridge {
         })
       },
     )
-    app.addHook('preClose', async () => {
-      for (const { ws } of this.sockets.values()) ws.terminate()
-    })
+  }
+  close() {
+    for (const { ws } of this.sockets.values()) ws.terminate()
+    this.sockets.clear()
   }
   async paired(s: Services, id: string) {
     return !!(await s.sql.query('SELECT 1 FROM idk_runners WHERE user_id=$1', [id])).rowCount
   }
-  async request(user: string, body: object, signal: AbortSignal, log: (s: string) => void): Promise<unknown> {
+  async request(
+    user: string,
+    body: object,
+    signal: AbortSignal,
+    log: (s: string) => void,
+    onStream?: (delta: StreamDelta) => void,
+  ): Promise<unknown> {
     const conn = this.sockets.get(user)
     if (!conn?.info || conn.ws.readyState !== 1) throw unavailable()
     const { ws } = conn,
       id = randomUUID()
     signal.throwIfAborted()
     return new Promise((resolve, reject) => {
-      let timer: NodeJS.Timeout
-      const cancel = () => {
-        ws.send(JSON.stringify({ type: 'cancel', id }))
-        timer = setTimeout(() => complete(new Error('실행기의 종료를 확인할 수 없습니다.')), 6000)
-      }
+      let settled = false
+      let timer: NodeJS.Timeout | undefined
       const complete = (err?: Error, r?: unknown) => {
+        if (settled) return
+        settled = true
         clearTimeout(timer)
         signal.removeEventListener('abort', cancel)
         this.pending.delete(id)
         if (err) reject(err)
         else resolve(r)
       }
+      const cancel = () => {
+        if (ws.readyState !== 1) {
+          complete(unavailable())
+          return
+        }
+        timer = setTimeout(() => complete(new Error('실행기의 종료를 확인할 수 없습니다.')), 6000)
+        ws.send(JSON.stringify({ type: 'cancel', id }), (err) => {
+          if (err) complete(unavailable())
+        })
+      }
       signal.addEventListener('abort', cancel, { once: true })
-      this.pending.set(id, { ws, log, complete })
+      this.pending.set(id, { ws, log, onStream, complete })
       ws.send(JSON.stringify({ ...body, id }), (err) => {
         if (err) complete(unavailable())
       })
     })
   }
-  async run(input: RunInput, signal: AbortSignal, log: (s: string) => void): Promise<Outcome> {
-    return (await this.request(input.user, { type: 'run', input }, signal, log)) as Outcome
+  async run(
+    input: RunInput,
+    signal: AbortSignal,
+    log: (s: string) => void,
+    onStream?: (delta: StreamDelta) => void,
+  ): Promise<Outcome> {
+    return (await this.request(input.user, { type: 'run', input }, signal, log, onStream)) as Outcome
   }
   async archive(user: string, project: string, buildId: string) {
     const result = await this.request(

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Artifact, Constraint, Generation } from '@idk/contracts'
-import { prepareMaterial, ensurePins } from '../src/preservation.ts'
+import { prepareMaterial, ensurePins, elementPinsToChecks } from '../src/preservation.ts'
 
 const route = { via: 'runner' as const, provider: 'compatible', model: 'fixture' }
 function request(pins: Constraint[] = [], patch: Partial<Generation> = {}): Generation {
@@ -128,7 +128,11 @@ test('a matching pin leaves all surrounding source bytes, input values and event
   const html = '<!doctype html>\n<input  id=name value="existing" class="original" oninput="save(this)">\n'
   const a = artifact(html)
   const result = ensurePins(request([pin('#name', '<input class="original" id="name">')]), a)
-  assert.deepEqual(result, { artifact: a, warnings: [] })
+  assert.deepEqual(result, {
+    artifact: a,
+    warnings: [],
+    pinStatuses: [{ id: '#name', label: '화면 요소', status: 'verified' }],
+  })
 })
 
 test('only changed text ranges are restored while inline behavior and scripts survive', () => {
@@ -230,25 +234,34 @@ test('missing, ambiguous, truncated and behavior-destroying edits are held, neve
   assert.throws(() => ensurePins(request(Array(51).fill(g.pins[0])), artifact('<p id=x>현재</p>')), /크기/)
 })
 
-test('JS-only rendering and output-format changes are explicitly reported as unverified', () => {
+test('JS-only rendering and output-format changes are explicitly reported as unverified and forward runtime BrowserChecks for SPA/code builds', () => {
   const pins = [pin('#x', '<h1 id="x">제목</h1>')]
   const dynamic = artifact(
     '<!doctype html><html><head><title>앱</title></head><body><div id="root"></div><script src="/main.js"></script></body></html>',
   )
   const result = ensurePins(request(pins), dynamic)
-  assert.deepEqual(result.artifact, dynamic)
+  assert.deepEqual(result.artifact.files, dynamic.files)
+  assert.deepEqual(result.artifact.checks, [{ selector: '#x', text: '제목' }])
+  assert.equal(result.pinStatuses[0].status, 'unverified')
   assert.match(result.warnings.join(' '), /스크립트.*확인할 수 없/)
   const mount = pin('#root', '<div id="root"><h1>제목</h1></div>')
   const shell = ensurePins(request([mount]), dynamic)
-  assert.deepEqual(shell.artifact, dynamic)
+  assert.deepEqual(shell.artifact.files, dynamic.files)
+  assert.deepEqual(shell.artifact.checks, [{ selector: '#root', text: '제목' }])
   assert.match(shell.warnings.join(' '), /스크립트.*확인할 수 없/)
-  for (const format of ['plan', 'code'] as const) {
-    const out = ensurePins(
-      request(pins, { format }),
-      artifact(undefined, { files: { 'main.tsx': '<h1 />' } }),
-    )
-    assert.match(out.warnings.join(' '), /형식/)
-  }
+  const planOut = ensurePins(
+    request(pins, { format: 'plan' }),
+    artifact(undefined, { files: { 'main.tsx': '<h1 />' } }),
+  )
+  assert.match(planOut.warnings.join(' '), /형식/)
+  assert.equal(planOut.artifact.checks, undefined)
+  const codeOut = ensurePins(
+    request(pins, { format: 'code' }),
+    artifact(undefined, { files: { 'main.tsx': '<h1 id="x">제목</h1>' } }),
+  )
+  assert.match(codeOut.warnings.join(' '), /형식/)
+  assert.equal(codeOut.pinStatuses[0].status, 'unverified')
+  assert.deepEqual(codeOut.artifact.checks, [{ selector: '#x', text: '제목' }])
 })
 
 test('pinned document excerpts remain in rendered text and cannot move into a summary or private comment', () => {
@@ -274,7 +287,235 @@ test('document checks accept rendered links and entity text but ignore invisible
   const pins = [{ id: 'pin', label: '문장', value: 'A & B를 열기.' }]
   const g = request(pins, { format: 'document' })
   const text = artifact(undefined, { markdown: 'A &amp; *B*를 [열기](https://example.com).' })
-  assert.deepEqual(ensurePins(g, text), { artifact: text, warnings: [] })
+  assert.deepEqual(ensurePins(g, text), {
+    artifact: text,
+    warnings: [],
+    pinStatuses: [{ id: 'pin', label: '문장', status: 'verified' }],
+  })
   const uri = request([{ ...pins[0], value: 'https://example.com' }], { format: 'document' })
   assert.throws(() => ensurePins(uri, text), /문장/)
+})
+
+test('restore expands idk-asset aliases inside summary, parts and table alongside markdown and files', () => {
+  const input = request([], {
+    parents: [
+      {
+        ...parent({ 'index.html': file }, '![](' + png + ')'),
+        summary: '요약 ' + png,
+        table: { columns: ['컬럼 ' + svg, '값'], rows: [['셀 ' + png, '1']] },
+      },
+    ],
+  })
+  const { generation, restore } = prepareMaterial(input, {})
+  const pngMarker = generation.parents[0].summary.match(/idk-asset:[\w-]+/)?.[0]
+  const svgMarker = generation.parents[0].table?.columns[0].match(/idk-asset:[\w-]+/)?.[0]
+  assert.ok(pngMarker && svgMarker)
+  const restored = restore(
+    artifact(undefined, {
+      summary: '요약 ' + pngMarker,
+      markdown: '본문',
+      parts: [{ label: '라벨 ' + svgMarker, value: '값 ' + pngMarker }],
+      table: { columns: ['컬럼 ' + svgMarker, '값'], rows: [['셀 ' + pngMarker, '1']] },
+    }),
+  )
+  assert.equal(restored.summary, '요약 ' + png)
+  assert.equal(restored.parts[0].label, '라벨 ' + svg)
+  assert.equal(restored.parts[0].value, '값 ' + png)
+  assert.equal(restored.table?.columns[0], '컬럼 ' + svg)
+  assert.equal(restored.table?.rows[0][0], '셀 ' + png)
+  assert.throws(() => restore(artifact(undefined, { summary: 'idk-asset:unknown' })), /식별자/)
+  assert.throws(
+    () => restore(artifact(undefined, { parts: [{ label: 'idk-asset:unknown', value: 'x' }] })),
+    /식별자/,
+  )
+  assert.throws(
+    () =>
+      restore(artifact(undefined, { table: { columns: ['A', 'B'], rows: [['idk-asset:unknown', '1']] } })),
+    /식별자/,
+  )
+})
+
+test('img[src="idk-asset:..."] is enforced and repaired instead of ignored as a runtime attribute', () => {
+  const assetRef = 'idk-asset:abc123def456'
+  const imgPin = pin('#logo', `<img id="logo" src="${assetRef}" alt="로고">`)
+  const okHtml = `<header><img id="logo" src="${assetRef}" alt="로고"></header>`
+  const ok = ensurePins(request([imgPin]), artifact(okHtml))
+  assert.equal(ok.warnings.length, 0)
+  assert.deepEqual(ok.pinStatuses, [{ id: '#logo', label: '화면 요소', status: 'verified' }])
+
+  const tampered = `<header><img id="logo" src="https://evil.invalid/other.png" alt="로고"></header>`
+  const repaired = ensurePins(request([imgPin]), artifact(tampered))
+  assert.match(repaired.artifact.files['index.html'], new RegExp(`src="${assetRef}"`))
+  assert.doesNotMatch(repaired.artifact.files['index.html'], /evil\.invalid/)
+  assert.equal(repaired.pinStatuses[0].status, 'repaired')
+
+  const stripped = `<header><img id="logo" alt="로고"></header>`
+  const restored = ensurePins(request([imgPin]), artifact(stripped))
+  assert.match(restored.artifact.files['index.html'], new RegExp(`src="${assetRef}"`))
+  assert.equal(restored.pinStatuses[0].status, 'repaired')
+})
+
+test('sentence pins normalize line wraps and tolerate GFM strikethrough and tables while hiding comments and URLs', () => {
+  const wrapped = artifact(undefined, { markdown: '이 문장은 길어서\n  다음 줄로   이어집니다.' })
+  const wrappedResult = ensurePins(
+    request([{ id: 's1', label: '문장', value: '이 문장은 길어서 다음 줄로 이어집니다.' }], {
+      format: 'document',
+    }),
+    wrapped,
+  )
+  assert.deepEqual(wrappedResult.pinStatuses, [{ id: 's1', label: '문장', status: 'verified' }])
+
+  const strike = artifact(undefined, {
+    markdown: '~~**첫 문장** 그대로.~~ 그리고 ~~보조~~ `~~코드~~` 1~5점',
+  })
+  const strikeResult = ensurePins(
+    request([{ id: 's2', label: '문장', value: '첫 문장 그대로. 그리고 보조 ~~코드~~ 1~5점' }], {
+      format: 'document',
+    }),
+    strike,
+  )
+  assert.equal(strikeResult.pinStatuses[0].status, 'verified')
+
+  const tableDoc = artifact(undefined, {
+    markdown: [
+      '| 항목 | 설명 |',
+      '| --- | :---: |',
+      '| **사과** | ~~예전~~ [신선한 과일](https://hidden.example) <!-- 숨김 --> |',
+    ].join('\n'),
+  })
+  const tableOk = ensurePins(
+    request([{ id: 's3', label: '문장', value: '사과 예전 신선한 과일' }], { format: 'document' }),
+    tableDoc,
+  )
+  assert.equal(tableOk.pinStatuses[0].status, 'verified')
+  assert.throws(
+    () =>
+      ensurePins(
+        request([{ id: 's4', label: '문장', value: 'https://hidden.example' }], { format: 'document' }),
+        tableDoc,
+      ),
+    /문장/,
+  )
+  assert.throws(
+    () => ensurePins(request([{ id: 's5', label: '문장', value: '숨김' }], { format: 'document' }), tableDoc),
+    /문장/,
+  )
+})
+
+test('ensurePins reports structured pinStatuses for verified, repaired and unverified pins', () => {
+  const req = request(
+    [
+      pin('#ok', '<span id="ok">그대로</span>'),
+      pin('#fix', '<span id="fix">원래 문구</span>'),
+      { id: 'free', label: '요구사항', value: '간결하게 작성' },
+    ],
+    { format: 'prototype' },
+  )
+  const res = ensurePins(req, artifact('<span id="ok">그대로</span><span id="fix">바뀐 문구</span>'))
+  assert.deepEqual(
+    res.pinStatuses.map((s) => [s.id, s.status]),
+    [
+      ['#ok', 'verified'],
+      ['#fix', 'repaired'],
+      ['free', 'unverified'],
+    ],
+  )
+  const formatMismatch = ensurePins(
+    request([{ id: 'sent', label: '문장', value: '없는 문장' }], { format: 'code' }),
+    artifact(),
+  )
+  assert.equal(formatMismatch.pinStatuses[0].status, 'unverified')
+})
+
+test('elementPinsToChecks strips hidden script/style text, clamps lengths cleanly and caps at 24 checks', () => {
+  const longText = '긴 문장 '.repeat(60).trim()
+  const many = Array.from({ length: 30 }, (_, i) => ({
+    selector: `#item-${i}`,
+    html: `<section id="item-${i}"><span>항목 ${i}</span><script>ignored()</script><style>.x{}</style></section>`,
+    file: 'index.html',
+  }))
+  const checks = elementPinsToChecks(
+    [
+      { selector: ' '.repeat(2) + '#too-long-' + 'a'.repeat(500), html: '<p>skip</p>', file: 'index.html' },
+      { selector: '#long-text', html: `<p id="long-text">${longText}</p>`, file: 'index.html' },
+      { selector: '#img-only', html: '<img id="img-only" src="x.png" alt="로고">', file: 'index.html' },
+      ...many,
+    ],
+    [{ selector: '#existing', text: '먼저' }],
+  )
+  assert.equal(checks.length, 24)
+  assert.deepEqual(checks[0], { selector: '#existing', text: '먼저' })
+  assert.equal(checks[1].selector, '#long-text')
+  assert.ok(checks[1].text && checks[1].text.length <= 200)
+  assert.ok(longText.startsWith(checks[1].text!), 'truncated text must stay a true prefix without ellipsis')
+  assert.deepEqual(checks[2], { selector: '#img-only' })
+  assert.deepEqual(checks[3], { selector: '#item-0', text: '항목 0' })
+  assert.ok(checks.every((c) => c.selector.length <= 500 && (c.text?.length ?? 0) <= 200))
+})
+
+test('sentence pins verify parts values and multi-line GFM task lists while preventing markdown-to-parts relocation', () => {
+  const partPin = [{ id: 'p1', label: '문장', value: '핵심 설계 원칙입니다.' }]
+  const fromParts = ensurePins(
+    request(partPin, { format: 'plan' }),
+    artifact(undefined, {
+      markdown: '다른 본문',
+      parts: [{ label: '원칙', value: '**핵심** 설계 원칙입니다.' }],
+    }),
+  )
+  assert.deepEqual(fromParts.pinStatuses, [{ id: 'p1', label: '문장', status: 'verified' }])
+
+  // If the sentence came from parent.markdown, moving it into parts must still be rejected.
+  const fromParentMd = request([{ id: 'p2', candidateId: 'a', label: '문장', value: '원본 본문 문장.' }], {
+    format: 'document',
+    parents: [parent({}, '원본 본문 문장.')],
+  })
+  assert.throws(
+    () =>
+      ensurePins(
+        fromParentMd,
+        artifact(undefined, {
+          markdown: '바뀐 본문',
+          parts: [{ label: '요약', value: '원본 본문 문장.' }],
+        }),
+      ),
+    /문장/,
+  )
+
+  const taskDoc = artifact(undefined, {
+    markdown: '- [x] 첫 번째 완료 항목\n- [ ] 두 번째 대기 항목\n\n```\n- [x] 코드 내부\n```',
+  })
+  const taskOk = ensurePins(
+    request([{ id: 't1', label: '문장', value: '첫 번째 완료 항목 두 번째 대기 항목' }], {
+      format: 'document',
+    }),
+    taskDoc,
+  )
+  assert.deepEqual(taskOk.pinStatuses, [{ id: 't1', label: '문장', status: 'verified' }])
+})
+
+test('restore expands idk-asset aliases inside title, media and slides as well as summary, parts and table', () => {
+  const input = request([], {
+    parents: [
+      {
+        ...parent({ 'index.html': file }, '본문'),
+        media: [{ src: png, alt: '히어로' }],
+        slides: [{ id: 's1', title: '표지', body: '내용', visual: svg }],
+      },
+    ],
+  })
+  const { generation, restore } = prepareMaterial(input, {})
+  const pngMarker = generation.parents[0].media?.[0].src
+  const svgMarker = generation.parents[0].slides?.[0].visual
+  assert.ok(pngMarker?.startsWith('idk-asset:') && svgMarker?.startsWith('idk-asset:'))
+  const restored = restore(
+    artifact(undefined, {
+      title: '제목 ' + pngMarker,
+      media: [{ src: pngMarker!, alt: '히어로' }],
+      slides: [{ id: 's1', title: '표지', body: '슬라이드 ' + svgMarker, visual: svgMarker! }],
+    }),
+  )
+  assert.equal(restored.title, '제목 ' + png)
+  assert.equal(restored.media?.[0].src, png)
+  assert.equal(restored.slides?.[0].body, '슬라이드 ' + svg)
+  assert.equal(restored.slides?.[0].visual, svg)
 })

@@ -155,7 +155,74 @@ test('publication pushes exactly one new Git ref, preserving binary, Unicode and
     revision,
   )
   assert.deepEqual(build.publication!.git!.paths, [...sample.keys()].sort())
+  assert.equal(build.publication!.git!.parented, true)
 })
+
+test('parented Git publication creates a PR-ready commit parented on remote HEAD with clean diff', async (t) => {
+  const { build, config, repo, req } = await fixture(t)
+  // Seed initial commit on bare remote's default branch (main)
+  const oldHtml = '<h1>old page</h1>'
+  const removedTxt = 'goodbye'
+  const initStream =
+    'commit refs/heads/main\ncommitter seed <seed@localhost> 1700000000 +0000\ndata 12\ninitial seed\n' +
+    `M 100644 inline "index.html"\ndata ${Buffer.byteLength(oldHtml)}\n${oldHtml}\n` +
+    `M 100644 inline "removed.txt"\ndata ${Buffer.byteLength(removedTxt)}\n${removedTxt}\n\ndone\n`
+  execFileSync('git', ['-C', repo, 'fast-import', '--quiet', '--done'], {
+    input: initStream,
+    env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+  })
+  const baseSha = git('-C', repo, 'rev-parse', 'refs/heads/main').toString().trim()
+  assert.match(baseSha, /^[a-f0-9]{40}$/)
+
+  const { revision } = (await publishBuild(
+    config,
+    { ...req('git'), gitMode: 'parented' },
+    async (text, id) => {
+      assert.equal(id, build.buildId)
+      assert.ok(text.includes('PR용 부모 커밋 기반 브랜치'))
+      assert.ok(!text.includes('독립 브랜치'))
+    },
+    opts(),
+  )) as { revision: string }
+
+  assert.match(revision, /^[a-f0-9]{40}$/)
+  const ref = 'refs/heads/idk/' + build.buildId
+  assert.equal(git('-C', repo, 'rev-parse', ref).toString().trim(), revision)
+  assert.equal(
+    git('-C', repo, 'rev-parse', ref + '^')
+      .toString()
+      .trim(),
+    baseSha,
+  )
+
+  // Verify exact tree contents
+  for (const [path, bytes] of sample) assert.deepEqual(git('-C', repo, 'show', revision + ':' + path), bytes)
+
+  // Verify clean PR diff relative to baseSha: index.html modified, removed.txt deleted, new files added
+  const nameStatus = git('-C', repo, 'diff', '--name-status', baseSha, revision).toString().trim()
+  assert.ok(nameStatus.includes('M\tindex.html'))
+  assert.ok(nameStatus.includes('D\tremoved.txt'))
+  assert.ok(nameStatus.includes('A\tempty'))
+
+  // Re-pushing to the same ref fails cleanly via --force-with-lease
+  await assert.rejects(publishBuild(config, { ...req('git'), gitMode: 'parented' }, async () => {}, opts()))
+})
+
+test('parented Git publication fails with actionable message when remote has no HEAD commit', async (t) => {
+  const { config, req } = await fixture(t)
+  await assert.rejects(
+    publishBuild(
+      config,
+      { ...req('git'), gitMode: 'parented' },
+      async (text) => {
+        assert.ok(text.includes('PR용 부모 커밋 기반 브랜치'))
+      },
+      opts(),
+    ),
+    /HEAD|독립 브랜치|orphan/,
+  )
+})
+
 test('a static publication creates only a sandboxed view of the reviewed page and never overwrites it', async (t) => {
   const { build, config, site, req } = await fixture(t)
   const name = publishedFile(build.buildId)

@@ -1,25 +1,33 @@
-import type { Payload } from '@idk/contracts'
+import type { Payload, StreamDelta } from '@idk/contracts'
+import { ApiError, errorDetails, logLine } from './errors.ts'
 import type { Jobs, Lease, Completion } from './jobs.ts'
-import type { Integration, Services } from './ports.ts'
+import type { Integration, LogSink, Services } from './ports.ts'
 import { verifiedOutcome } from './result.ts'
+import type { StreamBus } from './stream-bus.ts'
+
+export { logLine }
 
 type StopReason = 'cancel' | 'timeout' | 'shutdown' | 'lost'
 type ActiveRun = { interrupt: (reason: StopReason) => void; joined: Promise<void> }
 const DRAIN_MS = 10_000
-
-// Keep run logs bounded and strip common credential formats before logging to the user's history.
-export function logLine(raw: string) {
-  return String(raw)
-    .slice(0, 4096)
-    .replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ')
-    .replace(/idkr_[a-f0-9]{64}/gi, '[redacted]')
-    .replace(
-      /((?:authorization|api[_-]?key|passw(?:or)?d|secret|(?:(?:access|refresh|id)[_-]?)?token|cookie|prompt)\b['"]?\s*[:=]\s*)[^\n]+/gi,
-      '$1[redacted]',
-    )
-    .replace(/(bearer\s+|sk-|gh[pousr]_|github_pat_|AIza)[^\s"'&,;]+/gi, '$1[redacted]')
-    .replace(/(https?:\/\/)[^/ \t]*@/gi, '$1[redacted]@')
-    .slice(0, 1200)
+const HEARTBEAT_MS = 5_000
+const HEARTBEAT_RETRY_MS = 800
+const LOG_FLUSH_DEBOUNCE_MS = 1_200
+const MAX_HEARTBEAT_FAILURES = 3
+const NOT_CHARGED_CODES = new Set([
+  'RUNNER_DISCONNECTED',
+  'PREFLIGHT_FAILED',
+  'NOT_FOUND',
+  'BLOB_UNAVAILABLE',
+  'CREDENTIAL_UNAVAILABLE',
+])
+const fallbackLog: LogSink = {
+  error(obj, msg) {
+    console.error(msg, JSON.stringify(obj))
+  },
+  warn(obj, msg) {
+    console.warn(msg, JSON.stringify(obj))
+  },
 }
 
 function complete(payload: Payload, raw: unknown, logs: string[]): Completion {
@@ -60,17 +68,28 @@ export class Worker {
   private svc: Services
   private integration: Integration
   private limit: number
+  private log: LogSink
+  private streamBus?: StreamBus
   private active = new Map<string, ActiveRun>()
   private timer?: NodeJS.Timeout
   private polling?: Promise<void>
   private closed = false
   private again = false
 
-  constructor(jobs: Jobs, svc: Services, integration: Integration, limit: number) {
+  constructor(
+    jobs: Jobs,
+    svc: Services,
+    integration: Integration,
+    limit: number,
+    logger?: LogSink,
+    streamBus?: StreamBus,
+  ) {
     this.jobs = jobs
     this.svc = svc
     this.integration = integration
     this.limit = limit
+    this.log = logger ?? fallbackLog
+    this.streamBus = streamBus
   }
   start() {
     this.timer = setInterval(() => this.wake(), 2000)
@@ -85,10 +104,10 @@ export class Worker {
     }
     this.again = false
     this.polling = this.poll()
-      .catch(() => {
+      .catch((err) => {
         // The next tick will retry. A failed claim may already have committed, so
         // only PostgreSQL can authorize the next job.
-        console.error('idk: unable to poll the run queue')
+        this.log.error({ err: errorDetails(err) }, 'idk: unable to poll the run queue')
       })
       .finally(() => {
         this.polling = undefined
@@ -115,8 +134,11 @@ export class Worker {
           logs: [],
           error: '서버가 종료되어 작업을 시작하지 못했습니다.',
         })
+        this.streamBus?.notifyUpdate(lease.id)
+        this.streamBus?.finish(lease.id)
         break
       }
+      this.streamBus?.notifyUpdate(lease.id)
       this.dispatch(lease)
     }
   }
@@ -132,30 +154,65 @@ export class Worker {
     const logs: string[] = []
     let revision = 0,
       saved = 0
+    let finished = false
+    let heartbeatTimer: NodeJS.Timeout | undefined
+    let logFlushTimer: NodeJS.Timeout | undefined
+    const scheduleHeartbeat = (delayMs: number) => {
+      clearTimeout(heartbeatTimer)
+      if (finished) return
+      heartbeatTimer = setTimeout(() => {
+        void beat()
+      }, delayMs)
+    }
+    const scheduleLogFlush = () => {
+      if (logFlushTimer || finished) return
+      logFlushTimer = setTimeout(() => {
+        logFlushTimer = undefined
+        if (!finished && revision !== saved) void beat()
+      }, LOG_FLUSH_DEBOUNCE_MS)
+    }
     const log = (line: string) => {
       logs.push(logLine(line))
       if (logs.length > 72) logs.shift()
       revision++
+      scheduleLogFlush()
     }
+    const onStream = this.streamBus
+      ? (delta: StreamDelta) => {
+          this.streamBus!.pushDelta(lease.id, delta)
+        }
+      : undefined
     let reporting = false
+    let beatFailures = 0
     const beat = async () => {
-      if (reporting) return
+      if (reporting || finished) return
       reporting = true
+      let succeeded = false
       try {
         const batch = revision
-        const status = await this.jobs.heartbeat(lease, batch !== saved ? [...logs] : undefined)
+        const dirty = batch !== saved
+        const status = await this.jobs.heartbeat(lease, dirty ? [...logs] : undefined)
+        beatFailures = 0
         saved = batch
+        succeeded = true
+        if (dirty) this.streamBus?.notifyUpdate(lease.id)
         if (status !== 'continue') interrupt(status)
-      } catch {
-        interrupt('lost')
+      } catch (err) {
+        beatFailures++
+        this.log.warn(
+          { err: errorDetails(err), runId: lease.id, attempt: beatFailures },
+          'idk: run heartbeat transient failure',
+        )
+        if (beatFailures >= MAX_HEARTBEAT_FAILURES) interrupt('lost')
       } finally {
         reporting = false
+        if (!finished) {
+          scheduleHeartbeat(succeeded ? HEARTBEAT_MS : HEARTBEAT_RETRY_MS)
+          if (revision !== saved) scheduleLogFlush()
+        }
       }
     }
     const deadline = setTimeout(() => interrupt('timeout'), lease.payload.limits.timeoutSec * 1000)
-    const heartbeat = setInterval(() => {
-      void beat()
-    }, 800)
     const execute = async () => {
       let drain: NodeJS.Timeout | undefined
       let completion: Completion
@@ -170,6 +227,7 @@ export class Worker {
             runId: lease.id,
             signal: ctrl.signal,
             log,
+            onStream,
           },
           lease.payload,
         )
@@ -214,23 +272,30 @@ export class Worker {
                   : '실행기 연결이 중단되었습니다. 작업은 자동 재실행되지 않습니다.',
           }
         } else {
+          const notCharged = error instanceof ApiError && NOT_CHARGED_CODES.has(error.code)
           completion = {
             status: 'failed',
             logs,
             error: error instanceof Error ? logLine(error.message) : '작업이 실패했습니다.',
+            ...(notCharged ? { notCharged: true } : {}),
           }
         }
       } finally {
+        finished = true
         clearTimeout(drain)
         clearTimeout(deadline)
-        clearInterval(heartbeat)
+        clearTimeout(heartbeatTimer)
+        clearTimeout(logFlushTimer)
       }
       await this.jobs.finish(lease, completion)
+      this.streamBus?.notifyUpdate(lease.id)
+      this.streamBus?.finish(lease.id)
     }
     const joined = execute()
-      .catch(() => {
+      .catch((err) => {
         // No invocations on storage errors. Expired leases become explicitly unknown.
-        console.error('idk: could not store run completion', lease.id)
+        this.log.error({ err: errorDetails(err), runId: lease.id }, 'idk: could not store run completion')
+        this.streamBus?.finish(lease.id)
       })
       .finally(() => {
         this.active.delete(lease.id)

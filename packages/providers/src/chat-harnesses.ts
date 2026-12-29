@@ -1,8 +1,10 @@
+import { RELEASE } from '@idk/contracts'
 import type { ProcessChannel } from './child.ts'
 import type { GenerationOptions } from './types.ts'
 import {
   ProviderError,
   Result,
+  combinedPrompt,
   obj,
   rows,
   imageURL,
@@ -11,7 +13,7 @@ import {
   type Input,
 } from './protocol.ts'
 
-const clientInfo = { name: 'idk', title: 'idk', version: '0.1.0' }
+const clientInfo = { name: 'idk', title: 'idk', version: RELEASE }
 
 export const codexArgs = [
   'app-server',
@@ -72,7 +74,7 @@ export async function codex(p: ProcessChannel, opts: GenerationOptions, req?: In
           threadId: thread,
           effort: req.reasoning,
           input: [
-            { type: 'text', text: req.prompt },
+            { type: 'text', text: combinedPrompt(req) },
             ...(req.images ?? []).map((img) => ({ type: 'image', url: imageURL(img) })),
           ],
         },
@@ -160,8 +162,10 @@ export async function claude(p: ProcessChannel, opts: GenerationOptions, req?: I
     if (event.type === 'stream_event') {
       const delta = obj(obj(event.event).delta)
       if (delta.type === 'text_delta') output.append(delta.text)
+      else if (delta.type === 'thinking_delta') output.reasoning(delta.thinking)
     }
     if (event.type === 'result') {
+      if (event.stop_reason === 'max_tokens') throw new ProviderError('truncated')
       if (
         event.is_error ||
         event.subtype !== 'success' ||
@@ -173,6 +177,7 @@ export async function claude(p: ProcessChannel, opts: GenerationOptions, req?: I
         totalTokens(usage.input_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens),
         usage.output_tokens,
         event.total_cost_usd,
+        { cachedInput: usage.cache_read_input_tokens },
       )
       output.fallback(event.result)
       return output.finish(req.model, event.result)
@@ -229,6 +234,7 @@ export async function pi(p: ProcessChannel, opts: GenerationOptions, req?: Input
     if (event.type === 'message_update') {
       const part = obj(event.assistantMessageEvent)
       if (part.type === 'text_delta') result.append(part.delta)
+      else if (part.type === 'thinking_delta') result.reasoning(part.delta)
     }
     if (event.type === 'message_end') {
       const msg = obj(event.message)
@@ -239,6 +245,7 @@ export async function pi(p: ProcessChannel, opts: GenerationOptions, req?: Input
       )
         throw new ProviderError('unsupported')
       if (msg.role === 'assistant') {
+        if (msg.stopReason === 'length') throw new ProviderError('truncated')
         if (msg.stopReason !== 'stop') throw new ProviderError('incomplete')
         const usage = obj(msg.usage)
         result.fallback(
@@ -251,6 +258,7 @@ export async function pi(p: ProcessChannel, opts: GenerationOptions, req?: Input
           totalTokens(usage.input, usage.cacheRead, usage.cacheWrite),
           usage.output,
           obj(usage.cost).total,
+          { cachedInput: usage.cacheRead },
         )
         finished = true
       }

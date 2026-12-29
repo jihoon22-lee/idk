@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactNode, type ButtonHTMLAttributes } from 'react'
+import { useEffect, useId, useState, type ComponentProps, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import { Check, X, ChevronRight, LoaderCircle } from 'lucide-react'
 import type { Artifact, Connection, Job, Options, Route, Settings } from '@idk/contracts'
 import { isActive } from '@idk/contracts'
 import { uid } from '@idk/engine'
+
 export const noOptions: Options = {
   version: 1,
   providers: [],
@@ -13,14 +14,15 @@ export const noOptions: Options = {
 }
 export const clean = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s)
 export const classNames = (...args: (string | false | undefined | null)[]) => args.filter(Boolean).join(' ')
-export function Brand({ large = false }: { large?: boolean }) {
+
+export function Brand({ large = false, className = '' }: { large?: boolean; className?: string }) {
   const id = useState(() => uid())[0]
   return (
     <svg
       width={large ? 55 : 27}
       height={large ? 55 : 27}
       viewBox="0 0 56 56"
-      className="idk-mark"
+      className={classNames('idk-mark overflow-visible text-accent', className)}
       role="img"
       aria-label="idk"
     >
@@ -47,6 +49,7 @@ export function Brand({ large = false }: { large?: boolean }) {
     </svg>
   )
 }
+
 export function Modal({
   title,
   description,
@@ -54,6 +57,10 @@ export function Modal({
   close,
   wide = false,
   footer,
+  open = true,
+  contentClassName = '',
+  bodyClassName = '',
+  descriptionClassName = '',
 }: {
   title: string
   description?: string
@@ -61,38 +68,50 @@ export function Modal({
   close: () => void
   wide?: boolean
   footer?: ReactNode
+  open?: boolean
+  contentClassName?: string
+  bodyClassName?: string
+  descriptionClassName?: string
 }) {
+  const descId = useId()
   return (
     <Dialog.Root
-      open
-      onOpenChange={(open) => {
-        if (!open) close()
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && open) close()
       }}
     >
-      <Dialog.Portal>
-        <Dialog.Overlay className="modal-overlay" />
+      <Dialog.Portal forceMount>
+        {open && <Dialog.Overlay className="modal-overlay" />}
         <Dialog.Content
-          className={'modal' + (wide ? ' wide' : '')}
-          aria-describedby={description ? 'desc' : undefined}
+          forceMount
+          hidden={!open}
+          style={open ? undefined : { display: 'none' }}
+          className={classNames('modal', wide && 'wide', contentClassName)}
+          aria-describedby={description ? descId : undefined}
+          onEscapeKeyDown={!open ? (e) => e.preventDefault() : undefined}
+          onPointerDownOutside={!open ? (e) => e.preventDefault() : undefined}
+          onInteractOutside={!open ? (e) => e.preventDefault() : undefined}
         >
           <div className="modal-head">
-            <Dialog.Title>{title}</Dialog.Title>
-            <Dialog.Close aria-label="닫기" className="icon-btn">
-              <X />
+            <Dialog.Title className="text-lg font-bold tracking-tight text-ink">{title}</Dialog.Title>
+            <Dialog.Close aria-label="닫기" className="icon-btn min-h-9 min-w-9">
+              <X size={18} />
             </Dialog.Close>
           </div>
           {description && (
-            <Dialog.Description id="desc" className="muted modal-desc">
+            <Dialog.Description id={descId} className={classNames('muted modal-desc', descriptionClassName)}>
               {description}
             </Dialog.Description>
           )}
-          <div className="modal-body">{children}</div>
+          <div className={classNames('modal-body', bodyClassName)}>{children}</div>
           {footer}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
   )
 }
+
 type Option = {
   label: string
   run: () => void
@@ -102,6 +121,7 @@ type Option = {
   detail?: string
   danger?: boolean
 }
+
 export function Menu({
   trigger,
   options,
@@ -124,12 +144,12 @@ export function Menu({
           {options.map((o, i) => (
             <Dropdown.Item
               key={i}
-              className={'opt' + (o.danger ? ' danger' : '')}
+              className={classNames('opt', o.danger && 'danger')}
               onSelect={o.run}
               disabled={o.disabled}
             >
               {o.icon}
-              <span className="flex-1">
+              <span className="min-w-0 flex-1">
                 {o.label}
                 {o.detail && <small>{o.detail}</small>}
               </span>
@@ -142,18 +162,26 @@ export function Menu({
     </Dropdown.Root>
   )
 }
+
 export function IconButton({
   children,
   label,
   className = '',
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+}: ComponentProps<'button'> & { label: string }) {
   return (
-    <button type="button" className={'icon-btn ' + className} aria-label={label} title={label} {...rest}>
+    <button
+      type="button"
+      className={classNames('icon-btn', className)}
+      aria-label={label}
+      title={label}
+      {...rest}
+    >
       {children}
     </button>
   )
 }
+
 export function Switch({
   label,
   detail,
@@ -170,7 +198,7 @@ export function Switch({
   return (
     <button
       type="button"
-      className="switch-line"
+      className="switch-line min-h-9 rounded-sm py-1 text-ink transition-colors"
       role="switch"
       aria-checked={checked}
       disabled={disabled}
@@ -184,17 +212,20 @@ export function Switch({
     </button>
   )
 }
+
 export function Pill({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <span className={'pill ' + className}>{children}</span>
+  return <span className={classNames('pill', className)}>{children}</span>
 }
-export function Busy({ text = '불러오는 중' }: { text?: string }) {
+
+export function Busy({ text = '불러오는 중', className = '' }: { text?: string; className?: string }) {
   return (
-    <div className="busy" role="status">
+    <div className={classNames('busy', className)} role="status">
       <LoaderCircle className="spin" size={18} />
       {text}
     </div>
   )
 }
+
 export function Empty({
   icon,
   title,
@@ -207,14 +238,15 @@ export function Empty({
   children?: ReactNode
 }) {
   return (
-    <div className="empty">
+    <div className="empty animate-[idk-fade_160ms_ease-out]">
       {icon}
-      <strong>{title}</strong>
+      <strong className="font-semibold text-ink">{title}</strong>
       {description && <p>{description}</p>}
       {children}
     </div>
   )
 }
+
 export function useNarrow(query = '(max-width: 850px)') {
   const [state, set] = useState(() => matchMedia(query).matches)
   useEffect(() => {
@@ -225,6 +257,7 @@ export function useNarrow(query = '(max-width: 850px)') {
   }, [query])
   return state
 }
+
 export const statusNames: Record<Job['status'], string> = {
   queued: '대기 중',
   running: '실행 중',
@@ -233,6 +266,7 @@ export const statusNames: Record<Job['status'], string> = {
   unknown: '확인 불가',
   succeeded: '완료',
 }
+
 export function StatusBadge({ run }: { run: Job }) {
   return (
     <Pill className={run.status}>
@@ -241,6 +275,7 @@ export function StatusBadge({ run }: { run: Job }) {
     </Pill>
   )
 }
+
 export function saveFile(name: string, contents: string | Uint8Array, mime: string) {
   const u = URL.createObjectURL(
     new Blob([typeof contents === 'string' ? contents : new Uint8Array(contents)], { type: mime }),
@@ -251,11 +286,14 @@ export function saveFile(name: string, contents: string | Uint8Array, mime: stri
   a.click()
   setTimeout(() => URL.revokeObjectURL(u), 15000)
 }
+
 export function nav(hash: string) {
   if (window.location.hash !== '#' + hash) window.location.hash = hash
 }
+
 export const connectionFor = (o: Options, r?: Route): Connection | undefined =>
   r && o.providers.find((p) => p.id === r.provider && p.via === r.via && p.auth === r.auth)
+
 export const routeName = (route: Route | undefined, opts: Options) => {
   if (!route) return '모델 연결'
   const conn = connectionFor(opts, route)
@@ -265,6 +303,7 @@ export const routeName = (route: Route | undefined, opts: Options) => {
     (route.model === 'default' ? '' : ' · ' + route.model)
   )
 }
+
 export const selectDefault = (s: Settings, o: Options): Settings => {
   const provider = o.providers.find((p) => p.available && p.models.length)
   if (!provider || s.route) return s
@@ -276,7 +315,9 @@ export const selectDefault = (s: Settings, o: Options): Settings => {
     location: via === 'server' && !o.server.local ? 'cloud' : s.location,
   }
 }
+
 export const failText = (e: unknown) => (e instanceof Error ? e.message : '요청에 실패했습니다.')
+
 export function relative(iso: string) {
   const since = Date.now() - Date.parse(iso)
   if (since < 60000) return '방금 전'
@@ -284,6 +325,7 @@ export function relative(iso: string) {
   if (since < 86400000) return Math.floor(since / 3600000) + '시간 전'
   return new Date(iso).toLocaleDateString('ko-KR', { month: 'short', day: 'numeric' })
 }
+
 export const blankArtifact = (title = '새 결과'): Artifact => ({
   title,
   markdown: '',
@@ -292,6 +334,7 @@ export const blankArtifact = (title = '새 결과'): Artifact => ({
   summary: '',
   sources: [],
 })
+
 export function LinkRow({
   icon,
   label,
@@ -304,11 +347,15 @@ export function LinkRow({
   onClick: () => void
 }) {
   return (
-    <button className="list-row" onClick={onClick}>
+    <button
+      type="button"
+      className="flex w-full min-w-0 items-center gap-3 border-b border-line px-2.5 py-3 text-left text-sm text-ink transition-colors hover:rounded-sm hover:bg-surface-hover [&>svg]:text-muted"
+      onClick={onClick}
+    >
       {icon}
-      <span className="flex-1">
+      <span className="min-w-0 flex-1">
         {label}
-        {sub && <small>{sub}</small>}
+        {sub && <small className="block text-xs font-normal leading-relaxed text-muted">{sub}</small>}
       </span>
       <ChevronRight size={16} />
     </button>

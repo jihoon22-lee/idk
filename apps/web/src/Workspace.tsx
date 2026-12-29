@@ -1,103 +1,129 @@
-import { lazy, Suspense, useState, useEffect, useRef } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  History,
-  GitBranch,
-  Check,
-  CheckCircle2,
   AlertTriangle,
-  PanelsTopLeft,
-  ArrowRight,
+  Ban,
+  CheckSquare,
   ChevronDown,
   ChevronLeft,
-  Workflow,
+  ChevronRight,
   CodeXml,
-  FolderGit2,
-  MessageCircle,
-  Pin,
-  X,
-  FileText,
-  MoreHorizontal,
-  Maximize2,
-  Minimize2,
   Columns2,
-  Scale,
-  Undo2,
-  Merge,
-  Shuffle,
-  RotateCcw,
-  Lightbulb,
-  Pencil,
-  Eye,
+  FolderGit2,
   Layers,
-  ClipboardCheck,
-  Sparkles,
-  Ban,
+  Link2,
+  Maximize2,
+  Merge,
+  MessageCircle,
+  Monitor,
+  Pencil,
+  Smartphone,
+  Square,
+  Tablet,
+  Unlink2,
+  X,
 } from 'lucide-react'
 import {
   actions,
-  formats,
   jobSchema,
-  type Job,
-  type Candidate,
   type Artifact,
+  type Candidate,
   type Constraint,
-  type Round,
-  type Payload,
   type ElementPin,
+  type Format,
+  type Job,
+  type Payload,
+  type Round,
 } from '@idk/contracts'
 import {
-  uid,
-  now,
   activeRound,
-  contentOf,
-  runFor,
   availableSelections,
+  confirmCandidate,
+  contentOf,
+  dispatch,
   editVersion,
-  reject,
-  setFocus,
-  visibleTickets,
-  pin,
   mark,
   patchWorkspace,
   pendingImpact,
-  confirmCandidate,
-  dispatch,
+  pin,
+  reject,
+  runFor,
+  setFocus,
+  uid,
+  now,
+  visibleTickets,
 } from '@idk/engine'
 import { useApp } from './state.tsx'
 import {
-  Busy,
-  Empty,
-  Modal,
-  IconButton,
-  Menu,
-  routeName,
   blankArtifact,
-  relative,
-  clean,
+  Busy,
   classNames,
+  clean,
+  Empty,
+  Menu,
+  Modal,
+  routeName,
   useNarrow,
 } from './common.tsx'
 import Composer, { type Request } from './Composer.tsx'
-import Preview, { PreviewFrame } from './Preview.tsx'
-import DocumentView, { EditDocument, ExportMenu } from './Document.tsx'
+import { PreviewFrame } from './Preview.tsx'
+import { EditDocument } from './Document.tsx'
 import { Evaluation, Impact, Remember } from './Feedback.tsx'
-import type { SourceDocument } from './DocumentMixer.tsx'
 import type { SourceProps } from './buildProps.ts'
 import Notes, { letter } from './Notes.tsx'
-import { RunPanel, RunPlaceholder } from './RunPanel.tsx'
+import Recovery from './Recovery.tsx'
+import { RunPanel } from './RunPanel.tsx'
+import { CandidateCard } from './workspace/CandidateCard.tsx'
+import { ConfirmModal, type CandidatePair } from './workspace/ConfirmModal.tsx'
+import { HistoryDrawer } from './workspace/HistoryDrawer.tsx'
+import { DiscoveryActions, WorkspaceToolbar, type View } from './workspace/WorkspaceToolbar.tsx'
+import { btn, ui } from './ui/primitives.tsx'
+import { CardSkeleton } from './ui/Skeleton.tsx'
 import './workspace.css'
 
-const DocumentMixer = lazy(() => import('./DocumentMixer.tsx'))
+const MultimodalMixer = lazy(() => import('./mixers/MultimodalMixer.tsx'))
+const ImageWipeCompare = lazy(() =>
+  import('./formats/ImageView.tsx').then((m) => ({ default: m.ImageWipeCompare })),
+)
 const Comparison = lazy(() => import('./Comparison.tsx'))
 const ScreenEditor = lazy(() => import('./ScreenEditor.tsx'))
 const PairPicker = lazy(() => import('./PairPicker.tsx'))
 const Graph = lazy(() => import('./Graph.tsx'))
 const BuildView = lazy(() => import('./build/BuildView.tsx'))
 const SourcePicker = lazy(() => import('./build/SourcePicker.tsx'))
-const viewNames = { compare: '비교', pairs: '둘씩 고르기', map: '탐색 지도', build: '개발' }
-type View = keyof typeof viewNames
-type Pair = { c: Candidate; a: Artifact }
+
 type Choose = (request: Request) => void
+type MixCandidate = { id: string; label: string; roundLabel?: string; artifact: Artifact }
+type AllMixCandidate = {
+  id: string
+  label: string
+  roundLabel: string
+  format: Format
+  artifact: Artifact
+}
+type WipeSide = { label: string; title: string; src: string }
+
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp|svg\+xml)(?:;[a-z0-9=+-]+)*,/i
+const isSafeDataImage = (src: string | undefined): src is string =>
+  typeof src === 'string' && SAFE_DATA_IMAGE_RE.test(src.trim())
+
+function mixKindOf(
+  a: Artifact,
+  format: Format,
+): 'document' | 'code' | 'table' | 'prototype' | 'slide' | null {
+  if (a.proposal) return null
+  if (a.slides?.length) return 'slide'
+  if (format === 'prototype' && a.files['index.html']) return 'prototype'
+  if (format === 'code' && Object.keys(a.files).length) return 'code'
+  if (a.table) return 'table'
+  if (Object.keys(a.files).length) {
+    if (a.files['index.html'] && Object.keys(a.files).length === 1) return 'prototype'
+    return 'code'
+  }
+  if (!a.media?.length && !a.diagram?.code.trim() && (a.markdown.trim() || a.summary.trim())) {
+    return 'document'
+  }
+  return null
+}
 
 export default function WorkspacePage() {
   const app = useApp()
@@ -106,62 +132,166 @@ export default function WorkspacePage() {
   const round = activeRound(state)
   const list = round?.candidates ?? []
   const guest = project.id.startsWith('guest/')
-  const [view, switchView] = useState<View>('compare')
+  const view = app.workspaceView
+  const switchView = app.setWorkspaceView
   const [focus, focusId] = useState('')
   const [single, full] = useState(false)
+  const [stageSync, setStageSync] = useState(true)
+  const [sharedWidth, setSharedWidth] = useState(0)
+  const [sharedStage, setSharedStage] = useState('default')
+  const [slideSync, setSlideSync] = useState(true)
+  const [sharedSlide, setSharedSlide] = useState(0)
+  const [wipeCompare, setWipeCompare] = useState<{ left: WipeSide; right: WipeSide }>()
   const [aside, right] = useState(!round || window.innerWidth >= 1536)
   const [history, left] = useState(false)
   const [log, bottom] = useState(false)
   const [request, ask] = useState<Request>()
   const [source, showSource] = useState(false)
   const [revealed, reveal] = useState(false)
-  const [editing, edit] = useState<Pair>()
-  const [mixer, mix] = useState<{ sources: SourceDocument[]; roundId: string; request: Request }>()
+  const [editing, edit] = useState<CandidatePair>()
+  const [mixer, mix] = useState<{ candidates: MixCandidate[]; roundId: string; request: Request }>()
   const [compare, compareWith] = useState<Candidate>()
-  const [portion, selectPortion] = useState<Pair & { target: ElementPin }>()
+  const [portion, selectPortion] = useState<CandidatePair & { target: ElementPin }>()
   const [retry, again] = useState<{ job: Job; c: Candidate }>()
   const [launching, setLaunch] = useState(false)
-  const [confirm, accept] = useState<Pair>()
+  const [confirm, accept] = useState<CandidatePair>()
   const [evaluating, evaluate] = useState<Candidate>()
   const [effectTrace, trace] = useState<Candidate>()
   const [remember, rememberAs] = useState<string>()
-  const [reason, describe] = useState('')
-  useEffect(() => {
-    describe(confirm?.c.notes ?? '')
-  }, [confirm])
   const [tab, setTab] = useState<'insight' | 'thread'>('insight')
   const stage = useRef<HTMLDivElement>(null)
   const mobile = useNarrow('(max-width: 780px)')
-  const selected = availableSelections(state, app.jobs)
-  const pinned = new Set([
-    ...state.pins.map((p) => p.candidateId).filter(Boolean),
-    ...selected.map((p) => p.id),
-  ])
+  const narrowNotes = useNarrow('(max-width: 1100px)')
+  const selected = useMemo(() => availableSelections(state, app.jobs), [state, app.jobs])
+  const pinned = useMemo(
+    () => new Set([...state.pins.map((p) => p.candidateId).filter(Boolean), ...selected.map((p) => p.id)]),
+    [state.pins, selected],
+  )
   const current = list.find((c) => c.id === focus) ?? list.find((c) => c.selected) ?? list[0]
   const result = current && contentOf(current, app.jobs)
   const blind = !!round?.blind && !revealed
   const display = single || list.length === 1
-  const show = (v: View) => {
-    switchView(v)
-    if (v === 'pairs') bottom(false)
-    if (mobile || v === 'pairs') {
-      right(false)
-      left(false)
-    }
-  }
+  const canPair = useMemo(
+    () => list.filter((c) => !c.rejected && contentOf(c, app.jobs)).length >= 2,
+    [list, app.jobs],
+  )
+  const activeCandidates = useMemo(
+    () => list.filter((c) => !c.rejected && !!contentOf(c, app.jobs)),
+    [list, app.jobs],
+  )
+  const selectedInRound = useMemo(
+    () => activeCandidates.filter((c) => state.selection.includes(c.id)),
+    [activeCandidates, state.selection],
+  )
+  const htmlCandidateCount = useMemo(
+    () =>
+      round && ['prototype', 'code'].includes(round.format)
+        ? activeCandidates.filter((c) => !!contentOf(c, app.jobs)?.files['index.html']).length
+        : 0,
+    [round, activeCandidates, app.jobs],
+  )
+  const slideCandidates = useMemo(
+    () =>
+      activeCandidates.flatMap((c) => {
+        const a = contentOf(c, app.jobs)
+        return a?.slides?.length ? [{ c, a }] : []
+      }),
+    [activeCandidates, app.jobs],
+  )
+  const maxSlideCount = useMemo(
+    () => slideCandidates.reduce((max, item) => Math.max(max, item.a.slides?.length ?? 0), 0),
+    [slideCandidates],
+  )
+  const effectiveSlide = maxSlideCount > 0 ? Math.min(sharedSlide, maxSlideCount - 1) : 0
+  const imageCompareChoices = useMemo(
+    () =>
+      list.flatMap((c, i) => {
+        if (c.rejected) return []
+        const a = contentOf(c, app.jobs)
+        const firstSafe = a?.media?.find((m) => isSafeDataImage(m.src))
+        if (!a || !firstSafe) return []
+        return [{ id: c.id, label: letter(i), title: a.title, src: firstSafe.src }]
+      }),
+    [list, app.jobs],
+  )
+  const allMixCandidates = useMemo<AllMixCandidate[]>(
+    () =>
+      state.rounds.flatMap((r, rIdx) =>
+        r.candidates.flatMap((c, cIdx) => {
+          if (c.rejected) return []
+          const a = contentOf(c, app.jobs)
+          if (!a || !mixKindOf(a, r.format)) return []
+          return [
+            {
+              id: c.id,
+              label: letter(cIdx),
+              roundLabel: `${rIdx + 1}차`,
+              format: r.format,
+              artifact: a,
+            },
+          ]
+        }),
+      ),
+    [state.rounds, app.jobs],
+  )
+  const mixableInRound = useMemo<MixCandidate[]>(() => {
+    if (!round) return []
+    const rIdx = state.rounds.indexOf(round)
+    const roundLabel = `${rIdx + 1}차`
+    return list.flatMap((c, i) => {
+      if (c.rejected) return []
+      const a = contentOf(c, app.jobs)
+      if (!a || !mixKindOf(a, round.format)) return []
+      return [{ id: c.id, label: letter(i), roundLabel, artifact: a }]
+    })
+  }, [round, state.rounds, list, app.jobs])
+  const allRejected = list.length > 0 && list.every((c) => c.rejected)
+
+  // Refs synced on render so memoized child callbacks stay stable across state changes.
+  const stateRef = useRef(state)
+  stateRef.current = state
+  const jobsRef = useRef(app.jobs)
+  jobsRef.current = app.jobs
+  const roundRef = useRef(round)
+  roundRef.current = round
+  const listRef = useRef(list)
+  listRef.current = list
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
+  const pinnedRef = useRef(pinned)
+  pinnedRef.current = pinned
+  const mobileRef = useRef(mobile)
+  mobileRef.current = mobile
+
+  const show = useCallback(
+    (v: View) => {
+      switchView(v)
+      if (v === 'pairs') bottom(false)
+      if (mobileRef.current || v === 'pairs') {
+        right(false)
+        left(false)
+      }
+    },
+    [switchView],
+  )
+
   useEffect(() => {
     app.toggle(false)
     return () => {
       if (!matchMedia('(max-width:850px)').matches) app.toggle(true)
     }
-  }, [])
+  }, [app.toggle])
+
   useEffect(() => {
     reveal(false)
+    setSharedStage('default')
+    setSharedSlide(0)
     if (stage.current) stage.current.scrollLeft = 0
   }, [round?.id])
+
   useEffect(() => {
     function close(e: KeyboardEvent) {
-      if (e.key !== 'Escape' || document.querySelector('[role=dialog],[role=menu]')) return
+      if (e.key !== 'Escape' || document.querySelector('.modal,[role=menu]')) return
       if (log) bottom(false)
       else if (history) left(false)
       else if (aside) right(false)
@@ -170,38 +300,45 @@ export default function WorkspacePage() {
     }
     addEventListener('keydown', close)
     return () => removeEventListener('keydown', close)
-  }, [log, history, aside, single, view])
+  }, [log, history, aside, single, view, show])
+
   const jump = useRef(0)
   const [waitingFor, setWaiting] = useState('')
-  function handle(roundId: string, id?: string) {
-    const sequence = ++jump.current
-    app.safe(async () => {
-      if (roundId !== state.active) {
-        setWaiting(roundId)
-        try {
-          const target = setFocus(state, roundId)
-          await app.hydrate(visibleTickets(target))
-          if (sequence !== jump.current || app.current.current?.id !== project.id) return
-          await app.update((s) => setFocus(s, roundId))
-        } finally {
-          if (sequence === jump.current) setWaiting('')
-        }
-      } else setWaiting('')
-      if (sequence !== jump.current) return
-      focusId(id ?? '')
-      full(!!id)
-      show('compare')
-      left(false)
-    })
-  }
+  const handle = useCallback(
+    (roundId: string, id?: string) => {
+      const sequence = ++jump.current
+      app.safe(async () => {
+        const s = stateRef.current
+        if (roundId !== s.active) {
+          setWaiting(roundId)
+          try {
+            const target = setFocus(s, roundId)
+            await app.hydrate(visibleTickets(target))
+            if (sequence !== jump.current || app.current.current?.id !== project.id) return
+            await app.update((prev) => setFocus(prev, roundId), undefined, { skipUndo: true })
+          } finally {
+            if (sequence === jump.current) setWaiting('')
+          }
+        } else setWaiting('')
+        if (sequence !== jump.current) return
+        focusId(id ?? '')
+        full(!!id)
+        show('compare')
+        left(false)
+      })
+    },
+    [app.safe, app.hydrate, app.update, app.current, project.id, show],
+  )
+
   useEffect(() => {
     if (app.target?.id !== project.id || !app.target?.roundId) return
-    const result = app.target
+    const target = app.target
     app.focusResult(undefined)
-    if (state.rounds.some((r) => r.id === result.roundId))
-      handle(result.roundId!, result.candidateId ?? undefined)
+    if (state.rounds.some((r) => r.id === target.roundId))
+      handle(target.roundId!, target.candidateId ?? undefined)
     else app.notify('이 결과는 현재 작업 공간에 없습니다. 저장 지점을 확인하세요.')
-  }, [app.target, project.id])
+  }, [app.target, project.id, state.rounds, handle, app.focusResult, app.notify])
+
   function move(i: number) {
     const c = list[i]
     if (!c) return
@@ -214,28 +351,34 @@ export default function WorkspacePage() {
         behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
       })
   }
-  function openInsight() {
+
+  const openInsight = useCallback(() => {
     setTab('insight')
     right(true)
     left(false)
     if (app.compact) bottom(false)
-  }
-  function start() {
+  }, [app.compact])
+
+  const start = useCallback(() => {
     focusId('')
     full(false)
     show('compare')
-    if (!mobile && !aside && window.innerWidth >= 1536) right(true)
-  }
+    if (!mobileRef.current && window.innerWidth >= 1536) right(true)
+  }, [show])
+
+  const signedIn = app.signed && !guest
+  const openLogin = useCallback(() => {
+    showSource(false)
+    if (guest) app.safe(app.saveSample)
+    else app.show('login')
+  }, [guest, app.safe, app.saveSample, app.show])
+
   const sourceProps: SourceProps = {
     state,
     jobs: app.jobs,
     options: app.options,
-    signedIn: app.signed && !guest,
-    openLogin: () => {
-      showSource(false)
-      if (guest) app.safe(app.saveSample)
-      else app.show('login')
-    },
+    signedIn,
+    openLogin,
     openSettings: () => app.show('settings'),
     onToast: app.notify,
     patch: app.update,
@@ -248,51 +391,179 @@ export default function WorkspacePage() {
       return job
     },
   }
-  function build(c: Candidate) {
-    focusId(c.id)
-    show('build')
-  }
-  function choose(c: Candidate) {
+
+  const build = useCallback(
+    (c: Candidate) => {
+      focusId(c.id)
+      show('build')
+    },
+    [show],
+  )
+
+  const choose = useCallback(
+    (c: Candidate) => {
+      app.safe(() =>
+        app.update((s) => ({
+          ...s,
+          selection: s.selection.includes(c.id)
+            ? s.selection.filter((i) => i !== c.id)
+            : [...s.selection.slice(-5), c.id],
+        })),
+      )
+      focusId(c.id)
+    },
+    [app.safe, app.update],
+  )
+
+  const keep = useCallback(
+    (c: Candidate, p: Omit<Constraint, 'id'>) => {
+      const s = stateRef.current
+      const matches = s.pins.find((k) => k.value === p.value && k.element?.selector === p.element?.selector)
+      if (!matches && s.pins.length >= 50) {
+        app.notify('고정은 최대 50개까지 가능합니다.')
+        return
+      }
+      app.safe(async () => {
+        await app.update((prev) => pin(prev, { ...p, candidateId: c.id }))
+        app.notify(
+          matches ? '고정을 해제했습니다.' : clean(p.label, 33) + ' 고정됨 · 다음 탐색에도 유지합니다.',
+        )
+      })
+    },
+    [app.notify, app.safe, app.update],
+  )
+
+  const rejectOne = useCallback(
+    (c: Candidate) => {
+      app.safe(async () => {
+        await app.update(
+          (s) =>
+            c.rejected
+              ? patchWorkspace(mark(s, c.id, { rejected: false, reason: undefined }), {
+                  excluded: s.excluded.filter((v) => v !== c.reason),
+                })
+              : reject(s, c.id, jobsRef.current),
+          undefined,
+          { undoLabel: c.rejected ? '제외를 취소했습니다.' : '후보를 제외했습니다.' },
+        )
+      })
+    },
+    [app.safe, app.update],
+  )
+
+  const selectAllInRound = useCallback(() => {
+    const ids = activeCandidates.slice(0, 6).map((c) => c.id)
+    if (!ids.length) return
     app.safe(() =>
-      app.update((s) => ({
-        ...s,
-        selection: s.selection.includes(c.id)
-          ? s.selection.filter((i) => i !== c.id)
-          : [...s.selection.slice(-5), c.id],
-      })),
+      app.update(
+        (s) => ({
+          ...s,
+          selection: Array.from(new Set([...s.selection.filter((id) => !ids.includes(id)), ...ids])).slice(
+            -6,
+          ),
+        }),
+        undefined,
+        { undoLabel: `후보 ${ids.length}개를 모두 선택했습니다.`, silentUndo: true },
+      ),
     )
-    focusId(c.id)
-  }
-  function keep(c: Candidate, p: Omit<Constraint, 'id'>) {
-    const matches = state.pins.find((k) => k.value === p.value && k.element?.selector === p.element?.selector)
-    if (!matches && state.pins.length >= 50) {
-      app.notify('고정은 최대 50개까지 가능합니다.')
-      return
-    }
-    app.safe(async () => {
-      await app.update((s) => pin(s, { ...p, candidateId: c.id }))
-      app.notify(
-        matches ? '고정을 해제했습니다.' : clean(p.label, 33) + ' 고정됨 · 다음 탐색에도 유지합니다.',
+  }, [activeCandidates, app.safe, app.update])
+
+  const clearSelectionInRound = useCallback(() => {
+    const roundIds = new Set(listRef.current.map((c) => c.id))
+    app.safe(() =>
+      app.update(
+        (s) => ({
+          ...s,
+          selection: s.selection.filter((id) => !roundIds.has(id)),
+        }),
+        undefined,
+        { undoLabel: '선택을 해제했습니다.', silentUndo: true },
+      ),
+    )
+  }, [app.safe, app.update])
+
+  const rejectUnselectedInRound = useCallback(() => {
+    const targets = activeCandidates.filter((c) => !stateRef.current.selection.includes(c.id))
+    if (!targets.length) return
+    app.safe(() =>
+      app.update((s) => targets.reduce((acc, c) => reject(acc, c.id, jobsRef.current), s), undefined, {
+        undoLabel: `미선택 후보 ${targets.length}개를 제외했습니다.`,
+      }),
+    )
+  }, [activeCandidates, app.safe, app.update])
+
+  const handleUndo = useCallback(() => {
+    app.safe(app.undo)
+  }, [app.safe, app.undo])
+
+  const handleRedo = useCallback(() => {
+    app.safe(app.redo)
+  }, [app.safe, app.redo])
+
+  const rejectWithReason = useCallback(
+    (c: Candidate, why: string) => {
+      app.safe(() =>
+        app.update((s) =>
+          mark(
+            reject(
+              patchWorkspace(s, { excluded: s.excluded.filter((v) => v !== c.reason) }),
+              c.id,
+              jobsRef.current,
+              why.trim(),
+            ),
+            c.id,
+            { notes: why.slice(0, 2000) },
+          ),
+        ),
       )
-    })
-  }
-  function rejectOne(c: Candidate) {
-    app.safe(async () => {
+    },
+    [app.safe, app.update],
+  )
+
+  const saveVersion = useCallback(
+    async (c: Candidate, a: Artifact, code = false) => {
       await app.update((s) =>
-        c.rejected
-          ? patchWorkspace(mark(s, c.id, { rejected: false, reason: undefined }), {
-              excluded: s.excluded.filter((v) => v !== c.reason),
-            })
-          : reject(s, c.id, app.jobs),
+        editVersion(s, c, a, code ? '코드 수정' : '직접 편집', code ? 'code' : undefined),
       )
-    })
-  }
-  async function saveVersion(c: Candidate, a: Artifact, code = false) {
-    await app.update((s) => editVersion(s, c, a, code ? '코드 수정' : '직접 편집', code ? 'code' : undefined))
-    focusId('')
-    full(false)
-    app.notify('새 버전을 저장했습니다. 이전 결과는 탐색 지도에 남습니다.')
-  }
+      focusId('')
+      full(false)
+      app.notify('새 버전을 저장했습니다. 이전 결과는 탐색 지도에 남습니다.')
+    },
+    [app.update, app.notify],
+  )
+
+  const saveDocumentVersion = useCallback(
+    (c: Candidate, a: Artifact) => {
+      app.safe(() => saveVersion(c, a))
+    },
+    [app.safe, saveVersion],
+  )
+
+  const traceImpact = useCallback(
+    (c: Candidate) => {
+      app.safe(async () => {
+        const s = stateRef.current
+        const linked = new Set(pendingImpact(s, c.id))
+        await app.hydrate(
+          s.rounds
+            .filter((r) => linked.has(r.id))
+            .flatMap((r) => r.candidates.flatMap((v) => [v.ticket, v.buildTicket])),
+        )
+        trace(c)
+      })
+    },
+    [app.safe, app.hydrate],
+  )
+
+  const toggleEnlarge = useCallback((candidateId: string) => {
+    focusId(candidateId)
+    full((prev) => !prev)
+  }, [])
+
+  const openRetry = useCallback((c: Candidate, job: Job) => {
+    again({ c, job })
+  }, [])
+
   async function rerun() {
     if (!retry || launching) return
     const { job, c } = retry
@@ -310,6 +581,7 @@ export default function WorkspacePage() {
       setLaunch(false)
     }
   }
+
   function addBlank(code: boolean) {
     const a = blankArtifact(code ? '새 구현' : '빈 문서')
     if (code && !state.settings.source)
@@ -342,669 +614,707 @@ export default function WorkspacePage() {
       else edit({ c: next.candidates[0], a })
     })
   }
-  const openSource = () => {
-    if (!sourceProps.signedIn) sourceProps.openLogin()
+
+  const openSource = useCallback(() => {
+    if (!signedIn) openLogin()
     else showSource(true)
-  }
-  const generate: Choose = (r) => {
-    if (r.action === 'mix' && round && !r.text) {
-      const ids = new Set(r.parentIds ?? [...pinned])
-      const sources = list.flatMap((candidate, i) => {
-        if (candidate.rejected || !ids.has(candidate.id)) return []
-        const a = contentOf(candidate, app.jobs)
-        if (
-          !a ||
-          a.table ||
-          a.proposal ||
-          Object.keys(a.files).length ||
-          !(a.markdown.trim() || a.summary.trim())
+  }, [signedIn, openLogin])
+
+  const openManualMixer = useCallback(() => {
+    const active = roundRef.current
+    if (!active) return
+    const selectedIds = new Set(selectedRef.current.map((s) => s.id))
+    const chosenFromSelected = allMixCandidates.filter((item) => selectedIds.has(item.id))
+    const chosenKinds = new Set(
+      chosenFromSelected.map((item) => mixKindOf(item.artifact, item.format)).filter(Boolean),
+    )
+    const targetList: MixCandidate[] =
+      chosenFromSelected.length >= 2 && chosenKinds.size === 1
+        ? chosenFromSelected.map(({ id, label, roundLabel, artifact }) => ({
+            id,
+            label,
+            roundLabel,
+            artifact,
+          }))
+        : mixableInRound
+    if (targetList.length < 2) return
+    app.notify('')
+    mix({
+      candidates: targetList,
+      roundId: active.id,
+      request: { action: 'mix', parentIds: targetList.map((c) => c.id) },
+    })
+  }, [allMixCandidates, mixableInRound, app.notify])
+
+  const openWipeCompare = useCallback(() => {
+    if (imageCompareChoices.length < 2) return
+    const selectedImages = imageCompareChoices.filter((item) => stateRef.current.selection.includes(item.id))
+    const pair = selectedImages.length >= 2 ? selectedImages : imageCompareChoices
+    setWipeCompare({
+      left: { label: pair[0].label, title: pair[0].title, src: pair[0].src },
+      right: { label: pair[1].label, title: pair[1].title, src: pair[1].src },
+    })
+  }, [imageCompareChoices])
+
+  const generate: Choose = useCallback(
+    (r) => {
+      const active = roundRef.current
+      if (r.action === 'mix' && active && !r.text) {
+        const s = stateRef.current
+        const ids = r.parentIds
+          ? new Set(r.parentIds)
+          : new Set([...pinnedRef.current].filter((id): id is string => !!id))
+        const resolved = s.rounds.flatMap((roundItem, rIdx) =>
+          roundItem.candidates.flatMap((candidate, cIdx) => {
+            if (candidate.rejected || !ids.has(candidate.id)) return []
+            const a = contentOf(candidate, jobsRef.current)
+            if (!a) return []
+            const kind = mixKindOf(a, roundItem.format)
+            if (!kind) return []
+            return [
+              {
+                id: candidate.id,
+                label: letter(cIdx),
+                roundLabel: `${rIdx + 1}차`,
+                artifact: a,
+                kind,
+              },
+            ]
+          }),
         )
-          return []
-        return [{ id: candidate.id, letter: String.fromCharCode(65 + i), artifact: a }]
-      })
-      if (sources.length >= 2 && sources.length === ids.size) {
-        app.notify('')
-        mix({ sources, roundId: round.id, request: r })
-        return
+        const hasElementPin = s.pins.some((p) => !!p.element)
+        const sameKind = new Set(resolved.map((item) => item.kind)).size === 1
+        const prototypeWithElementPin =
+          hasElementPin && resolved.length >= 2 && resolved.every((item) => item.kind === 'prototype')
+        if (!prototypeWithElementPin && sameKind && resolved.length >= 2 && resolved.length === ids.size) {
+          app.notify('')
+          mix({
+            candidates: resolved.map(({ id, label, roundLabel, artifact }) => ({
+              id,
+              label,
+              roundLabel,
+              artifact,
+            })),
+            roundId: active.id,
+            request: r,
+          })
+          return
+        }
       }
-    }
-    ask({ ...r })
-  }
-  const controls = (
-    <div className="discovery-actions">
-      {round && (
-        <>
-          <button
-            className={classNames('ghost', 'small', list.every((c) => c.rejected) && 'again')}
-            onClick={() => generate({ action: 'other' })}
-          >
-            <Shuffle size={15} />
-            다른 거
-          </button>
-          <Menu
-            align="end"
-            trigger={
-              <button aria-label="다시 탐색하는 방법" className="icon-btn">
-                <ChevronDown />
-              </button>
-            }
-            options={[
-              {
-                label: '이것만 유지',
-                icon: <Pin />,
-                detail: '고른 요소만 다음 탐색에 남깁니다.',
-                run: () => generate({ action: 'keep' }),
-              },
-              {
-                label: '전제부터 다시',
-                icon: <Lightbulb />,
-                detail: '문제 자체를 다르게 정의합니다.',
-                run: () => generate({ action: 'rethink' }),
-              },
-              {
-                label: '처음부터 다시',
-                icon: <RotateCcw />,
-                detail: '새 목표로 시작하고 이력은 보존합니다.',
-                run: () => generate({ action: 'reset', format: 'idea' }),
-              },
-            ]}
-          />
-          {pinned.size >= 2 && (
-            <button className="primary small" onClick={() => generate({ action: 'mix' })}>
-              <Merge size={15} />
-              조합 <span>{pinned.size}</span>
-            </button>
-          )}
-        </>
-      )}
-    </div>
+      ask({ ...r })
+    },
+    [app.notify],
   )
+
+  const handleToggleHistory = useCallback(() => {
+    left((open) => !open)
+    if (mobileRef.current) right(false)
+  }, [])
+
+  const handleSelectView = useCallback(
+    (v: View) => {
+      if (view === 'compare' && v === 'compare') full(false)
+      show(v)
+    },
+    [view, show],
+  )
+
+  const handleToggleAside = useCallback(() => {
+    if (aside) right(false)
+    else openInsight()
+  }, [aside, openInsight])
+
+  const handleConfirm = useCallback(
+    (c: Candidate, a: Artifact, reason: string) => {
+      app.safe(async () => {
+        await app.update((s) => confirmCandidate(s, c, a, reason))
+        focusId(c.id)
+        full(true)
+        accept(undefined)
+        app.notify('확정한 결과를 이 프로젝트의 결정에 남겼습니다.')
+      })
+    },
+    [app.safe, app.update, app.notify],
+  )
+
+  const handleCloseHistory = useCallback(() => left(false), [])
+  const handleReveal = useCallback(() => reveal(true), [])
+
   return (
-    <div className="studio">
-      <div className="studio-tools">
-        <div className="inline">
-          <IconButton
-            label="탐색 이력"
-            aria-pressed={history}
-            className={history ? 'active' : ''}
-            onClick={() => {
-              left(!history)
-              if (mobile) right(false)
-            }}
-          >
-            <History />
-          </IconButton>
-          <div className="seg">
-            {(
-              [
-                ['compare', Columns2],
-                ['pairs', Scale],
-                ['map', Workflow],
-                ['build', CodeXml],
-              ] as const
-            ).map(([v, I]) => (
-              <button
-                key={v}
-                aria-label={viewNames[v]}
-                aria-pressed={v === view}
-                disabled={
-                  (v === 'map' && !round) ||
-                  (v === 'pairs' && list.filter((c) => !c.rejected && contentOf(c, app.jobs)).length < 2)
-                }
-                title={v === 'pairs' ? '결과가 두 개 이상일 때 모델을 가리고 비교합니다.' : viewNames[v]}
-                onClick={() => {
-                  if (view === 'compare' && v === 'compare') full(false)
-                  show(v)
-                }}
-              >
-                <I size={15} />
-                <span>{viewNames[v]}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="inline">
-          {!mobile && view !== 'pairs' && controls}
-          {blind && view !== 'pairs' && (
-            <button className="ghost small" onClick={() => reveal(true)}>
-              <Eye size={15} />
-              {!mobile && '모델 공개'}
-            </button>
-          )}
-          <button
-            aria-label="의견과 고정"
-            className={classNames('ghost small', aside && 'active')}
-            aria-pressed={aside}
-            onClick={() => {
-              if (aside) right(false)
-              else openInsight()
-            }}
-          >
-            <MessageCircle size={16} />
-            {!mobile ? '의견과 고정' : ''}
-            {!!state.pins.length && <b>{state.pins.length}</b>}
-          </button>
-        </div>
-      </div>
-      <div className="studio-main">
+    <div className="studio flex flex-col flex-1 min-w-0 min-h-0">
+      <WorkspaceToolbar
+        view={view}
+        history={history}
+        aside={aside}
+        mobile={mobile}
+        blind={blind}
+        hasRound={!!round}
+        canPair={canPair}
+        allRejected={allRejected}
+        pinnedCount={pinned.size}
+        pinCount={state.pins.length}
+        canUndo={app.canUndo}
+        canRedo={app.canRedo}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onToggleHistory={handleToggleHistory}
+        onSelectView={handleSelectView}
+        onReveal={handleReveal}
+        onToggleAside={handleToggleAside}
+        onGenerate={generate}
+      />
+      <div className="flex flex-1 relative min-w-0 min-h-0 overflow-hidden">
         {history && (
-          <>
-            <button className="history-overlay" aria-label="이력 닫기" onClick={() => left(false)} />
-            <aside className="history">
-              <div className="row">
-                <h2>탐색 이력</h2>
-                <IconButton label="이력 접기" onClick={() => left(false)}>
-                  <X />
-                </IconButton>
-              </div>
-              <button className="secondary small" onClick={openSource}>
-                <FolderGit2 size={15} />
-                {state.settings.source ? '소스 변경' : '소스 연결'}
-              </button>
-              {state.rounds
-                .map((r, i) => (
-                  <button
-                    className={r.id === state.active ? 'here' : ''}
-                    key={r.id}
-                    onClick={() => handle(r.id)}
-                  >
-                    <small>
-                      {i + 1} · {actions[r.action]}　{formats[r.format]}
-                    </small>
-                    <strong>{clean(r.change || r.goal || '남긴 요소로 탐색', 62)}</strong>
-                    <small>
-                      {r.candidates.length}개 후보 · {relative(r.createdAt)}
-                    </small>
-                  </button>
-                ))
-                .reverse()}
-              {!round && <p className="sub">탐색을 시작하면 이전 결과를 여기서 다시 열 수 있습니다.</p>}
-            </aside>
-          </>
+          <HistoryDrawer
+            rounds={state.rounds}
+            activeId={state.active}
+            hasSource={!!state.settings.source}
+            hasActiveRound={!!round}
+            onClose={handleCloseHistory}
+            onOpenSource={openSource}
+            onSelectRound={handle}
+          />
         )}
-        <main className="studio-body" aria-busy={!!waitingFor}>
+        <main
+          className="flex flex-col flex-1 min-w-0 min-h-0 bg-backdrop overflow-hidden relative"
+          aria-busy={!!waitingFor}
+        >
           {waitingFor && (
-            <span className="loading-round" role="status">
+            <span
+              className="absolute z-10 top-3 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-full bg-dark-btn text-dark-btn-ink whitespace-nowrap text-[13px] shadow-pop"
+              role="status"
+            >
               선택한 탐색을 불러오는 중…
             </span>
           )}
-          <Suspense fallback={<Busy />}>
-            {view === 'pairs' && round ? (
-              <PairPicker
-                key={round.id}
-                round={round}
-                close={() => show('compare')}
-                generate={generate}
-                decide={accept}
-              />
-            ) : view === 'map' ? (
-              <Graph state={state} jobs={app.jobs} go={handle} />
-            ) : view === 'build' && result && current ? (
-              <BuildView
-                {...sourceProps}
-                artifact={result}
-                candidate={current}
-                preview={(html) => <PreviewFrame html={html} />}
-                onSave={(a) => saveVersion(current, a, true)}
-                onRepair={(failure) =>
-                  generate({ action: 'repair', format: 'code', text: failure, parentIds: [current.id] })
-                }
-              />
-            ) : !round || view === 'build' ? (
-              <Empty
-                icon={view === 'build' ? <CodeXml /> : <Layers />}
-                title={view === 'build' ? '개발을 시작할 결과를 선택하세요.' : '어디서부터 시작해 볼까요?'}
-                description={
-                  state.settings.source
-                    ? '연결된 원본 · ' + state.settings.source.ref
-                    : '한 줄의 생각이나 작업 중인 프로젝트에서 시작하세요.'
-                }
-              >
-                <div className="row-center flex-wrap">
-                  <button
-                    className="primary small"
-                    onClick={() => {
-                      right(true)
-                      setTab('thread')
-                    }}
-                  >
-                    <MessageCircle size={15} />
-                    요청 작성
-                  </button>
-                  <button className="secondary small" onClick={openSource}>
-                    <FolderGit2 size={15} />
-                    소스 연결
-                  </button>
-                  <button className="secondary small" onClick={() => addBlank(true)}>
-                    <CodeXml size={15} />
-                    코드 작성
-                  </button>
-                  <button className="secondary small" onClick={() => addBlank(false)}>
-                    <Pencil size={15} />
-                    문서 작성
-                  </button>
-                </div>
-              </Empty>
-            ) : (
-              <>
-                <div className="round-heading">
-                  <div className="inline">
-                    {single && list.length > 1 && (
-                      <IconButton label="모두 보기" onClick={() => full(false)}>
-                        <ChevronLeft />
-                      </IconButton>
-                    )}
-                    <Menu
-                      trigger={
-                        <button
-                          aria-label={state.rounds.indexOf(round) + 1 + '차 탐색 선택'}
-                          className="round-number"
-                        >
-                          {state.rounds.indexOf(round) + 1}차<ChevronDown size={12} />
-                        </button>
-                      }
-                      options={state.rounds
-                        .map((r, i) => ({
-                          label: i + 1 + '차 · ' + actions[r.action],
-                          detail: clean(r.change || r.goal, 44),
-                          selected: r.id === round.id,
-                          run: () => handle(r.id),
-                        }))
-                        .reverse()}
-                    />
-                    <h2 className="truncate" title={round.change || round.goal}>
-                      {round.change || round.goal || '고정한 요소로 만든 결과'}
-                    </h2>
-                  </div>
-                  {list.length > 1 && (
-                    <div className="letters">
-                      {list.map((c, i) => (
-                        <button
-                          key={c.id}
-                          className={classNames(c.id === current.id && 'active', c.rejected && 'out')}
-                          aria-label={letter(i) + ' 후보로 이동'}
-                          onClick={() => move(i)}
-                        >
-                          {letter(i)}
-                          {state.selection.includes(c.id) && <i />}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                {round.review && (
-                  <div className="impact-warning" role="status">
-                    <AlertTriangle size={15} />
-                    <span>{round.review} 구현과 검증 결과는 당시 기준입니다.</span>
-                    <button
-                      className="textlink"
-                      onClick={() =>
-                        generate({
-                          action: 'refine',
-                          format: round.format,
-                          text: '변경된 조건을 반영하고 영향을 받는 내용과 검증 항목을 다시 작성해 줘.',
-                        })
-                      }
-                    >
-                      다시 검토
-                    </button>
-                    <IconButton
-                      label="변경 검토 마침"
-                      onClick={() =>
-                        app.safe(() =>
-                          app.update((s) => ({
-                            ...s,
-                            rounds: s.rounds.map((r) =>
-                              r.id === round.id ? { ...r, review: undefined } : r,
-                            ),
-                          })),
-                        )
-                      }
-                    >
-                      <X size={14} />
-                    </IconButton>
-                  </div>
-                )}
-                <div
-                  ref={stage}
-                  className={classNames('stage', display && 'one')}
-                  onScroll={(e) => {
-                    if (!mobile || display) return
-                    const node = e.currentTarget
-                    const first = node.firstElementChild
-                    if (first) {
-                      const n = Math.round(node.scrollLeft / (first.clientWidth + 14))
-                      if (list[n]) focusId(list[n].id)
-                    }
+          {view === 'pairs' && round ? (
+            <Recovery key={'pairs:' + round.id} onRetry={() => switchView('compare')}>
+              <Suspense fallback={<CardSkeleton count={2} />}>
+                <PairPicker
+                  key={round.id}
+                  round={round}
+                  close={() => show('compare')}
+                  generate={generate}
+                  decide={accept}
+                />
+              </Suspense>
+            </Recovery>
+          ) : view === 'map' ? (
+            <Recovery key="map" onRetry={() => switchView('compare')}>
+              <Suspense fallback={<CardSkeleton count={3} />}>
+                <Graph state={state} jobs={app.jobs} go={handle} />
+              </Suspense>
+            </Recovery>
+          ) : view === 'build' && result && current ? (
+            <Recovery key={'build:' + current.id} onRetry={() => switchView('compare')}>
+              <Suspense fallback={<CardSkeleton count={2} />}>
+                <BuildView
+                  {...sourceProps}
+                  artifact={result}
+                  candidate={current}
+                  preview={(html) => <PreviewFrame html={html} />}
+                  onSave={(a) => saveVersion(current, a, true)}
+                  onRepair={(failure) =>
+                    generate({ action: 'repair', format: 'code', text: failure, parentIds: [current.id] })
+                  }
+                />
+              </Suspense>
+            </Recovery>
+          ) : !round || view === 'build' ? (
+            <Empty
+              icon={view === 'build' ? <CodeXml size={24} /> : <Layers size={24} />}
+              title={view === 'build' ? '개발을 시작할 결과를 선택하세요.' : '어디서부터 시작해 볼까요?'}
+              description={
+                state.settings.source
+                  ? '연결된 원본 · ' + state.settings.source.ref
+                  : '한 줄의 생각이나 작업 중인 프로젝트에서 시작하세요.'
+              }
+            >
+              <div className="flex items-center justify-center flex-wrap gap-2 mt-2">
+                <button
+                  type="button"
+                  className={btn('primary', 'sm', 'primary')}
+                  onClick={() => {
+                    right(true)
+                    setTab('thread')
                   }}
                 >
-                  {list.map((c, i) => {
-                    if (display && c.id !== current.id) return null
-                    const a = contentOf(c, app.jobs)
-                    const job = runFor(app.jobs, c.ticket)
-                    const html = ['prototype', 'code'].includes(round.format) && a?.files['index.html']
-                    const checked = state.selection.includes(c.id)
-                    const enlarged = () => {
-                      focusId(c.id)
-                      full(!single)
-                    }
-                    const parts = a && [
-                      ...a.parts,
-                      { label: '전체 방향', value: clean(a.title + ' · ' + a.summary, 1500) },
-                    ]
-                    const depends = pendingImpact(state, c.id)
-                    const evaluation = state.evaluations?.find((e) => e.candidateId === c.id)
-                    return (
-                      <section
-                        key={c.id}
-                        aria-label={letter(i) + ' 후보'}
-                        className={classNames('candidate', checked && 'chosen', c.rejected && 'rejected')}
-                        onPointerDown={() => focusId(c.id)}
-                        style={
-                          {
-                            '--tone': ['#7255df', '#267e82', '#c96f39', '#7f69d8', '#a4517e', '#426cbe'][
-                              i % 6
-                            ],
-                          } as React.CSSProperties
-                        }
+                  <MessageCircle size={15} />
+                  요청 작성
+                </button>
+                <button type="button" className={btn('secondary', 'sm')} onClick={openSource}>
+                  <FolderGit2 size={15} />
+                  소스 연결
+                </button>
+                <button type="button" className={btn('secondary', 'sm')} onClick={() => addBlank(true)}>
+                  <CodeXml size={15} />
+                  코드 작성
+                </button>
+                <button type="button" className={btn('secondary', 'sm')} onClick={() => addBlank(false)}>
+                  <Pencil size={15} />
+                  문서 작성
+                </button>
+              </div>
+            </Empty>
+          ) : (
+            <>
+              <div className="round-heading flex items-center justify-between flex-none min-w-0 gap-3.5 max-[780px]:gap-2 px-5 pt-3.5 pb-2.5 max-[780px]:px-3 max-[780px]:py-2 min-h-[52px] max-[780px]:min-h-[44px]">
+                <div className="flex items-center gap-2 max-[780px]:gap-1.5 min-w-0">
+                  {single && list.length > 1 && (
+                    <button
+                      type="button"
+                      className={ui.iconBtnSm}
+                      aria-label="모두 보기"
+                      title="모두 보기"
+                      onClick={() => full(false)}
+                    >
+                      <ChevronLeft size={18} />
+                    </button>
+                  )}
+                  <Menu
+                    trigger={
+                      <button
+                        type="button"
+                        aria-label={state.rounds.indexOf(round) + 1 + '차 탐색 선택'}
+                        className="round-number inline-flex items-center gap-1 shrink-0 rounded-xs px-1.5 py-1 text-[13px] max-[780px]:text-xs font-semibold text-muted hover:bg-surface-hover hover:text-ink transition-colors"
                       >
-                        <div className="candidate-head">
-                          <b className="letter">{letter(i)}</b>
-                          <button
-                            className="candidate-name"
-                            title={a ? a.summary : c.angle}
-                            onClick={() => (list.length > 1 ? enlarged() : openInsight())}
-                          >
-                            <strong className="truncate">{a?.title ?? c.angle}</strong>
-                            {c.route && (
-                              <small className="truncate">
-                                {blind ? '블라인드 비교' : routeName(c.route, app.options)}
-                              </small>
-                            )}
-                          </button>
-                          {job?.result?.warnings?.length ? (
-                            <IconButton
-                              className="warn"
-                              label="확인이 필요한 내용"
-                              onClick={() => app.notify(job.result!.warnings!.join(' · '))}
-                            >
-                              <AlertTriangle />
-                            </IconButton>
-                          ) : null}
-                          {c.selected && <CheckCircle2 size={16} className="purple" aria-label="확정함" />}
-                          {list.length > 1 && (
-                            <IconButton label={display ? '모두 보기' : '크게 보기'} onClick={enlarged}>
-                              {display ? <Minimize2 /> : <Maximize2 />}
-                            </IconButton>
-                          )}
-                          {a && (
-                            <Menu
-                              align="end"
-                              trigger={
-                                <button className="icon-btn" aria-label="후보 작업">
-                                  <MoreHorizontal />
-                                </button>
-                              }
-                              options={[
-                                {
-                                  label: '이 결과로 확정',
-                                  icon: <ClipboardCheck />,
-                                  disabled: c.rejected,
-                                  run: () => {
-                                    accept({ c, a })
-                                    describe('')
-                                  },
-                                },
-                                {
-                                  label: evaluation ? '평가 보기' : '사용 후기 남기기',
-                                  icon: <CheckCircle2 />,
-                                  run: () => evaluate(c),
-                                },
-                                ...(depends.length
-                                  ? [
-                                      {
-                                        label: '변경 영향',
-                                        icon: <Workflow />,
-                                        detail: depends.length + '개 하위 탐색과 연결된 파일·검사',
-                                        run: () =>
-                                          app.safe(async () => {
-                                            const linked = new Set(pendingImpact(state, c.id))
-                                            await app.hydrate(
-                                              state.rounds
-                                                .filter((r) => linked.has(r.id))
-                                                .flatMap((r) =>
-                                                  r.candidates.flatMap((v) => [v.ticket, v.buildTicket]),
-                                                ),
-                                            )
-                                            trace(c)
-                                          }),
-                                      },
-                                    ]
-                                  : []),
-                                {
-                                  label: '버전 비교',
-                                  icon: <Columns2 />,
-                                  disabled: c.rejected,
-                                  run: () => compareWith(c),
-                                },
-                                {
-                                  label: '여기에서 분기',
-                                  icon: <GitBranch />,
-                                  disabled: c.rejected,
-                                  run: () => generate({ action: 'branch', parentIds: [c.id] }),
-                                },
-                                {
-                                  label: '제품 명세 만들기',
-                                  icon: <FileText />,
-                                  disabled: c.rejected,
-                                  run: () =>
-                                    generate({ action: 'branch', format: 'plan', parentIds: [c.id] }),
-                                },
-                                {
-                                  label: 'UI·UX 시안 만들기',
-                                  icon: <PanelsTopLeft />,
-                                  disabled: c.rejected,
-                                  run: () =>
-                                    generate({ action: 'branch', format: 'prototype', parentIds: [c.id] }),
-                                },
-                                {
-                                  label: 'AI로 구현',
-                                  icon: <Sparkles />,
-                                  disabled: c.rejected,
-                                  run: () =>
-                                    generate({ action: 'implement', format: 'code', parentIds: [c.id] }),
-                                },
-                                { label: '코드 열기', icon: <CodeXml />, run: () => build(c) },
-                                {
-                                  label: '문서 편집',
-                                  icon: <Pencil />,
-                                  detail: depends.length
-                                    ? '변경 검토 대상 ' + depends.length + '개'
-                                    : undefined,
-                                  run: () => edit({ c, a }),
-                                },
-                                { label: '의견과 요구사항', icon: <MessageCircle />, run: openInsight },
-                              ]}
-                            />
-                          )}
-                        </div>
-                        {c.rejected ? (
-                          <Empty
-                            icon={<Ban />}
-                            title="이 방향을 제외했습니다."
-                            description="다음 탐색에서 같은 방향을 피합니다."
-                          >
-                            <div className="row-center flex-wrap">
-                              <button className="secondary small" onClick={() => rejectOne(c)}>
-                                <Undo2 size={14} />
-                                제외 취소
-                              </button>
-                              <button
-                                className="ghost small"
-                                onClick={() => {
-                                  const why = window.prompt(
-                                    '다음 탐색에서 피하고 싶은 점을 적어주세요. 입력하지 않아도 됩니다.',
-                                    c.notes ?? '',
-                                  )
-                                  if (why === null) return
-                                  app.safe(() =>
-                                    app.update((s) =>
-                                      mark(
-                                        reject(
-                                          patchWorkspace(s, {
-                                            excluded: s.excluded.filter((v) => v !== c.reason),
-                                          }),
-                                          c.id,
-                                          app.jobs,
-                                          why.trim(),
-                                        ),
-                                        c.id,
-                                        { notes: why.slice(0, 2000) },
-                                      ),
-                                    ),
-                                  )
-                                }}
-                              >
-                                {c.notes ? '이유 수정' : '이유 추가'}
-                              </button>
-                            </div>
-                          </Empty>
-                        ) : !a ? (
-                          <RunPlaceholder job={job} c={c} onRetry={() => job && again({ c, job })} />
-                        ) : (
-                          <>
-                            {html ? (
-                              <Preview
-                                html={html}
-                                onEdit={(target) => selectPortion({ c, a, target })}
-                                onSelect={(el) =>
-                                  keep(c, { element: el, label: '화면 요소', value: el.selector })
-                                }
-                              />
-                            ) : (
-                              <DocumentView
-                                artifact={a}
-                                state={state}
-                                pin={(p) => keep(c, p)}
-                                onChange={(a) => app.safe(() => saveVersion(c, a))}
-                              />
-                            )}
-                            {a.proposal && (
-                              <div className="recommended">
-                                <div>
-                                  <strong>
-                                    {formats[a.proposal.format]} · {a.proposal.angles.length}개 방향
-                                  </strong>
-                                  {a.proposal.angles.map((angle, i) => (
-                                    <p key={i}>
-                                      <b>{letter(i)}</b> {clean(angle, 140)}
-                                    </p>
-                                  ))}
-                                </div>
-                                <button
-                                  className="primary small"
-                                  onClick={() =>
-                                    generate({
-                                      action: 'refine',
-                                      format: a.proposal!.format,
-                                      parentIds: [c.id],
-                                      proposal: a.proposal,
-                                    })
-                                  }
-                                >
-                                  제안 검토하기
-                                  <ArrowRight size={15} />
-                                </button>
-                              </div>
-                            )}
-                            <div className="candidate-foot">
-                              <button
-                                aria-pressed={checked}
-                                className={classNames('small', checked ? 'primary' : 'secondary')}
-                                onClick={() => choose(c)}
-                              >
-                                <Check size={15} />
-                                {checked ? '선택됨' : '선택'}
-                              </button>
-                              <Menu
-                                trigger={
-                                  <button className="ghost small">
-                                    <Pin size={15} />
-                                    고정
-                                  </button>
-                                }
-                                label="다음 탐색에도 유지할 요소"
-                                options={parts!.map((p) => ({
-                                  label: clean(p.label, 30),
-                                  detail: clean(p.value, 70),
-                                  selected: state.pins.some((k) => k.value === p.value),
-                                  run: () => keep(c, p),
-                                }))}
-                              />
-                              <IconButton label="이 방향 제외" onClick={() => rejectOne(c)}>
-                                <Ban />
-                              </IconButton>
-                              <span className="grow" />
-                              {display && (
-                                <button
-                                  className="secondary small single-next"
-                                  onClick={() => (c.selected ? evaluate(c) : accept({ c, a }))}
-                                >
-                                  {c.selected ? (evaluation ? '평가 보기' : '후기 남기기') : '결과 확정'}
-                                </button>
-                              )}
-                              {!html && (
-                                <IconButton label="문서 편집" onClick={() => edit({ c, a })}>
-                                  <Pencil />
-                                </IconButton>
-                              )}
-                              <ExportMenu
-                                artifact={a}
-                                state={state}
-                                child={
-                                  <button className="icon-btn" aria-label="내보내기">
-                                    <ArrowRight style={{ transform: 'rotate(-45deg)' }} />
-                                  </button>
-                                }
-                              />
-                            </div>
-                          </>
-                        )}
-                      </section>
-                    )
-                  })}
+                        {state.rounds.indexOf(round) + 1}차<ChevronDown size={12} />
+                      </button>
+                    }
+                    options={state.rounds
+                      .map((r, i) => ({
+                        label: i + 1 + '차 · ' + actions[r.action],
+                        detail: clean(r.change || r.goal, 44),
+                        selected: r.id === round.id,
+                        run: () => handle(r.id),
+                      }))
+                      .reverse()}
+                  />
+                  <h2
+                    className="truncate text-[15px] max-[780px]:text-[13px] font-semibold tracking-tight text-ink"
+                    title={round.change || round.goal}
+                  >
+                    {round.change || round.goal || '고정한 요소로 만든 결과'}
+                  </h2>
                 </div>
-              </>
-            )}
-          </Suspense>
+                {list.length > 1 && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    {list.map((c, i) => (
+                      <button
+                        type="button"
+                        key={c.id}
+                        className={classNames(
+                          'relative grid place-items-center shrink-0 h-7 w-7 max-[780px]:h-6.5 max-[780px]:w-6.5 rounded-sm text-xs max-[780px]:text-[11px] font-semibold transition-colors',
+                          c.id === current.id
+                            ? 'bg-dark-btn text-dark-btn-ink dark:bg-solid dark:text-white'
+                            : 'bg-inset text-muted hover:bg-surface-hover hover:text-ink',
+                          c.rejected && 'line-through opacity-55',
+                        )}
+                        aria-label={letter(i) + ' 후보로 이동'}
+                        title={letter(i) + ' 후보로 이동'}
+                        onClick={() => move(i)}
+                      >
+                        {letter(i)}
+                        {state.selection.includes(c.id) && (
+                          <i
+                            aria-hidden="true"
+                            className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-solid ring-2 ring-backdrop"
+                          />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {!display &&
+                (activeCandidates.length >= 2 ||
+                  htmlCandidateCount >= 2 ||
+                  slideCandidates.length >= 2 ||
+                  imageCompareChoices.length >= 2) && (
+                  <div className="stage-controls flex flex-wrap items-center justify-between gap-2 px-5 pb-2 max-[780px]:px-3 min-w-0">
+                    {activeCandidates.length >= 2 && (
+                      <div
+                        className="flex flex-wrap items-center gap-1 min-w-0"
+                        role="group"
+                        aria-label="일괄 후보 작업"
+                      >
+                        <button
+                          type="button"
+                          className={btn('ghost', 'sm', 'min-h-7 px-2 text-xs text-muted hover:text-ink')}
+                          disabled={selectedInRound.length >= Math.min(activeCandidates.length, 6)}
+                          onClick={selectAllInRound}
+                        >
+                          <CheckSquare size={13} />
+                          전체 선택
+                        </button>
+                        <button
+                          type="button"
+                          className={btn('ghost', 'sm', 'min-h-7 px-2 text-xs text-muted hover:text-ink')}
+                          disabled={selectedInRound.length === 0}
+                          onClick={clearSelectionInRound}
+                        >
+                          <Square size={13} />
+                          선택 해제
+                        </button>
+                        <button
+                          type="button"
+                          className={btn(
+                            'ghost',
+                            'sm',
+                            'min-h-7 px-2 text-xs text-muted hover:text-error hover:bg-error-bg',
+                          )}
+                          disabled={
+                            selectedInRound.length === 0 || selectedInRound.length >= activeCandidates.length
+                          }
+                          onClick={rejectUnselectedInRound}
+                        >
+                          <Ban size={13} />
+                          미선택 제외
+                        </button>
+                        {mixableInRound.length >= 2 && (
+                          <button
+                            type="button"
+                            className={btn(
+                              'ghost',
+                              'sm',
+                              'min-h-7 px-2 text-xs text-link hover:bg-accent-soft',
+                            )}
+                            onClick={openManualMixer}
+                          >
+                            <Merge size={13} />
+                            직접 조합
+                          </button>
+                        )}
+                        {imageCompareChoices.length >= 2 && (
+                          <button
+                            type="button"
+                            className={btn(
+                              'secondary',
+                              'sm',
+                              'min-h-7 px-2.5 text-xs border-accent-edge/70 text-link hover:bg-accent-soft',
+                            )}
+                            onClick={openWipeCompare}
+                          >
+                            <Columns2 size={13} />
+                            와이프 비교
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {slideCandidates.length >= 2 && (
+                      <div
+                        className="flex flex-wrap items-center gap-1 rounded-sm border border-line bg-surface px-2 py-1 text-xs min-w-0"
+                        role="group"
+                        aria-label="슬라이드 동기화"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={slideSync}
+                          title={slideSync ? '모든 카드 슬라이드 동기화 켜짐' : '카드별 슬라이드 개별 이동'}
+                          className={classNames(
+                            'inline-flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-semibold transition-colors',
+                            slideSync
+                              ? 'bg-accent-soft text-link'
+                              : 'text-muted hover:bg-surface-hover hover:text-ink',
+                          )}
+                          onClick={() => setSlideSync((on) => !on)}
+                        >
+                          {slideSync ? <Link2 size={13} /> : <Unlink2 size={13} />}
+                          동기화
+                        </button>
+                        <button
+                          type="button"
+                          className={btn('ghost', 'sm', 'min-h-7 px-1.5 text-xs')}
+                          aria-label="동기화 이전 슬라이드"
+                          disabled={effectiveSlide <= 0}
+                          onClick={() => {
+                            setSharedSlide(Math.max(0, effectiveSlide - 1))
+                            if (!slideSync) setSlideSync(true)
+                          }}
+                        >
+                          <ChevronLeft size={13} />
+                          이전
+                        </button>
+                        <span className="px-1.5 text-xs font-semibold text-body tabular-nums">
+                          슬라이드 {effectiveSlide + 1} / {maxSlideCount}
+                        </span>
+                        <button
+                          type="button"
+                          className={btn('ghost', 'sm', 'min-h-7 px-1.5 text-xs')}
+                          aria-label="동기화 다음 슬라이드"
+                          disabled={effectiveSlide >= maxSlideCount - 1}
+                          onClick={() => {
+                            setSharedSlide(Math.min(maxSlideCount - 1, effectiveSlide + 1))
+                            if (!slideSync) setSlideSync(true)
+                          }}
+                        >
+                          다음
+                          <ChevronRight size={13} />
+                        </button>
+                      </div>
+                    )}
+                    {htmlCandidateCount >= 2 && (
+                      <div
+                        className="flex flex-wrap items-center gap-1.5 rounded-sm border border-line bg-surface px-2 py-1 text-xs min-w-0"
+                        role="group"
+                        aria-label="비교 화면 동기화"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={stageSync}
+                          title={stageSync ? '모든 카드 뷰포트·상태 동기화 켜짐' : '카드별 개별 제어'}
+                          className={classNames(
+                            'inline-flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-semibold transition-colors',
+                            stageSync
+                              ? 'bg-accent-soft text-link'
+                              : 'text-muted hover:bg-surface-hover hover:text-ink',
+                          )}
+                          onClick={() => setStageSync((on) => !on)}
+                        >
+                          {stageSync ? <Link2 size={13} /> : <Unlink2 size={13} />}
+                          동기화
+                        </button>
+                        <div className="flex items-center gap-0.5">
+                          {(
+                            [
+                              [0, Maximize2, '맞춤', '동기화 맞춤'],
+                              [1440, Monitor, '1440', '동기화 1440'],
+                              [768, Tablet, '768', '동기화 768'],
+                              [390, Smartphone, '390', '동기화 390'],
+                            ] as const
+                          ).map(([w, Icon, text, label]) => (
+                            <button
+                              key={w}
+                              type="button"
+                              aria-label={label}
+                              title={label}
+                              aria-pressed={stageSync && sharedWidth === w}
+                              className={classNames(
+                                'inline-flex items-center gap-1 rounded-xs px-1.5 py-1 text-[11px] font-medium transition-colors',
+                                stageSync && sharedWidth === w
+                                  ? 'bg-accent-soft text-link font-semibold'
+                                  : 'text-muted hover:bg-surface-hover hover:text-ink',
+                              )}
+                              onClick={() => {
+                                setSharedWidth(w)
+                                if (!stageSync) setStageSync(true)
+                              }}
+                            >
+                              <Icon size={12} />
+                              <span className="max-[480px]:hidden">{text}</span>
+                            </button>
+                          ))}
+                        </div>
+                        <select
+                          className="rounded-xs border border-line bg-panel px-1.5 py-0.5 text-[11px] text-body cursor-pointer hover:border-edge-strong focus:border-accent"
+                          aria-label="동기화 미리보기 상태"
+                          value={sharedStage}
+                          onChange={(e) => {
+                            setSharedStage(e.target.value)
+                            if (!stageSync) setStageSync(true)
+                          }}
+                        >
+                          <option value="default">기본</option>
+                          <option value="loading">로딩</option>
+                          <option value="empty">빈 상태</option>
+                          <option value="error">오류</option>
+                          <option value="long">긴 글</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+              {round.review && (
+                <div
+                  className="mx-4.5 mb-2.5 max-[780px]:mx-3 flex items-center gap-2.5 shrink-0 rounded-md border border-caution/25 bg-caution-bg px-3 py-1.5 text-[13px] text-caution"
+                  role="status"
+                >
+                  <AlertTriangle size={15} className="shrink-0" />
+                  <span className="flex-1 min-w-0">{round.review} 구현과 검증 결과는 당시 기준입니다.</span>
+                  <button
+                    type="button"
+                    className="text-xs font-semibold text-link hover:underline shrink-0"
+                    onClick={() =>
+                      generate({
+                        action: 'refine',
+                        format: round.format,
+                        text: '변경된 조건을 반영하고 영향을 받는 내용과 검증 항목을 다시 작성해 줘.',
+                      })
+                    }
+                  >
+                    다시 검토
+                  </button>
+                  <button
+                    type="button"
+                    className={ui.iconBtnSm + ' text-caution hover:bg-caution/15'}
+                    aria-label="변경 검토 마침"
+                    title="변경 검토 마침"
+                    onClick={() =>
+                      app.safe(() =>
+                        app.update((s) => ({
+                          ...s,
+                          rounds: s.rounds.map((r) => (r.id === round.id ? { ...r, review: undefined } : r)),
+                        })),
+                      )
+                    }
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+              <div
+                ref={stage}
+                className={classNames(
+                  'flex flex-1 gap-3.5 max-[780px]:gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain min-h-0 snap-x snap-proximity max-[780px]:snap-mandatory px-4.5 pt-0.5 pb-4 max-[780px]:px-2.5 max-[780px]:pb-2 [scrollbar-width:thin] max-[780px]:[scrollbar-width:none]',
+                  display && 'one',
+                )}
+                onScroll={(e) => {
+                  if (!mobile || display) return
+                  const node = e.currentTarget
+                  const first = node.firstElementChild
+                  if (first) {
+                    const n = Math.round(node.scrollLeft / (first.clientWidth + 14))
+                    if (list[n]) focusId(list[n].id)
+                  }
+                }}
+              >
+                {list.map((c, i) => {
+                  if (display && c.id !== current.id) return null
+                  const a = contentOf(c, app.jobs)
+                  const job = runFor(app.jobs, c.ticket)
+                  const checked = state.selection.includes(c.id)
+                  const dependsCount = pendingImpact(state, c.id).length
+                  const evaluationExists = !!state.evaluations?.some((e) => e.candidateId === c.id)
+                  return (
+                    <CandidateCard
+                      key={c.id}
+                      c={c}
+                      index={i}
+                      artifact={a}
+                      job={job}
+                      format={round.format}
+                      state={state}
+                      options={app.options}
+                      blind={blind}
+                      checked={checked}
+                      display={display}
+                      listLength={list.length}
+                      dependsCount={dependsCount}
+                      evaluationExists={evaluationExists}
+                      syncWidth={stageSync && htmlCandidateCount >= 2 && !display ? sharedWidth : undefined}
+                      onSyncWidth={
+                        stageSync && htmlCandidateCount >= 2 && !display ? setSharedWidth : undefined
+                      }
+                      syncStage={stageSync && htmlCandidateCount >= 2 && !display ? sharedStage : undefined}
+                      onSyncStage={
+                        stageSync && htmlCandidateCount >= 2 && !display ? setSharedStage : undefined
+                      }
+                      syncSlide={
+                        slideSync && slideCandidates.length >= 2 && !display ? effectiveSlide : undefined
+                      }
+                      onSyncSlide={
+                        slideSync && slideCandidates.length >= 2 && !display ? setSharedSlide : undefined
+                      }
+                      onFocus={focusId}
+                      onToggleEnlarge={toggleEnlarge}
+                      onOpenInsight={openInsight}
+                      onNotify={app.notify}
+                      onAccept={accept}
+                      onEvaluate={evaluate}
+                      onTraceImpact={traceImpact}
+                      onCompare={compareWith}
+                      onGenerate={generate}
+                      onBuild={build}
+                      onEditDoc={edit}
+                      onReject={rejectOne}
+                      onRejectReason={rejectWithReason}
+                      onRetry={openRetry}
+                      onSelectPortion={selectPortion}
+                      onKeep={keep}
+                      onSaveVersion={saveDocumentVersion}
+                      onChoose={choose}
+                    />
+                  )
+                })}
+              </div>
+            </>
+          )}
         </main>
-        {aside && <button className="notes-overlay" aria-label="의견 닫기" onClick={() => right(false)} />}
-        <aside className={'notes' + (aside ? ' visible' : '')} aria-label="탐색 피드백" hidden={!aside}>
-          <div className="row">
-            <div className="seg">
-              <button aria-pressed={tab === 'insight'} onClick={() => setTab('insight')}>
-                선택과 조건
-              </button>
-              <button aria-pressed={tab === 'thread'} onClick={() => setTab('thread')}>
-                대화
-              </button>
-            </div>
-            <IconButton label="패널 접기" onClick={() => right(false)}>
-              <X />
-            </IconButton>
-          </div>
-          {aside && <Notes tab={tab} request={generate} go={handle} remember={rememberAs} />}
-          <Composer
-            nested
-            focus={!current?.rejected && result ? current?.id : undefined}
-            dialogue={tab === 'thread' && !!round}
-            request={request}
-            onStarted={start}
-            openSource={openSource}
+        {aside && (
+          <button
+            type="button"
+            className="hidden max-[1100px]:block absolute inset-0 z-10 bg-ink/20 dark:bg-black/45"
+            aria-label="의견 닫기"
+            onClick={() => right(false)}
           />
-        </aside>
+        )}
+        {(() => {
+          const notesClass = classNames(
+            'notes',
+            aside &&
+              'visible flex flex-col min-w-0 min-h-0 gap-3 w-[326px] flex-none bg-panel border-l border-line p-3.5 relative max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-11 max-[1100px]:w-[min(370px,94vw)] max-[1100px]:shadow-pop',
+          )
+          const notesInner = (
+            <>
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <div className={ui.segTrack}>
+                  <button
+                    type="button"
+                    className={ui.segItem}
+                    aria-pressed={tab === 'insight'}
+                    onClick={() => setTab('insight')}
+                  >
+                    선택과 조건
+                  </button>
+                  <button
+                    type="button"
+                    className={ui.segItem}
+                    aria-pressed={tab === 'thread'}
+                    onClick={() => setTab('thread')}
+                  >
+                    대화
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className={ui.iconBtnSm}
+                  aria-label="패널 접기"
+                  title="패널 접기"
+                  onClick={() => right(false)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              {aside && <Notes tab={tab} request={generate} go={handle} remember={rememberAs} />}
+              <Composer
+                nested
+                focus={!current?.rejected && result ? current?.id : undefined}
+                dialogue={tab === 'thread' && !!round}
+                request={request}
+                onStarted={start}
+                openSource={openSource}
+              />
+            </>
+          )
+          return aside && narrowNotes ? (
+            <div className={notesClass} role="dialog" aria-modal="true" aria-label="탐색 피드백">
+              {notesInner}
+            </div>
+          ) : (
+            <aside className={notesClass} aria-label="탐색 피드백" hidden={!aside}>
+              {notesInner}
+            </aside>
+          )
+        })()}
       </div>
-      {mobile && view === 'compare' && controls}
+      {mobile && view === 'compare' && (
+        <DiscoveryActions
+          hasRound={!!round}
+          allRejected={allRejected}
+          pinnedCount={pinned.size}
+          onGenerate={generate}
+        />
+      )}
       <RunPanel
         open={log}
         toggle={() => bottom(!log)}
@@ -1019,60 +1329,83 @@ export default function WorkspacePage() {
       {effectTrace && <Impact c={effectTrace} close={() => trace(undefined)} go={handle} />}
       {remember !== undefined && <Remember initial={remember} close={() => rememberAs(undefined)} />}
       {compare && (
-        <Suspense fallback={<Busy />}>
-          <Comparison
-            base={compare}
-            close={() => compareWith(undefined)}
-            mix={(parentIds) => generate({ action: 'mix', parentIds })}
-          />
-        </Suspense>
+        <Recovery overlay key={'compare:' + compare.id} onClose={() => compareWith(undefined)}>
+          <Suspense fallback={<Busy />}>
+            <Comparison
+              base={compare}
+              close={() => compareWith(undefined)}
+              mix={(parentIds) => generate({ action: 'mix', parentIds })}
+            />
+          </Suspense>
+        </Recovery>
       )}
       {portion && (
-        <Suspense fallback={<Busy />}>
-          <ScreenEditor
-            {...portion}
-            close={() => selectPortion(undefined)}
-            ask={generate}
-            save={async (a, other) => {
-              await app.update((s) => {
-                const next = editVersion(
-                  s,
-                  portion.c,
-                  a,
-                  other ? '화면 요소 조합' : '화면 일부 수정',
-                  'prototype',
-                )
-                const last = activeRound(next)!
-                if (other) {
-                  last.parents.push(other)
-                  last.action = 'mix'
-                }
-                return next
-              })
-              focusId('')
-              full(false)
-              app.notify('새 시안을 저장했습니다.')
-            }}
-          />
-        </Suspense>
+        <Recovery
+          overlay
+          key={'portion:' + portion.c.id + ':' + portion.target.selector}
+          onClose={() => selectPortion(undefined)}
+        >
+          <Suspense fallback={<Busy />}>
+            <ScreenEditor
+              {...portion}
+              close={() => selectPortion(undefined)}
+              ask={generate}
+              save={async (a, other) => {
+                await app.update((s) => {
+                  const next = editVersion(
+                    s,
+                    portion.c,
+                    a,
+                    other ? '화면 요소 조합' : '화면 일부 수정',
+                    'prototype',
+                  )
+                  const last = activeRound(next)!
+                  if (other) {
+                    last.parents.push(other)
+                    last.action = 'mix'
+                  }
+                  return next
+                })
+                focusId('')
+                full(false)
+                app.notify('새 시안을 저장했습니다.')
+              }}
+            />
+          </Suspense>
+        </Recovery>
       )}
       {mixer && (
-        <Suspense fallback={<Busy />}>
-          <DocumentMixer
-            sources={mixer.sources}
-            roundId={mixer.roundId}
-            close={() => mix(undefined)}
-            review={() => {
-              mix(undefined)
-              ask({ ...mixer.request })
-            }}
-            saved={() => {
-              mix(undefined)
-              start()
-              app.notify('새 문서를 만들었습니다. 사용한 원문은 탐색 지도에서 다시 열 수 있습니다.')
-            }}
-          />
-        </Suspense>
+        <Recovery overlay key={'mixer:' + mixer.roundId} onClose={() => mix(undefined)}>
+          <Suspense fallback={<Busy />}>
+            <MultimodalMixer
+              candidates={mixer.candidates}
+              allCandidates={allMixCandidates}
+              roundId={mixer.roundId}
+              close={() => {
+                const originRound = mixer.roundId
+                mix(undefined)
+                if (stateRef.current.active !== originRound) start()
+              }}
+              review={() => {
+                const req = mixer.request
+                mix(undefined)
+                ask({ ...req })
+              }}
+            />
+          </Suspense>
+        </Recovery>
+      )}
+      {wipeCompare && (
+        <Recovery overlay key="wipe-compare" onClose={() => setWipeCompare(undefined)}>
+          <Suspense fallback={<Busy />}>
+            <ImageWipeCompare
+              left={wipeCompare.left}
+              right={wipeCompare.right}
+              choices={imageCompareChoices.map(({ label, title, src }) => ({ label, title, src }))}
+              close={() => setWipeCompare(undefined)}
+            />
+          </Suspense>
+        </Recovery>
       )}
       {editing && (
         <EditDocument
@@ -1081,17 +1414,19 @@ export default function WorkspacePage() {
           commit={(a) => saveVersion(editing.c, a)}
         />
       )}
-      {source && !app.overlay && (
-        <Modal title="프로젝트 연결" wide close={() => showSource(false)}>
-          <Suspense fallback={<Busy />}>
-            <SourcePicker
-              {...sourceProps}
-              onDone={() => {
-                showSource(false)
-                if (!round) right(true)
-              }}
-            />
-          </Suspense>
+      {source && (
+        <Modal title="프로젝트 연결" wide open={!app.overlay} close={() => showSource(false)}>
+          <Recovery key="source-picker">
+            <Suspense fallback={<Busy />}>
+              <SourcePicker
+                {...sourceProps}
+                onDone={() => {
+                  showSource(false)
+                  if (!round) right(true)
+                }}
+              />
+            </Suspense>
+          </Recovery>
         </Modal>
       )}
       {retry && (
@@ -1101,51 +1436,31 @@ export default function WorkspacePage() {
             if (!launching) again(undefined)
           }}
         >
-          <div className="form-stack">
-            <p>{retry.c.angle}</p>
-            <p className="notice">
+          <div className="flex flex-col gap-4">
+            <p className="text-sm text-ink">{retry.c.angle}</p>
+            <p className={ui.notice}>
               {routeName(retry.c.route, app.options)}에 이전 요청과 첨부 자료를 다시 보내며 추가 비용이 발생할
               수 있습니다. 다른 후보는 유지됩니다.
             </p>
-            <button className="primary" disabled={launching} onClick={() => app.safe(rerun)}>
+            <button
+              type="button"
+              className={btn('primary', 'md', 'primary')}
+              disabled={launching}
+              onClick={() => app.safe(rerun)}
+            >
               다시 생성
             </button>
           </div>
         </Modal>
       )}
       {confirm && (
-        <Modal title="결과 확정" close={() => accept(undefined)}>
-          <form
-            className="form-stack"
-            onSubmit={(e) => {
-              e.preventDefault()
-
-              app.safe(async () => {
-                await app.update((s) => confirmCandidate(s, confirm.c, confirm.a, reason))
-                focusId(confirm.c.id)
-                full(true)
-                accept(undefined)
-                app.notify('확정한 결과를 이 프로젝트의 결정에 남겼습니다.')
-              })
-            }}
-          >
-            <strong>{confirm.a.title}</strong>
-            <p className="sub">{confirm.a.summary}</p>
-            <label className="field">
-              선택한 이유 · 선택 사항
-              <textarea
-                className="input"
-                value={reason}
-                maxLength={1500}
-                onChange={(e) => describe(e.target.value)}
-              />
-            </label>
-            <div className="row">
-              <ExportMenu artifact={confirm.a} state={state} />
-              <button className="primary">확정하기</button>
-            </div>
-          </form>
-        </Modal>
+        <ConfirmModal
+          key={confirm.c.id}
+          confirm={confirm}
+          state={state}
+          onClose={() => accept(undefined)}
+          onConfirm={handleConfirm}
+        />
       )}
     </div>
   )

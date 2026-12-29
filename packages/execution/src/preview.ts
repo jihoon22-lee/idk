@@ -10,6 +10,8 @@ const types: Record<string, string> = {
   '.js': 'text/javascript',
   '.mjs': 'text/javascript',
   '.css': 'text/css',
+  '.json': 'application/json',
+  '.wasm': 'application/wasm',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.jpg': 'image/jpeg',
@@ -21,11 +23,17 @@ const types: Record<string, string> = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.eot': 'application/vnd.ms-fontobject',
   '.ogg': 'audio/ogg',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
 }
 const origin = 'https://preview.invalid'
 const policy =
-  "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline' data:; connect-src 'none'; img-src data: blob:; media-src data:; font-src data:; form-action 'none'; child-src 'none'; worker-src 'none'; base-uri 'none'; object-src 'none'"
+  "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline' data:; connect-src 'none'; img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; child-src 'none'; worker-src 'none'; base-uri 'none'; object-src 'none'"
 
 export function decodeCapture(raw: string): { tree: Tree; clipped: boolean } {
   const body = JSON.parse(raw)
@@ -99,17 +107,57 @@ export function toPreview(tree: Tree, clipped = false) {
       return ''
     }
   }
+  const inlineStylesheet = (href: string): string | undefined => {
+    if (!href || href.startsWith('data:') || href.startsWith('#')) return undefined
+    try {
+      const url = new URL(href, origin + '/')
+      const path = posix.normalize(decodeURIComponent(url.pathname))
+      const raw = tree.get(path)
+      const kind = types[extname(path).toLowerCase()]
+      if (url.origin !== origin || !raw || kind !== 'text/css' || budget < raw.length) {
+        clipped = true
+        return undefined
+      }
+      const remaining = budget
+      const text = style(raw.toString('utf8'), path).replace(/<\/(?=style\b)/gi, '<\\/')
+      budget = remaining - Buffer.byteLength(text)
+      if (budget < 0) {
+        clipped = true
+        return undefined
+      }
+      return text
+    } catch {
+      clipped = true
+      return undefined
+    }
+  }
   function visit(parent: DefaultTreeAdapterTypes.ParentNode, depth = 0) {
     if (depth > 120) throw new Error('Preview document is too deeply nested')
-    parent.childNodes = parent.childNodes.filter((n) => {
-      if (!('tagName' in n)) return true
-      if (['base', 'iframe', 'object', 'embed', 'frame', 'frameset'].includes(n.tagName)) return false
-      if (n.tagName === 'meta' && n.attrs.some((a) => a.name === 'http-equiv')) return false
-      if (
-        n.tagName === 'link' &&
-        !n.attrs.some((a) => a.name === 'rel' && a.value.toLowerCase() === 'stylesheet')
-      )
-        return false
+    const nextNodes: DefaultTreeAdapterTypes.ChildNode[] = []
+    for (const n of parent.childNodes) {
+      if (!('tagName' in n)) {
+        nextNodes.push(n)
+        continue
+      }
+      if (['base', 'iframe', 'object', 'embed', 'frame', 'frameset'].includes(n.tagName)) continue
+      if (n.tagName === 'meta' && n.attrs.some((a) => a.name === 'http-equiv')) continue
+      if (n.tagName === 'link') {
+        if (!n.attrs.some((a) => a.name === 'rel' && a.value.toLowerCase() === 'stylesheet')) continue
+        const href = n.attrs.find((a) => a.name === 'href')?.value
+        if (href && !href.startsWith('data:')) {
+          const cssText = inlineStylesheet(href)
+          if (cssText === undefined) continue
+          const media = n.attrs.find((a) => a.name === 'media')?.value
+          const styleEl = defaultTreeAdapter.createElement(
+            'style',
+            html.NS.HTML,
+            media ? [{ name: 'media', value: media }] : [],
+          )
+          defaultTreeAdapter.insertText(styleEl, cssText)
+          nextNodes.push(styleEl)
+          continue
+        }
+      }
       if (n.tagName === 'style')
         for (const child of n.childNodes) if ('value' in child) child.value = style(child.value, '/')
       if (
@@ -132,7 +180,7 @@ export function toPreview(tree: Tree, clipped = false) {
             defaultTreeAdapter.insertText(n, 'import "' + name + '"')
           } catch {
             clipped = true
-            return false
+            continue
           }
         }
       }
@@ -152,8 +200,9 @@ export function toPreview(tree: Tree, clipped = false) {
         return true
       })
       visit(n, depth + 1)
-      return true
-    })
+      nextNodes.push(n)
+    }
+    parent.childNodes = nextNodes
   }
   visit(doc)
   const root = doc.childNodes.find(

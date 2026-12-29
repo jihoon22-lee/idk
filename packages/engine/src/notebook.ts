@@ -33,11 +33,21 @@ const stages = {
 }
 const results = { passed: '통과', failed: '실패', skipped: '건너뜀', unknown: '미확인' }
 const votes = { left: '1번', right: '2번', both: '둘 다', neither: '둘 다 아님', skip: '보류' }
-const line = (text: string) =>
+const escapeLine = (text: string) =>
   text
-    .replace(/\s+/g, ' ')
+    .replace(/[ \t]+/g, ' ')
     .trim()
     .replace(/[\\\x60*_[\]<>|~]/g, '\\$&')
+    .replace(/^([#-])/, '\\$1')
+const line = (text: string) => escapeLine(text.replace(/\s+/g, ' '))
+const block = (text: string) =>
+  text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(escapeLine)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
 const letter = (index: number) => String.fromCharCode(65 + index)
 
 /** A personal record, never used as model context. Omit source paths, payloads and check logs. */
@@ -47,10 +57,11 @@ export function notebook(p: Pick<Project, 'state' | 'title'>, r: Round, jobs: Jo
   const conditions = active ? s : r
   const position = s.rounds.findIndex((v) => v.id === r.id) + 1
   const review = r.pairReview
-  const scores = review && stillCurrent(review, review.ids) ? reviewScores(review) : []
+  const currentIds = r.candidates.filter((c) => !c.rejected).map((c) => c.id)
+  const scores = review && stillCurrent(review, currentIds) ? reviewScores(review) : []
   const rows = r.candidates.map((c, i) => {
     const name = titleOf(c, jobs) ?? c.angle
-    const feedback = s.evaluations?.find((v) => v.candidateId === c.id)
+    const feedback = s.evaluations?.findLast((v) => v.candidateId === c.id)
     const score = scores.find((v) => v.id === c.id)
     const build = runFor(jobs, c.buildTicket)
     const applied = runFor(jobs, c.appliedTicket)
@@ -71,15 +82,15 @@ export function notebook(p: Pick<Project, 'state' | 'title'>, r: Round, jobs: Jo
   const lines = [
     '# ' + line(p.title) + ' · 작업 노트',
     position + '차 탐색 · ' + formats[r.format] + ' · ' + actions[r.action],
-    line(r.goal),
-    r.change ? line(r.change) : '',
+    block(r.goal),
+    r.change ? block(r.change) : '',
     r.review ? '재검토 필요 · ' + line(r.review) : '',
   ]
   function section(title: string, items: string[]) {
     if (items.length) lines.push('## ' + title, items.map((v) => '- ' + line(v)).join('\n'))
   }
   if (r.followUp) {
-    lines.push('## 다음에 이어서 할 일', line(r.followUp.note))
+    lines.push('## 다음에 이어서 할 일', block(r.followUp.note))
     if (r.followUp.items.length)
       lines.push(
         '### 직접 확인한 목록',
@@ -96,7 +107,7 @@ export function notebook(p: Pick<Project, 'state' | 'title'>, r: Round, jobs: Jo
   for (const item of rows) {
     const { score, feedback, build, applied } = item
     lines.push('### ' + item.key + ' · ' + line(item.name) + ' (' + item.label + ')')
-    if (item.reason) lines.push('이유 · ' + line(item.reason))
+    if (item.reason) lines.push('이유 · ' + block(item.reason))
     if (score) lines.push('둘씩 고르기 · 비교 ' + score.seen + '회 중 ' + score.chosen + '회 선택')
     if (feedback)
       lines.push(
@@ -104,7 +115,7 @@ export function notebook(p: Pick<Project, 'state' | 'title'>, r: Round, jobs: Jo
           '사용자 평가',
           feedback.useful ? '쓸 만한 결과' : '',
           feedback.unexpected ? '새로운 발견' : '',
-          line(feedback.note),
+          block(feedback.note),
         ]
           .filter(Boolean)
           .join(' · '),

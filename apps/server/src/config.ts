@@ -15,8 +15,9 @@ export interface ServerConfig {
   dataDir: string
   webDir: string | false
   databaseUrl: string
+  dbPoolMax: number
   secret: Buffer
-  trustProxy?: string[]
+  trustProxy?: number | string[]
   admin?: { email: string; password: string }
   s3?: { bucket: string; endpoint?: string; region: string }
   quotas: {
@@ -39,6 +40,23 @@ function integer(name: string, value: string | undefined, fallback: number, max:
     throw new Error(`${name} must be an integer in the range 1–${max}`)
   }
   return n
+}
+
+function parseTrustProxy(value: string | undefined): number | string[] | undefined {
+  const trimmed = value?.trim()
+  if (!trimmed) return undefined
+  if (/^-?\d+$/.test(trimmed)) {
+    const hops = Number(trimmed)
+    if (!Number.isSafeInteger(hops) || hops < 1 || hops > 64) {
+      throw new Error('IDK_TRUST_PROXY hop count must be an integer in the range 1–64')
+    }
+    return hops
+  }
+  const list = trimmed
+    .split(',')
+    .map((network) => network.trim())
+    .filter(Boolean)
+  return list.length ? list : undefined
 }
 
 async function localSecret(dir: string): Promise<Buffer> {
@@ -117,6 +135,13 @@ export async function serverConfig(env: NodeJS.ProcessEnv = process.env): Promis
       }
     }
   }
+  const parallel = integer('IDK_WORKERS', env.IDK_WORKERS, 4, 64)
+  const dbPoolMax = integer(
+    'IDK_DB_POOL_MAX',
+    env.IDK_DB_POOL_MAX,
+    Math.min(40, Math.max(16, parallel * 3)),
+    100,
+  )
   return {
     mode,
     origin: base.origin,
@@ -129,9 +154,8 @@ export async function serverConfig(env: NodeJS.ProcessEnv = process.env): Promis
         ? false
         : resolve(env.IDK_WEB_DIR || fileURLToPath(new URL('../../web/dist', import.meta.url))),
     databaseUrl: env.DATABASE_URL || 'postgresql://127.0.0.1:5432/idk',
-    trustProxy: env.IDK_TRUST_PROXY?.split(',')
-      .map((network) => network.trim())
-      .filter(Boolean),
+    dbPoolMax,
+    trustProxy: parseTrustProxy(env.IDK_TRUST_PROXY),
     secret: env.IDK_SECRET
       ? createHash('sha256').update(env.IDK_SECRET).digest()
       : await localSecret(dataDir),
@@ -151,11 +175,11 @@ export async function serverConfig(env: NodeJS.ProcessEnv = process.env): Promis
         integer('IDK_STORAGE_MB', env.IDK_STORAGE_MB, mode === 'self' ? 1024 : 100, 1048576) * 1024 * 1024,
       historyBytes:
         integer('IDK_HISTORY_MB', env.IDK_HISTORY_MB, mode === 'self' ? 2048 : 512, 1048576) * 1024 * 1024,
-      parallel: integer('IDK_WORKERS', env.IDK_WORKERS, 4, 64),
+      parallel,
       perUserParallel: integer('IDK_USER_PARALLEL', env.IDK_USER_PARALLEL, 3, 64),
       pending: integer('IDK_PENDING_RUNS', env.IDK_PENDING_RUNS, 24, 4096),
       runsPerDay: integer('IDK_RUNS_PER_DAY', env.IDK_RUNS_PER_DAY, mode === 'self' ? 1000 : 100, 100000),
-      maxRunSeconds: integer('IDK_MAX_RUN_SECONDS', env.IDK_MAX_RUN_SECONDS, 1800, 86400),
+      maxRunSeconds: integer('IDK_MAX_RUN_SECONDS', env.IDK_MAX_RUN_SECONDS, 1800, 1800),
       cloudSecondsPerDay: integer(
         'IDK_CLOUD_SECONDS_PER_DAY',
         env.IDK_CLOUD_SECONDS_PER_DAY,

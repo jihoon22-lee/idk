@@ -1,3 +1,5 @@
+import type { CoreCapability, ExtendedCapability } from '@idk/contracts'
+
 export const ids = [
   'codex',
   'claude',
@@ -14,20 +16,18 @@ export const ids = [
 ] as const
 
 export type ProviderId = (typeof ids)[number]
-export type Capabilities = {
-  images: boolean
-  files: boolean
-  tools: boolean
-  streaming: boolean
-  cancel: boolean
-  resume: boolean
-  usage: boolean
-  cost: boolean
-  reasoning: boolean
-  tokenLimit: boolean
+export type Capabilities = Record<CoreCapability, boolean> & Record<ExtendedCapability, boolean>
+
+export type PricingSource = 'env' | 'catalog' | 'builtin'
+
+export interface ModelPrice {
+  input: number
+  output: number
+  cachedInput?: number
+  source?: PricingSource
 }
 
-export type Pricing = Record<string, { input: number; output: number }>
+export type Pricing = Record<string, ModelPrice>
 
 export interface ProviderInfo {
   id: ProviderId
@@ -40,6 +40,16 @@ export interface ProviderInfo {
   pricing?: Pricing
 }
 
+export interface StructuredOutputSchema {
+  name: string
+  schema: Record<string, unknown>
+}
+
+export interface ImageGenerationOptions {
+  size?: string
+  count?: number
+}
+
 export interface GenerationRequest {
   provider: string
   model?: string
@@ -48,24 +58,53 @@ export interface GenerationRequest {
   images?: Array<{ data: string; mimeType: string }>
   maxTokens?: number
   reasoning?: string
+  onReasoningDelta?: (text: string) => void
+  schema?: StructuredOutputSchema
+  cachePrefix?: string
+  cacheKey?: string
+  webSearch?: boolean
+  imageGeneration?: ImageGenerationOptions
 }
 
 export interface GenerationOptions {
   signal: AbortSignal
   onDelta?: (text: string) => void
+  onReasoningDelta?: (text: string) => void
 }
 
 export interface Usage {
   input?: number
   output?: number
   costUsd?: number
+  cachedInput?: number
+  reasoningTokens?: number
+  durationMs?: number
+}
+
+export interface GenerationCitation {
+  url: string
+  title: string
+  quote?: string
+}
+
+export interface GeneratedImage {
+  dataUrl: string
+  alt: string
+  width?: number
+  height?: number
+  prompt?: string
 }
 
 export interface Generation {
   text: string
   usage?: Usage
   model?: string
+  citations?: GenerationCitation[]
+  images?: GeneratedImage[]
 }
+
+export type ProviderResult = Generation
+export type GenerationResult = Generation
 
 export interface ProbeResult {
   id: ProviderId
@@ -88,8 +127,11 @@ export interface ProviderConfig {
         baseURL?: string
         apiKey?: string
         env?: NodeJS.ProcessEnv
+        streamOptions?: boolean
       }
     >
   >
   timeoutMs: number
+  ttfbTimeoutMs?: number
+  idleTimeoutMs?: number
 }

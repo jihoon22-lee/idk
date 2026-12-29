@@ -7,6 +7,7 @@ import { useApp } from './state.tsx'
 import { api } from './api.ts'
 
 type Props = { c: Candidate; close: () => void }
+
 export function Evaluation({ c, close }: Props) {
   const app = useApp()
   const s = app.project!.state
@@ -43,7 +44,7 @@ export function Evaluation({ c, close }: Props) {
           })
         }}
       >
-        <b>{artifact.title}</b>
+        <b className="font-semibold text-ink">{artifact.title}</b>
         <Switch label="실제로 사용할 만한 결과예요" checked={useful} onChange={good} />
         <Switch label="예상하지 못한 좋은 방향을 발견했어요" checked={surprised} onChange={discover} />
         <label className="field">
@@ -73,7 +74,7 @@ export function Evaluation({ c, close }: Props) {
           ) : (
             <span />
           )}
-          <button disabled={busy} className="primary">
+          <button type="submit" disabled={busy} className="primary">
             평가 저장
           </button>
         </div>
@@ -122,7 +123,7 @@ export function Remember({ initial, close }: { initial: string; close: () => voi
           다음에도 적용할 내용
           <textarea rows={4} required maxLength={500} value={value} onChange={(e) => set(e.target.value)} />
         </label>
-        <button disabled={busy || !value.trim()} className="primary">
+        <button type="submit" disabled={busy || !value.trim()} className="primary">
           <Check size={16} />내 선호에 저장
         </button>
       </form>
@@ -152,10 +153,11 @@ export function Impact({
     >
       <div className="form-stack">
         <div className="notice">
-          <strong>{contentOf(c, app.jobs)?.title}</strong>에서 이어진 탐색 {linked.length}개
+          <strong className="text-ink">{contentOf(c, app.jobs)?.title}</strong>에서 이어진 탐색{' '}
+          {linked.length}개
         </div>
         {related.map((r) => (
-          <div key={r.id}>
+          <div key={r.id} className="space-y-2">
             <h3 className="sub">
               {s.rounds.indexOf(r) + 1}차 · {clean(r.change || r.goal, 90)}
             </h3>
@@ -169,7 +171,8 @@ export function Impact({
               const runs = build?.result?.build?.checks ?? []
               return (
                 <button
-                  className="impact-link"
+                  type="button"
+                  className="impact-link transition-colors hover:border-edge-strong"
                   key={v.id}
                   onClick={() => {
                     close()

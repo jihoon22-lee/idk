@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { configFromEnv } from './config.ts'
 import { limitedLog } from './boxes.ts'
+import { reapOrphanContainers } from './docker.ts'
 import { assertOwner, combine, fingerprint, inspect, snapshot, type Tree } from './files.ts'
 import { apply, loadBuild, makeDiff, saveBuild } from './storage.ts'
 import { evaluate, validateExecution } from './run.ts'
@@ -22,6 +23,7 @@ export function executionFailure(checks: Check[]): Check | undefined {
 
 export function createExecutor(config = configFromEnv()): Executor {
   let running = 0
+  void reapOrphanContainers(config.dockerBin, config.timeoutMs + 30_000).catch(() => {})
   return {
     async inspectSource(req, opts) {
       assertOwner(req.owner)
