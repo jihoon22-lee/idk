@@ -1244,3 +1244,95 @@ export type RunnerInfo = {
   search: boolean
   capabilities?: RunnerCapabilities
 }
+
+export type {
+  ExternalBallotSummary,
+  IdkClipItem,
+  IdkClipV1,
+  IdkVotesV1,
+  LensRecipeV1,
+  LensRecipeWidget,
+  McpScope,
+  McpTokenSummary,
+} from './interop.ts'
+
+export const idkClipItemSchema = z.strictObject({
+  id: safeTextSchema.min(1).max(120).optional(),
+  label: safeTextSchema.trim().min(1).max(200),
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+  dataBase64: z
+    .string()
+    .min(1)
+    .max(8 * 1024 * 1024),
+  width: z.number().int().min(1).max(16384),
+  height: z.number().int().min(1).max(16384),
+  sha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/i)
+    .optional(),
+  contextPacket: z.record(z.string(), z.unknown()).optional(),
+})
+
+export const idkClipV1Schema = z.strictObject({
+  kind: z.literal('idk.clip'),
+  version: z.literal(1),
+  sourceApp: z.literal('ici'),
+  sourceVersion: safeTextSchema.max(40).optional(),
+  createdAt: safeTextSchema.min(1).max(64),
+  title: safeTextSchema.trim().min(1).max(200),
+  goal: safeTextSchema.max(2000).optional(),
+  intent: safeTextSchema.max(1000).optional(),
+  items: z.array(idkClipItemSchema).min(1).max(6),
+  diffSpec: z.record(z.string(), z.unknown()).optional(),
+  targetMode: z.enum(['direct', 'new_round']),
+})
+
+export const lensRecipeWidgetSchema = z.strictObject({
+  refId: safeTextSchema.min(1).max(120),
+  name: safeTextSchema.trim().min(1).max(160),
+  source: z.enum(['web', 'json', 'feed', 'formula', 'webmcp']),
+  urlTemplate: safeTextSchema.min(1).max(2000),
+  interval: z.number().int().min(10).max(86_400),
+  compact: z.boolean().optional(),
+  anchor: safeTextSchema.max(200).optional(),
+  feed: z.record(z.string(), z.unknown()).optional(),
+  formula: z.record(z.string(), z.unknown()).optional(),
+  webmcp: z.record(z.string(), z.unknown()).optional(),
+  rule: z.record(z.string(), z.unknown()).optional(),
+  style: z.record(z.string(), z.unknown()).optional(),
+})
+
+export const lensRecipeV1Schema = z.strictObject({
+  kind: z.literal('lens.recipe'),
+  version: z.literal(1),
+  sourceApp: z.literal('idk'),
+  meta: z.strictObject({
+    title: safeTextSchema.trim().min(1).max(200),
+    description: safeTextSchema.max(1000).optional(),
+    author: safeTextSchema.max(120).optional(),
+    createdAt: safeTextSchema.min(1).max(64),
+    minLensVersion: safeTextSchema.max(40).optional(),
+  }),
+  placeholders: z.record(z.string(), safeTextSchema.max(400)).optional(),
+  widgets: z.array(lensRecipeWidgetSchema).min(1).max(32),
+})
+
+export const pairVoteAnswerSchema = z.strictObject({
+  choice: z.enum(['left', 'right', 'both', 'neither', 'skip']),
+  note: safeTextSchema.max(2000),
+  leftId: safeTextSchema.min(1).max(120).optional(),
+  rightId: safeTextSchema.min(1).max(120).optional(),
+  criterion: safeTextSchema.max(120).optional(),
+})
+
+export const idkVotesV1Schema = z.strictObject({
+  kind: z.literal('idk.votes'),
+  version: z.literal(1),
+  ballotId: safeTextSchema.min(1).max(120),
+  ballotDigest: z.string().regex(/^[a-f0-9]{64}$/i),
+  voterAlias: safeTextSchema.trim().min(1).max(80).optional(),
+  submittedAt: safeTextSchema.min(1).max(64),
+  answers: z.array(pairVoteAnswerSchema).min(1).max(200),
+})
+
+export const mcpScopeSchema = z.enum(['submit_candidate', 'read_round_summary', 'await_pick'])

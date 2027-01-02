@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   FileArchive,
@@ -27,6 +27,8 @@ import { actions } from '@idk/contracts/lite'
 import { api, jobs as fullHistory } from './api.ts'
 import { Modal, classNames, failText, saveFile } from './common.tsx'
 import { useApp } from './state.tsx'
+
+const ReportModal = lazy(() => import('./export/ReportModal.tsx'))
 
 type BundleFormat = 'json' | 'zip'
 
@@ -91,6 +93,7 @@ export function ExportProject() {
   const [scope, change] = useState<FileScope>('all')
   const [format, setFormat] = useState<BundleFormat>('json')
   const [includeEvidence, setIncludeEvidence] = useState(false)
+  const [reportOpen, setReportOpen] = useState(false)
   const [error, warn] = useState('')
   const [busy, wait] = useState(false)
   const controller = useRef<AbortController | undefined>(undefined)
@@ -331,7 +334,28 @@ export function ExportProject() {
             기록 포함 JSON 저장
           </button>
         </details>
+        <div className="border-t border-line pt-3">
+          <button
+            type="button"
+            className="secondary small w-full"
+            disabled={busy || !rounds.length}
+            onClick={() => setReportOpen(true)}
+          >
+            <ShieldCheck size={15} />
+            PR 리포트 · 블라인드 투표 · Lens 레시피
+          </button>
+        </div>
       </div>
+      {reportOpen && (
+        <Suspense fallback={null}>
+          <ReportModal
+            title={project.title}
+            state={project.state}
+            jobs={app.jobs}
+            close={() => setReportOpen(false)}
+          />
+        </Suspense>
+      )}
     </Modal>
   )
 }

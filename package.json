@@ -2,7 +2,7 @@
   "name": "idk",
   "private": true,
   "type": "module",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "license": "MIT",
   "packageManager": "pnpm@9.15.9",
   "pnpm": {
@@ -17,6 +17,7 @@
     "dev": "pnpm --parallel --filter @idk/web --filter @idk/server dev",
     "start": "node --import tsx apps/server/src/main.ts",
     "runner": "node --import tsx apps/runner/src/main.ts",
+    "idk-mcp": "node --import tsx apps/runner/src/idk-mcp.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json && tsc -p tsconfig.web.json && tsc -p tsconfig.strict-core.json",
     "typecheck:scripts": "tsc -p tsconfig.scripts.json",
     "lint": "biome lint .",

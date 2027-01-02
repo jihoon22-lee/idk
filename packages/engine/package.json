@@ -10,6 +10,8 @@
     "./critique": "./src/critique.ts",
     "./map-elites": "./src/map-elites.ts",
     "./match": "./src/match.ts",
+    "./ballot": "./src/ballot.ts",
+    "./report": "./src/report.ts",
     "./notebook": "./src/notebook.ts",
     "./portable": "./src/portable.ts",
     "./node": "./src/node.ts"
@@ -30,5 +32,5 @@
   "files": [
     "src"
   ],
-  "version": "0.3.0"
+  "version": "0.4.0"
 }

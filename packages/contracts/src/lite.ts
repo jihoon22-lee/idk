@@ -1,5 +1,15 @@
 export type { UsageReport } from './usage.ts'
 export type { AgUiEvent, AgUiEventType, AgUiJsonPatchOp } from './agui.ts'
+export type {
+  ExternalBallotSummary,
+  IdkClipItem,
+  IdkClipV1,
+  IdkVotesV1,
+  LensRecipeV1,
+  LensRecipeWidget,
+  McpScope,
+  McpTokenSummary,
+} from './interop.ts'
 export { applyEdits, editsBetween, allowedKey, type Edit } from './delta.ts'
 export { assertSafeZip, ZipValidationError, type ZipBounds } from './zip.ts'
 export { redactSensitive, type RedactOptions } from './redact.ts'
@@ -95,7 +105,7 @@ export type {
 import type { ExecutionRequest, Job, Workspace } from './index.ts'
 
 // A release can change without requiring a new runner wire protocol.
-export const RELEASE = '0.3.0'
+export const RELEASE = '0.4.0'
 export const VERSION = 1 as const
 export const WIRE_VERSION = VERSION
 export const STATE_VERSION = 1 as const
