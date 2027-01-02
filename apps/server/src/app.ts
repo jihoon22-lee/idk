@@ -19,6 +19,7 @@ import { Jobs } from './jobs.ts'
 import { KeyStore } from './oauth.ts'
 import type { Integration, Services } from './ports.ts'
 import { getProject, projectRoutes } from './projects.ts'
+import { hypothesisRoutes } from './hypotheses.ts'
 import { presetRoutes } from './presets.ts'
 import { runRoutes } from './run-routes.ts'
 import { StreamBus } from './stream-bus.ts'
@@ -333,6 +334,7 @@ export async function createServer(options: ServerOptions) {
     credentials.routes(app, services, options.exchangeOpenRouter)
     uploads.routes(app, services)
     projectRoutes(app, services, cfg.quotas.historyBytes)
+    hypothesisRoutes(app, services)
     presetRoutes(app, services)
     runRoutes(app, services, jobs, worker, streamBus)
     await integration.register(app, services, streamBus)

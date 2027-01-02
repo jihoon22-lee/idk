@@ -12,6 +12,7 @@ import {
   type StreamDelta,
 } from '@idk/contracts'
 import { createRuntime } from '@idk/engine/node'
+import { runMergirafMerge } from './ast-sidecar.ts'
 import { listMcpResources, parseMcpSourcesEnv, readMcpResources } from './mcp-client.ts'
 import { z } from 'zod'
 
@@ -238,7 +239,12 @@ function connect() {
         label,
         release: RELEASE,
         protocol: VERSION,
-        capabilities: { mcpRead: mcpSources.length > 0, agui: true, a2a: true },
+        capabilities: {
+          mcpRead: mcpSources.length > 0,
+          agui: true,
+          a2a: true,
+          astMerge: Boolean(process.env.IDK_MERGIRAF_BIN?.trim()),
+        },
       },
     })
     console.log('idk v' + RELEASE + ' 개인 실행기가 연결됐습니다. ' + url.origin)
@@ -306,6 +312,16 @@ function connect() {
       )
         .then((groups) => send({ id, type: 'done', result: { resources: groups.flat() } }))
         .catch(() => send({ id, type: 'failed', error: 'MCP 리소스 목록을 읽지 못했습니다.' }))
+      return
+    }
+    if (msg.type === 'ast_merge') {
+      const filename = typeof msg.filename === 'string' ? msg.filename.slice(0, 240) : 'file.ts'
+      const base = typeof msg.base === 'string' ? msg.base : ''
+      const ours = typeof msg.ours === 'string' ? msg.ours : ''
+      const theirs = typeof msg.theirs === 'string' ? msg.theirs : ''
+      void runMergirafMerge(filename, base, ours, theirs, AbortSignal.timeout(10_000))
+        .then((result) => send({ id, type: 'done', result }))
+        .catch(() => send({ id, type: 'failed', error: '구조 병합을 완료하지 못했습니다.' }))
       return
     }
     if (msg.type !== 'archive' && msg.type !== 'run') return

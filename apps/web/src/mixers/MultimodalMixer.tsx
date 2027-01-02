@@ -8,6 +8,7 @@ import { btn } from '../ui/primitives.tsx'
 
 const DocumentMixer = lazy(() => import('../DocumentMixer.tsx'))
 const AppMixer = lazy(() => import('./AppMixer.tsx'))
+const AstCodeMixer = lazy(() => import('./AstCodeMixer.tsx'))
 const CodeMixer = lazy(() => import('./CodeMixer.tsx'))
 const DiagramMixer = lazy(() => import('./DiagramMixer.tsx'))
 const HtmlSectionMixer = lazy(() => import('./HtmlSectionMixer.tsx'))
@@ -61,6 +62,7 @@ export default function MultimodalMixer(props: MultimodalMixerProps): JSX.Elemen
   const { candidates, allCandidates, roundId, close, review } = props
   const app = useApp()
   const [extraIds, setExtraIds] = useState<string[]>([])
+  const [astMode, setAstMode] = useState(false)
 
   const kind = useMemo(() => detectMixerKind(candidates), [candidates])
 
@@ -206,15 +208,38 @@ export default function MultimodalMixer(props: MultimodalMixerProps): JSX.Elemen
   }
 
   if (kind === 'code') {
+    const modeToggle = (
+      <div className="flex flex-wrap items-center gap-2">
+        {crossRoundSlot}
+        <button
+          type="button"
+          className={btn(astMode ? 'primary' : 'secondary', 'sm', '!min-h-7 !px-2.5 !text-xs')}
+          aria-pressed={astMode}
+          onClick={() => setAstMode((v) => !v)}
+        >
+          {astMode ? '파일 단위 조합으로 전환' : 'AST 구조 단위 조합'}
+        </button>
+      </div>
+    )
     return (
       <Suspense fallback={fallback}>
-        <CodeMixer
-          candidates={mergedCandidates}
-          roundId={roundId}
-          headerExtra={crossRoundSlot}
-          close={close}
-          review={review}
-        />
+        {astMode ? (
+          <AstCodeMixer
+            candidates={mergedCandidates}
+            roundId={roundId}
+            headerExtra={modeToggle}
+            close={close}
+            review={review}
+          />
+        ) : (
+          <CodeMixer
+            candidates={mergedCandidates}
+            roundId={roundId}
+            headerExtra={modeToggle}
+            close={close}
+            review={review}
+          />
+        )}
       </Suspense>
     )
   }

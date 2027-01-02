@@ -29,6 +29,7 @@ import {
   Merge,
   Scale,
   Square,
+  Grid3X3,
 } from 'lucide-react'
 import '@xyflow/react/dist/style.css'
 import {
@@ -47,6 +48,7 @@ import { useApp } from './state.tsx'
 import { btn, ui } from './ui/primitives.tsx'
 
 const Comparison = lazy(() => import('./Comparison.tsx'))
+const MapElitesView = lazy(() => import('./MapElitesView.tsx'))
 
 type GraphItem = {
   id: string
@@ -250,6 +252,7 @@ export default function Graph({
   const [formatFilter, setFormatFilter] = useState<Format | 'all'>('all')
   const [inspectedId, setInspectedId] = useState<string | null>(null)
   const [checkedIds, setCheckedIds] = useState<string[]>([])
+  const [viewMode, setViewMode] = useState<'dag' | 'grid'>('dag')
   const [compareCandidate, setCompareCandidate] = useState<Candidate | null>(null)
   const [compareTarget, setCompareTarget] = useState<Candidate | null>(null)
   const flow = useRef<ReactFlowInstance | null>(null)
@@ -606,6 +609,19 @@ export default function Graph({
             className={btn(
               'ghost',
               'sm',
+              'aria-pressed:bg-accent-soft aria-pressed:text-link max-[780px]:text-xs max-[780px]:px-2',
+            )}
+            aria-pressed={viewMode === 'grid'}
+            onClick={() => setViewMode((v) => (v === 'dag' ? 'grid' : 'dag'))}
+          >
+            <Grid3X3 size={15} />
+            {viewMode === 'grid' ? '지도(DAG)' : '2D 공간'}
+          </button>
+          <button
+            type="button"
+            className={btn(
+              'ghost',
+              'sm',
               'aria-pressed:bg-accent-soft aria-pressed:text-link max-[780px]:text-xs max-[780px]:px-2 max-[380px]:[&_svg]:hidden',
             )}
             disabled={!activeAnchorId}
@@ -630,55 +646,81 @@ export default function Graph({
           </button>
         </div>
       </div>
-      <div className="relative flex-1 min-h-0 overflow-hidden">
-        <ReactFlow
-          forceColorMode={dark ? 'dark' : 'light'}
-          nodes={nodes}
-          edges={edges}
-          onlyRenderVisibleElements={nodes.length > 70}
-          nodesConnectable={false}
-          nodesDraggable={false}
-          edgesReconnectable={false}
-          minZoom={0.08}
-          maxZoom={1.6}
-          fitView
-          fitViewOptions={{ maxZoom: 1.06, padding: 0.23 }}
-          onInit={(f) => {
-            flow.current = f
-          }}
-          onPaneClick={() => setInspectedId(null)}
-          onNodeClick={(e, node) => {
-            if (e.shiftKey || e.metaKey || e.ctrlKey) {
-              toggleChecked(node.id)
-              return
-            }
-            setInspectedId(node.id)
-          }}
-          onNodeDoubleClick={(_, node) => go(String(node.data.rid), node.id)}
-        >
-          <Background gap={18} color="var(--idk-edge-strong)" />
-          <Controls position="top-left" showInteractive={false} />
-          <MiniMap
-            position="bottom-left"
-            pannable
-            zoomable
-            nodeStrokeWidth={2}
-            nodeColor={(node) => {
-              const cls = node.className ?? ''
-              if (cls.includes('found')) return 'var(--idk-accent)'
-              if (cls.includes('here')) return 'var(--idk-solid)'
-              if (cls.includes('dropped')) return 'var(--idk-muted)'
-              return 'var(--idk-edge-strong)'
+      <div className="relative flex-1 min-h-0 overflow-hidden flex flex-col">
+        {viewMode === 'grid' ? (
+          <Suspense fallback={<Busy text="2D 탐색 공간을 여는 중…" />}>
+            <MapElitesView
+              space={state.mapElites}
+              blind={state.rounds.some((r) => r.id === state.active && r.blind)}
+              items={order
+                .filter((i) => !i.c.rejected)
+                .flatMap((i) => {
+                  const a = contentOf(i.c, jobs)
+                  return a ? [{ id: i.id, roundId: i.r.id, title: i.title, artifact: a }] : []
+                })}
+              onChangeSpace={(next) => {
+                app.safe(() => app.update({ mapElites: next }))
+              }}
+              onOpenCandidate={go}
+              onDraftEmptyCell={(prompt) => {
+                app.safe(async () => {
+                  await app.update({ draft: prompt })
+                  go(state.active, '')
+                  app.notify('빈 영역의 탐색 초안을 작성기에 채웠습니다.')
+                })
+              }}
+            />
+          </Suspense>
+        ) : (
+          <ReactFlow
+            forceColorMode={dark ? 'dark' : 'light'}
+            nodes={nodes}
+            edges={edges}
+            onlyRenderVisibleElements={nodes.length > 70}
+            nodesConnectable={false}
+            nodesDraggable={false}
+            edgesReconnectable={false}
+            minZoom={0.08}
+            maxZoom={1.6}
+            fitView
+            fitViewOptions={{ maxZoom: 1.06, padding: 0.23 }}
+            onInit={(f) => {
+              flow.current = f
             }}
-            maskColor={dark ? 'rgba(19, 19, 26, 0.72)' : 'rgba(245, 245, 248, 0.72)'}
-            style={{
-              backgroundColor: 'var(--idk-panel)',
-              border: '1px solid var(--idk-line)',
-              borderRadius: 10,
+            onPaneClick={() => setInspectedId(null)}
+            onNodeClick={(e, node) => {
+              if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                toggleChecked(node.id)
+                return
+              }
+              setInspectedId(node.id)
             }}
-          />
-        </ReactFlow>
-        {!target && (
+            onNodeDoubleClick={(_, node) => go(String(node.data.rid), node.id)}
+          >
+            <Background gap={18} color="var(--idk-edge-strong)" />
+            <Controls position="top-left" showInteractive={false} />
+            <MiniMap
+              position="bottom-left"
+              pannable
+              zoomable
+              nodeStrokeWidth={2}
+              nodeColor={(node) => {
+                const cls = node.className ?? ''
+                if (cls.includes('found')) return 'var(--idk-accent)'
+                if (cls.includes('here')) return 'var(--idk-solid)'
+                if (cls.includes('dropped')) return 'var(--idk-muted)'
+                return 'var(--idk-edge-strong)'
+              }}
+              maskColor={dark ? 'rgba(19, 19, 26, 0.72)' : 'rgba(245, 245, 248, 0.72)'}
+              style={{
+                backgroundColor: 'var(--idk-panel)',
+                border: '1px solid var(--idk-line)',
+                borderRadius: 10,
+              }}
+            />
+          </ReactFlow>
+        )}
+        {viewMode === 'dag' && !target && (
           <p
             role="status"
             className="absolute left-1/2 top-2.5 -translate-x-1/2 rounded-sm bg-dark-btn text-dark-btn-ink px-3 py-2 text-[13px] whitespace-nowrap shadow-pop"

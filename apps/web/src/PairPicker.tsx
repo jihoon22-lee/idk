@@ -51,6 +51,7 @@ const ImageView = lazy(() => import('./formats/ImageView.tsx'))
 const DiagramView = lazy(() => import('./formats/DiagramView.tsx'))
 const SlideView = lazy(() => import('./formats/SlideView.tsx'))
 const AppView = lazy(() => import('./formats/AppView.tsx'))
+const HypothesisCard = lazy(() => import('./HypothesisCard.tsx'))
 
 type Entry = {
   c: Candidate
@@ -1101,6 +1102,43 @@ function PickSession({
               </div>
             )}
 
+            {(s.hypotheses ?? []).some((h) => h.status === 'pending') && (
+              <div className="mt-4 grid gap-2">
+                {(s.hypotheses ?? [])
+                  .filter((h) => h.status === 'pending')
+                  .map((h) => (
+                    <Suspense key={h.id} fallback={<Busy />}>
+                      <HypothesisCard
+                        hypothesis={h}
+                        onResolve={(hid, status) => {
+                          app.safe(async () => {
+                            await app.update((prev) => ({
+                              ...prev,
+                              hypotheses: (prev.hypotheses ?? []).map((item) =>
+                                item.id === hid
+                                  ? { ...item, status, resolvedAt: new Date().toISOString() }
+                                  : item,
+                              ),
+                              context:
+                                status === 'accepted_round'
+                                  ? [...prev.context, h.statement].slice(-100)
+                                  : prev.context,
+                            }))
+                            app.notify(
+                              status === 'accepted_round'
+                                ? '이 회차에만 가설을 반영했습니다.'
+                                : status === 'promoted_long_term'
+                                  ? '장기 선호로 승격했습니다.'
+                                  : '가설을 무시했습니다.',
+                            )
+                          })
+                        }}
+                      />
+                    </Suspense>
+                  ))}
+              </div>
+            )}
+
             {/* Calm informational notice on circular preferences (A > B > C > A) */}
             {cycles.length > 0 && (
               <div
@@ -1131,7 +1169,7 @@ function PickSession({
             )}
 
             <div className="my-5 grid gap-2.5">
-              {scores.map(({ id, chosen, seen, wins, ties, losses, neither, skips, rating }) => {
+              {scores.map(({ id, chosen, seen, wins, ties, losses, neither, skips, rating, ciWidth }) => {
                 const isSelected = selected.includes(id)
                 const item = entry(id)
                 if (!item) return null
@@ -1179,6 +1217,7 @@ function PickSession({
                             {isAdaptive && (
                               <span className="rounded-xs bg-inset px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-muted">
                                 평점 {rating.toFixed(1)}
+                                {ciWidth !== undefined ? ` ±${(ciWidth / 2).toFixed(1)}` : ''}
                               </span>
                             )}
                           </div>
