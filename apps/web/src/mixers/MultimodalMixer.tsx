@@ -7,6 +7,7 @@ import { useApp } from '../state.tsx'
 import { btn } from '../ui/primitives.tsx'
 
 const DocumentMixer = lazy(() => import('../DocumentMixer.tsx'))
+const AppMixer = lazy(() => import('./AppMixer.tsx'))
 const CodeMixer = lazy(() => import('./CodeMixer.tsx'))
 const DiagramMixer = lazy(() => import('./DiagramMixer.tsx'))
 const HtmlSectionMixer = lazy(() => import('./HtmlSectionMixer.tsx'))
@@ -21,9 +22,10 @@ export type MultimodalMixerProps = {
   review: () => void
 }
 
-type MixerKind = 'slide' | 'diagram' | 'code' | 'html' | 'table' | 'document'
+type MixerKind = 'app' | 'slide' | 'diagram' | 'code' | 'html' | 'table' | 'document'
 
 function detectMixerKind(list: MultimodalMixerProps['candidates']): MixerKind {
+  if (list.some((c) => c.artifact.app?.mode === 'a2ui')) return 'app'
   if (list.some((c) => (c.artifact.slides?.length ?? 0) > 0)) return 'slide'
   if (list.some((c) => Boolean(c.artifact.diagram?.code.trim()))) return 'diagram'
   const hasFiles = list.some((c) => Object.keys(c.artifact.files).length > 0)
@@ -41,6 +43,7 @@ function detectMixerKind(list: MultimodalMixerProps['candidates']): MixerKind {
 }
 
 function isCompatibleArtifact(artifact: Artifact, kind: MixerKind): boolean {
+  if (kind === 'app') return artifact.app?.mode === 'a2ui'
   if (kind === 'slide') return (artifact.slides?.length ?? 0) > 0
   if (kind === 'diagram') return Boolean(artifact.diagram?.code.trim())
   if (kind === 'code') return Object.keys(artifact.files).length > 0
@@ -159,6 +162,20 @@ export default function MultimodalMixer(props: MultimodalMixerProps): JSX.Elemen
     ) : undefined
 
   const fallback = <Busy text="조합기를 불러오는 중…" />
+
+  if (kind === 'app') {
+    return (
+      <Suspense fallback={fallback}>
+        <AppMixer
+          candidates={mergedCandidates}
+          roundId={roundId}
+          headerExtra={crossRoundSlot}
+          close={close}
+          review={review}
+        />
+      </Suspense>
+    )
+  }
 
   if (kind === 'slide') {
     return (

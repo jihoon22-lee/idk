@@ -5,6 +5,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./lite": "./src/lite.ts",
+    "./agui": "./src/agui.ts",
     "./zip": "./src/zip.ts",
     "./redact": "./src/redact.ts",
     "./errors": "./src/errors.ts"

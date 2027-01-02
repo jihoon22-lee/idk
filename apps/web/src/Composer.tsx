@@ -63,6 +63,7 @@ export const formatIcon: Record<Format, typeof Lightbulb> = {
   image: ImageIcon,
   diagram: Network,
   slide: Presentation,
+  app: LayoutTemplate,
 }
 const supported =
   'image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.tsv,.xlsx,.ods,.pptx,.pdf,.docx,.log,.xml,.ts,.tsx,.js,.jsx,.go,.py,.java,.c,.cpp,.rs,.css,.html,.sql,.yaml'

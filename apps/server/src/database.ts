@@ -408,6 +408,30 @@ const migrations = [
     updated_at timestamptz NOT NULL DEFAULT now()
   );
   CREATE INDEX IF NOT EXISTS idk_presets_owner ON idk_presets(user_id, updated_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS idk_a2a_agents (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES idk_users(id) ON DELETE CASCADE,
+    name text NOT NULL,
+    url text NOT NULL,
+    card_digest text NOT NULL CHECK (card_digest ~ '^[0-9a-f]{64}$'),
+    card_json jsonb NOT NULL,
+    enabled boolean NOT NULL DEFAULT true,
+    last_probed_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, url)
+  );
+  CREATE INDEX IF NOT EXISTS idk_a2a_agents_owner ON idk_a2a_agents(user_id, enabled);
+  CREATE TABLE IF NOT EXISTS idk_run_events (
+    run_id uuid NOT NULL REFERENCES idk_runs(id) ON DELETE CASCADE,
+    seq bigint NOT NULL,
+    user_id uuid NOT NULL,
+    event_type text NOT NULL,
+    payload jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (run_id, seq)
+  );
+  CREATE INDEX IF NOT EXISTS idk_run_events_user ON idk_run_events(user_id, created_at DESC);`,
 ]
 
 export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise<T>): Promise<T> {

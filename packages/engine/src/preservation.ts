@@ -3,7 +3,18 @@ import { selectAll } from 'css-select'
 import { isTag, isText, type Element as Tag } from 'domhandler'
 import { parseDocument } from 'htmlparser2'
 import { normalizeWhitespace, visibleText } from './markdown.ts'
-import type { Artifact, ElementPin, Generation, PinStatus } from '@idk/contracts'
+import type { A2UINode, Artifact, ElementPin, Generation, PinStatus } from '@idk/contracts'
+
+function findA2UINode(nodes: readonly A2UINode[], nodeId: string): A2UINode | undefined {
+  for (const node of nodes) {
+    if (node.id === nodeId) return node
+    if (node.children?.length) {
+      const hit = findA2UINode(node.children, nodeId)
+      if (hit) return hit
+    }
+  }
+  return undefined
+}
 
 type Files = Record<string, string>
 const maxFile = 1_500_000
@@ -680,6 +691,31 @@ export function ensurePins(
   }))
   const byFile = new Map<string, { index: number; element: ElementPin }[]>()
   for (const [index, p] of g.pins.entries()) {
+    if (p.element?.appNodeId) {
+      if (a.app?.mode === 'a2ui') {
+        const hit = findA2UINode(a.app.nodes, p.element.appNodeId)
+        if (!hit) {
+          pinStatuses[index] = {
+            id: p.id,
+            label: p.label,
+            status: 'violated',
+            detail: `고정한 앱 컴포넌트(${p.element.appNodeId})가 결과에서 누락되었습니다.`,
+          }
+          warnings.add(`고정한 앱 컴포넌트(${p.element.appNodeId})가 누락되었습니다.`)
+        } else {
+          pinStatuses[index] = { id: p.id, label: p.label, status: 'verified' }
+        }
+      } else {
+        warnings.add('출력 형식이 달라 고정한 앱 컴포넌트를 확인할 수 없습니다.')
+        pinStatuses[index] = {
+          id: p.id,
+          label: p.label,
+          status: 'unverified',
+          detail: '출력 형식이 달라 고정한 앱 컴포넌트를 확인할 수 없습니다.',
+        }
+      }
+      continue
+    }
     if (p.label === '문장') {
       if (sentence(p.value, p.candidateId)) {
         pinStatuses[index] = { id: p.id, label: p.label, status: 'verified' }

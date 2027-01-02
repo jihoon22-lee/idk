@@ -2,8 +2,19 @@ import { selectAll } from 'css-select'
 import { isTag, isText, type AnyNode, type Element as Tag } from 'domhandler'
 import { parseDocument } from 'htmlparser2'
 import { fromMarkdown } from 'mdast-util-from-markdown'
-import { safePathSchema, safeTextSchema, slideSchema, tableSchema } from '@idk/contracts'
-import type { Artifact, Chart, Constraint, Format, Job, Round, SlideItem, Workspace } from '@idk/contracts'
+import { a2uiDocumentSchema, safePathSchema, safeTextSchema, slideSchema, tableSchema } from '@idk/contracts'
+import type {
+  A2UIDocument,
+  A2UINode,
+  Artifact,
+  Chart,
+  Constraint,
+  Format,
+  Job,
+  Round,
+  SlideItem,
+  Workspace,
+} from '@idk/contracts'
 import { activeRound, byId, contentOf, now, uid } from './index.ts'
 import { normalizeWhitespace, visibleText } from './markdown.ts'
 
@@ -815,4 +826,191 @@ export function composeDiagram(
   }
   checkSentencePinsInText(s.pins, [normalizeWhitespace(cleanTitle), normalizeWhitespace(cleanCode)])
   return appendMixRound(s, current, parents, 'diagram', '다이어그램 직접 조합', content)
+}
+
+export type AppNodePiece = { candidateId: string; node: A2UINode }
+export type BindConflictStrategy = 'prefer_left' | 'prefer_right' | 'namespace'
+
+/** Flatten top-level or nested A2UI nodes into a map keyed by node ID. */
+export function indexA2UINodes(
+  nodes: readonly A2UINode[],
+  out = new Map<string, A2UINode>(),
+): Map<string, A2UINode> {
+  for (const node of nodes) {
+    out.set(node.id, node)
+    if (node.children?.length) indexA2UINodes(node.children, out)
+  }
+  return out
+}
+
+function collectBindPaths(nodes: readonly A2UINode[], out = new Set<string>()): Set<string> {
+  for (const node of nodes) {
+    if (node.bind) out.add(node.bind)
+    if (node.children?.length) collectBindPaths(node.children, out)
+  }
+  return out
+}
+
+function prefixBinds(node: A2UINode, prefix: string): A2UINode {
+  const nextBind = node.bind ? `/${prefix}${node.bind}` : undefined
+  return {
+    ...node,
+    ...(nextBind ? { bind: nextBind } : {}),
+    ...(node.children?.length ? { children: node.children.map((c) => prefixBinds(c, prefix)) } : {}),
+  }
+}
+
+function renameNodeIds(node: A2UINode, used: Set<string>, suffix: string): A2UINode {
+  let id = node.id
+  if (used.has(id)) {
+    let n = 1
+    while (used.has(`${id}-${suffix}-${n}`)) n++
+    id = `${id}-${suffix}-${n}`
+  }
+  used.add(id)
+  return {
+    ...node,
+    id,
+    ...(node.children?.length ? { children: node.children.map((c) => renameNodeIds(c, used, suffix)) } : {}),
+  }
+}
+
+function readPointerValue(model: Record<string, unknown>, pointer: string): unknown {
+  const parts = pointer.split('/').slice(1).filter(Boolean)
+  let cur: unknown = model
+  for (const part of parts) {
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur) || !Object.hasOwn(cur, part)) return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return cur
+}
+
+function writePointerValue(model: Record<string, unknown>, pointer: string, value: unknown) {
+  const parts = pointer.split('/').slice(1).filter(Boolean)
+  if (!parts.length) return
+  let cur: Record<string, unknown> = model
+  for (const part of parts.slice(0, -1)) {
+    if (['__proto__', 'prototype', 'constructor'].includes(part)) return
+    const existing = Object.hasOwn(cur, part) ? cur[part] : undefined
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
+      cur[part] = {}
+    }
+    cur = cur[part] as Record<string, unknown>
+  }
+  const leaf = parts.at(-1)!
+  if (['__proto__', 'prototype', 'constructor'].includes(leaf)) return
+  cur[leaf] = structuredClone(value)
+}
+
+/** Deterministic A2UI app composer across rounds (0 LLM calls) with bind-path conflict handling. */
+export function composeApp(
+  s: Workspace,
+  jobs: Job[],
+  roundId: string,
+  title: string,
+  pieces: AppNodePiece[],
+  conflictStrategy: BindConflictStrategy = 'prefer_left',
+): Workspace {
+  const current = requireActiveRound(s, roundId)
+  const cleanTitle = validateTitle(title)
+  if (!Array.isArray(pieces) || pieces.length < 1 || pieces.length > 400) {
+    throw new Error('조합할 앱 컴포넌트는 1~400개 이내여야 합니다.')
+  }
+  const { parents, sources } = resolveCrossRoundParents(
+    s,
+    jobs,
+    pieces.map((p) => p.candidateId),
+    {
+      predicate: (doc) => doc.app?.mode === 'a2ui',
+      errorMessage: '두 개 이상의 선언적 앱(A2UI) 원문에서 컴포넌트를 골라 주세요.',
+    },
+  )
+  const modelByCandidate = new Map<string, Record<string, unknown>>()
+  for (const pid of parents) {
+    const c = byId(s, pid)
+    const doc = c && !c.rejected ? contentOf(c, jobs) : undefined
+    if (doc?.app?.mode === 'a2ui') modelByCandidate.set(pid, doc.app.dataModel)
+  }
+
+  const usedIds = new Set<string>()
+  const mergedModel: Record<string, unknown> = {}
+  const seenBinds = new Map<string, { candidateId: string; value: unknown }>()
+  const rootChildren: A2UINode[] = []
+
+  const nsMap = new Map<string, string>()
+  parents.forEach((pid, idx) => {
+    nsMap.set(pid, `s${idx + 1}`)
+  })
+
+  for (const piece of pieces) {
+    const sourceModel = modelByCandidate.get(piece.candidateId) ?? {}
+    const binds = collectBindPaths([piece.node])
+    let nextNode = structuredClone(piece.node)
+    const ns = nsMap.get(piece.candidateId) ?? 'src'
+
+    let needsPrefix = false
+    for (const bind of binds) {
+      const incoming = readPointerValue(sourceModel, bind)
+      const existing = seenBinds.get(bind)
+      if (!existing) {
+        seenBinds.set(bind, { candidateId: piece.candidateId, value: incoming })
+        if (incoming !== undefined) writePointerValue(mergedModel, bind, incoming)
+      } else if (
+        existing.candidateId !== piece.candidateId &&
+        JSON.stringify(existing.value) !== JSON.stringify(incoming)
+      ) {
+        if (conflictStrategy === 'prefer_right') {
+          if (incoming !== undefined) writePointerValue(mergedModel, bind, incoming)
+          seenBinds.set(bind, { candidateId: piece.candidateId, value: incoming })
+        } else if (conflictStrategy === 'namespace') {
+          needsPrefix = true
+          if (incoming !== undefined) writePointerValue(mergedModel, `/${ns}${bind}`, incoming)
+        }
+      }
+    }
+    if (needsPrefix) nextNode = prefixBinds(nextNode, ns)
+    nextNode = renameNodeIds(nextNode, usedIds, ns)
+    rootChildren.push(nextNode)
+  }
+
+  const rootId = usedIds.has('idk-root') ? `idk-root-${Date.now().toString(36)}` : 'idk-root'
+  const appDoc: A2UIDocument = {
+    mode: 'a2ui',
+    catalogVersion: '1.0',
+    rootId,
+    nodes: [
+      {
+        id: rootId,
+        type: 'Column',
+        props: { gap: 'md' },
+        children: rootChildren,
+      },
+    ],
+    dataModel: mergedModel,
+  }
+  const validated = a2uiDocumentSchema.safeParse(appDoc)
+  if (!validated.success) {
+    throw new Error('조합된 A2UI 앱 구조가 규격을 초과했거나 올바르지 않습니다.')
+  }
+
+  // Enforce pinned appNodeId invariants before accepting composition.
+  const nodeIndex = indexA2UINodes(validated.data.nodes)
+  for (const p of s.pins) {
+    const pinnedNodeId = p.element?.appNodeId
+    if (!pinnedNodeId) continue
+    if (!nodeIndex.has(pinnedNodeId)) {
+      throw new Error('고정한 앱 컴포넌트를 남겨 주세요. “' + pinnedNodeId.slice(0, 60) + '”')
+    }
+  }
+
+  const content: Artifact = {
+    title: cleanTitle,
+    summary: `앱 컴포넌트 ${rootChildren.length}개 직접 조합`,
+    markdown: '',
+    parts: [],
+    files: {},
+    sources,
+    app: validated.data,
+  }
+  return appendMixRound(s, current, parents, 'app', '앱 직접 조합', content)
 }

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { acp, ompArgs } from './acp.ts'
+import { generateA2A, probeA2A } from './a2a.ts'
 import { claude, claudeArgs, codex, codexArgs, pi, piArgs } from './chat-harnesses.ts'
 import { withChild, type ChildWatchdog } from './child.ts'
 import { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_TTFB_TIMEOUT_MS, capabilitiesFor } from './config.ts'
@@ -23,6 +24,14 @@ export {
   listProviders,
   supportsImageGeneration,
 } from './config.ts'
+export {
+  agentCardDigest,
+  assertSafeA2AUrl,
+  discoverA2AAgent,
+  generateA2A,
+  isBlockedIpAddress,
+  probeA2A,
+} from './a2a.ts'
 export { PRICING_UPDATED_AT, builtinPricing } from './pricing.ts'
 export { clearCatalogCache, discoverCatalog, refreshProviderCatalog, type CatalogResult } from './catalog.ts'
 export { sanitizeGeminiSchema } from './http.ts'
@@ -302,9 +311,16 @@ export async function generate(
   }
   try {
     opts.signal.throwIfAborted()
-    const result = connection.binary
-      ? await native(id, connection, opts, req, { ttfbTimeoutMs, idleTimeoutMs })
-      : await generateHttp(connection, req, opts, { ttfbTimeoutMs, idleTimeoutMs })
+    const result =
+      id === 'a2a'
+        ? await generateA2A(
+            { ...connection, baseURL: req.model || connection.baseURL },
+            { ...req, a2aCardDigest: input.a2aCardDigest },
+            opts,
+          )
+        : connection.binary
+          ? await native(id, connection, opts, req, { ttfbTimeoutMs, idleTimeoutMs })
+          : await generateHttp(connection, req, opts, { ttfbTimeoutMs, idleTimeoutMs })
     opts.signal.throwIfAborted()
     cooldowns.delete(scopeKey)
     if ('text' in result) return result
@@ -331,6 +347,30 @@ export async function probe(
   if (!id) throw new ProviderError('unavailable')
   const connection = config.connections[id]
   if (!connection) return { id, status: 'unconfigured', available: false }
+  if (id === 'a2a') {
+    const timeout = AbortSignal.timeout(Math.min(config.timeoutMs, 15_000))
+    const sig = signal ? AbortSignal.any([signal, timeout]) : timeout
+    try {
+      const { version } = await probeA2A(
+        connection,
+        {
+          allowHttp: connection.env?.IDK_A2A_ALLOW_HTTP === '1',
+          allowLoopback: connection.env?.IDK_A2A_ALLOW_LOOPBACK === '1',
+        },
+        sig,
+      )
+      return { id, status: 'handshake', available: true, ...(version ? { version } : {}) }
+    } catch (e) {
+      const detail = signal?.aborted
+        ? 'cancelled'
+        : timeout.aborted
+          ? 'timeout'
+          : e instanceof ProviderError
+            ? e.code
+            : 'transport'
+      return { id, status: 'error', available: false, detail }
+    }
+  }
   if (!connection.binary) return { id, status: 'configured', available: true }
   const timeout = AbortSignal.timeout(Math.min(config.timeoutMs, 15_000))
   const opts = { signal: signal ? AbortSignal.any([signal, timeout]) : timeout }

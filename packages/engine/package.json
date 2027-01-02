@@ -6,6 +6,7 @@
     ".": "./src/index.ts",
     "./lite": "./src/lite.ts",
     "./composition": "./src/composition.ts",
+    "./critique": "./src/critique.ts",
     "./match": "./src/match.ts",
     "./notebook": "./src/notebook.ts",
     "./portable": "./src/portable.ts",

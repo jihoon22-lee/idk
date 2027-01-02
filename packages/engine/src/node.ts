@@ -127,7 +127,9 @@ export function validateIsolation(g: Generation) {
       g.projectFiles ||
       g.uploads.length ||
       g.urls.length ||
-      g.conversation?.length)
+      g.conversation?.length ||
+      g.mcpResources?.length ||
+      g.acceptedCritiques?.length)
   )
     throw new Error('새 탐색에 이전 맥락이 포함됐습니다.')
   if (g.action === 'reset' && g.pins.length) throw new Error('새 탐색에 이전 맥락이 포함됐습니다.')
@@ -135,6 +137,8 @@ export function validateIsolation(g: Generation) {
   if (g.action === 'other' && g.parents.length) throw new Error('새 방향에 기존 결과가 포함됐습니다.')
   if (g.projectFiles && (!g.sourceConsent || g.projectFiles.paths.length === 0))
     throw new Error('소스 전송 범위를 먼저 검토하세요.')
+  if (g.action !== 'synthesize' && g.acceptedCritiques?.length)
+    throw new Error('승인된 비평 항목은 합성 실행에만 포함됩니다.')
 }
 
 export function mergeParentCodeFiles(
@@ -626,6 +630,7 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
           images: images.length ? images : undefined,
           maxTokens: provider.capabilities.tokenLimit ? output : undefined,
           ...(useNativeSearch ? { webSearch: true } : {}),
+          ...(p.a2aCardDigest ? { a2aCardDigest: p.a2aCardDigest } : {}),
         },
         {
           signal,
@@ -677,10 +682,14 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       if (p.format === 'code' && p.parents.some((parent) => Object.keys(parent.files).length > 0))
         parsed.artifact.files = mergeParentCodeFiles(p.parents, parsed.artifact.files, parsed.deletePaths)
       const checked =
-        p.action === 'discuss' || p.action === 'propose'
+        p.action === 'discuss' || p.action === 'propose' || p.action === 'critique' || p.action === 'elicit'
           ? { artifact: { ...parsed.artifact, files: {} }, warnings: [], pinStatuses: [] }
           : ensurePins(p, parsed.artifact)
-      const duplicate = p.action !== 'discuss' && repeatedDirection(p, checked.artifact)
+      const duplicate =
+        p.action !== 'discuss' &&
+        p.action !== 'critique' &&
+        p.action !== 'elicit' &&
+        repeatedDirection(p, checked.artifact)
       if (duplicate)
         throw new Error(
           '이전에 제외한 방향과 같은 결과입니다. 이번 결과는 제외하고 관점을 바꾸어 다시 탐색하세요.',

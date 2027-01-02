@@ -1,9 +1,15 @@
 export type { UsageReport } from './usage.ts'
+export type { AgUiEvent, AgUiEventType, AgUiJsonPatchOp } from './agui.ts'
 export { applyEdits, editsBetween, allowedKey, type Edit } from './delta.ts'
 export { assertSafeZip, ZipValidationError, type ZipBounds } from './zip.ts'
 export { redactSensitive, type RedactOptions } from './redact.ts'
 export { PreflightError, PostProviderError, UncertainOutcomeError } from './errors.ts'
 export type {
+  A2UIDocument,
+  A2UINode,
+  A2UINodeType,
+  AgentCardSummary,
+  AppArtifactData,
   Artifact,
   Attachment,
   Bucket,
@@ -20,9 +26,13 @@ export type {
   Connection,
   Constraint,
   CoreCapability,
+  CritiqueEntry,
+  CritiqueRoundMeta,
   DiagramData,
   Dispatch,
   ElementPin,
+  ElicitationCardOption,
+  ElicitationForm,
   Exchange,
   ExecutionRequest,
   ExplorationPreset,
@@ -32,6 +42,9 @@ export type {
   Generation,
   Job,
   Location,
+  McpAppManifest,
+  McpResourceContext,
+  McpResourceSummary,
   MediaAsset,
   Options,
   Outcome,
@@ -51,6 +64,7 @@ export type {
   Round,
   Route,
   RunInput,
+  RunnerCapabilities,
   RunnerInfo,
   Session,
   Settings,
@@ -84,6 +98,7 @@ export const formats = {
   image: '이미지',
   diagram: '다이어그램',
   slide: '슬라이드',
+  app: '인터랙티브 앱',
 } as const
 export type Format = keyof typeof formats
 
@@ -111,8 +126,42 @@ export const actions = {
   implement: '구현',
   repair: '오류 수정',
   edit: '직접 편집',
+  critique: '교차 비평',
+  synthesize: '비평 반영 합성',
+  elicit: '사전 선택 질문',
 } as const
 export type Action = keyof typeof actions
+
+export const A2UI_NODE_TYPES = [
+  'Surface',
+  'Column',
+  'Row',
+  'Grid',
+  'Card',
+  'Text',
+  'Heading',
+  'Button',
+  'TextField',
+  'Select',
+  'Toggle',
+  'Slider',
+  'Badge',
+  'Table',
+  'Metric',
+  'Progress',
+  'Tabs',
+  'ChartBar',
+  'ChartLine',
+  'Divider',
+] as const
+
+export const BILLABLE_JOB_KINDS = ['generate', 'critique', 'synthesize', 'elicit'] as const
+export type BillableJobKind = (typeof BILLABLE_JOB_KINDS)[number]
+export const isBillableJobKind = (kind: string): kind is BillableJobKind =>
+  (BILLABLE_JOB_KINDS as readonly string[]).includes(kind)
+export const isGenerationPayload = (
+  payload: import('./index.ts').Payload,
+): payload is import('./index.ts').Generation => isBillableJobKind(payload.kind)
 
 export const ticketOf = (run: Job) => String(run.payload.ticket ?? '')
 export const isActive = (run: Pick<Job, 'status'>) => run.status === 'queued' || run.status === 'running'

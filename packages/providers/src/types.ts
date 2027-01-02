@@ -8,6 +8,7 @@ export const ids = [
   'pi',
   'omp',
   'acp',
+  'a2a',
   'openai',
   'anthropic',
   'gemini',
@@ -65,6 +66,7 @@ export interface GenerationRequest {
   cacheKey?: string
   webSearch?: boolean
   imageGeneration?: ImageGenerationOptions
+  a2aCardDigest?: string
 }
 
 export interface GenerationOptions {

@@ -33,6 +33,14 @@ const hello = z.object({
   local: z.boolean(),
   cloud: z.boolean(),
   search: z.boolean(),
+  capabilities: z
+    .object({
+      mcpRead: z.boolean().optional(),
+      agui: z.boolean().optional(),
+      a2a: z.boolean().optional(),
+    })
+    .strict()
+    .optional(),
   providers: z
     .array(
       z.object({

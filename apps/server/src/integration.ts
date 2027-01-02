@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   RELEASE,
   VERSION,
+  isGenerationPayload,
   jobSchema,
   type Options,
   type Payload,
@@ -13,6 +14,7 @@ import { createRuntime, validateIsolation } from '@idk/engine/node'
 import type { Integration, RunContext } from './ports.ts'
 import { ApiError, notFound } from './errors.ts'
 import { Bridge } from './bridge.ts'
+import { registerMcpAppShell } from './mcp-app-shell.ts'
 import { registerPreview } from './preview.ts'
 
 export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integration {
@@ -22,6 +24,7 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
     async register(app, s, streamBus) {
       await bridge.attach(app, s, streamBus)
       registerPreview(app)
+      registerMcpAppShell(app)
       app.get('/api/options', async (req) => {
         const { id } = await s.requireUser(req)
         const remote = bridge.connected(id)
@@ -103,7 +106,7 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
           )
             throw new Error('개인 실행기에서 검증한 이 프로젝트의 결과만 게시할 수 있습니다.')
         }
-        if (payload.kind === 'generate') {
+        if (isGenerationPayload(payload)) {
           validateIsolation(payload)
           let length = 0
           for (const id of payload.uploads) {
@@ -119,7 +122,7 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
         }
         if (
           payload.via !== 'runner' &&
-          payload.kind === 'generate' &&
+          isGenerationPayload(payload) &&
           payload.route.provider === 'openrouter'
         ) {
           openRouterKey = await ctx.services.getOpenRouterKey(ctx.userId)

@@ -47,6 +47,8 @@ import { PinStatusBadge } from './PinStatusBadge.tsx'
 const ImageView = lazy(() => import('../formats/ImageView.tsx'))
 const DiagramView = lazy(() => import('../formats/DiagramView.tsx'))
 const SlideView = lazy(() => import('../formats/SlideView.tsx'))
+const AppView = lazy(() => import('../formats/AppView.tsx'))
+const ElicitationCards = lazy(() => import('../ElicitationCards.tsx'))
 
 // WCAG AA >= 5.4:1 contrast tones for candidate badges across light and dark modes.
 const toneStyles: CSSProperties[] = ['#5a3ec8', '#15696d', '#9c4c1c', '#6149b8', '#8f3868', '#2c539e'].map(
@@ -138,6 +140,8 @@ export const CandidateCard = memo(function CandidateCard({
   const hasMedia = Boolean(a?.media?.length) && (format === 'image' || !a?.files['index.html'])
   const hasDiagram = !html && !hasMedia && Boolean(a?.diagram?.code.trim())
   const hasSlides = !html && !hasMedia && !hasDiagram && Boolean(a?.slides?.length)
+  const hasApp = !html && !hasMedia && !hasDiagram && !hasSlides && Boolean(a?.app)
+  const hasElicitation = Boolean(a?.elicitation)
   const parts = useMemo(
     () =>
       a ? [...a.parts, { label: '전체 방향', value: clean(a.title + ' · ' + a.summary, 1500) }] : undefined,
@@ -345,6 +349,32 @@ export const CandidateCard = memo(function CandidateCard({
                 onSlideIndex={onSyncSlide}
               />
             </Suspense>
+          ) : hasApp ? (
+            <Suspense fallback={<Busy text="앱을 여는 중" />}>
+              <AppView artifact={a} state={state} pin={(p) => onKeep(c, p)} />
+            </Suspense>
+          ) : hasElicitation && a.elicitation ? (
+            <div className="flex flex-1 min-h-0 overflow-auto p-3">
+              <Suspense fallback={<Busy text="질문 카드를 여는 중" />}>
+                <ElicitationCards
+                  form={a.elicitation}
+                  onSkip={() => onNotify('사전 선택을 건너뛰었습니다. 바로 생성할 수 있습니다.')}
+                  onSubmit={(selections) => {
+                    const summary = a
+                      .elicitation!.questions.flatMap((q) => {
+                        const chosen = (selections[q.id] ?? []).flatMap((oid) => {
+                          const opt = q.options.find((o) => o.id === oid)
+                          return opt ? [opt.title] : []
+                        })
+                        return chosen.length ? [`${q.prompt}: ${chosen.join(', ')}`] : []
+                      })
+                      .join(' / ')
+                    if (summary) onKeep(c, { label: '사전 선택', value: summary.slice(0, 400) })
+                    onNotify('선택을 이번 회차 조건에만 반영했습니다.')
+                  }}
+                />
+              </Suspense>
+            </div>
           ) : (
             <DocumentView
               artifact={a}

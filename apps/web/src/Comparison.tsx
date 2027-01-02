@@ -30,6 +30,7 @@ const ImageWipeCompare = lazy(() =>
 )
 const DiagramView = lazy(() => import('./formats/DiagramView.tsx'))
 const SlideView = lazy(() => import('./formats/SlideView.tsx'))
+const AppView = lazy(() => import('./formats/AppView.tsx'))
 
 type Version = { c: Candidate; a: Artifact; label: string; format: string }
 
@@ -460,6 +461,7 @@ export default function Comparison({
     const hasMedia = Boolean(v.a.media?.length) && (v.format === 'image' || !html)
     const hasDiagram = !html && !hasMedia && Boolean(v.a.diagram?.code.trim())
     const hasSlides = !html && !hasMedia && !hasDiagram && Boolean(v.a.slides?.length)
+    const hasApp = !html && !hasMedia && !hasDiagram && !hasSlides && Boolean(v.a.app)
     const onPin = (p: Omit<import('@idk/contracts').Constraint, 'id'>) =>
       app.safe(() => app.update((state) => pin(state, { ...p, candidateId: v.c.id })))
 
@@ -491,6 +493,10 @@ export default function Comparison({
               slideIndex={maxSlides > 0 ? Math.min(syncSlide, (v.a.slides?.length ?? 1) - 1) : undefined}
               onSlideIndex={maxSlides > 0 ? setSyncSlide : undefined}
             />
+          </Suspense>
+        ) : view === 'results' && hasApp ? (
+          <Suspense fallback={<Busy />}>
+            <AppView artifact={v.a} state={s} pin={onPin} />
           </Suspense>
         ) : (
           <DocumentView artifact={v.a} state={s} pin={onPin} />

@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import type { StreamDelta } from '@idk/contracts'
+import {
+  AGUI_INLINE_NOTIFY_MAX_BYTES,
+  redactSensitive,
+  type AgUiEvent,
+  type StreamDelta,
+} from '@idk/contracts'
 import { Client, type Pool } from 'pg'
 import { errorDetails } from './errors.ts'
 import type { LogSink } from './ports.ts'
@@ -12,7 +17,7 @@ const CLEANUP_DELAY_MS = 60_000
 const ORPHAN_TTL_MS = 10 * 60_000
 const MAX_DELTA_CHARS = 16_384
 // Stay safely under PostgreSQL's 8,000-byte pg_notify payload ceiling even for multi-byte UTF-8.
-const NOTIFY_SLICE_BYTES = 5_400
+const NOTIFY_SLICE_BYTES = AGUI_INLINE_NOTIFY_MAX_BYTES
 const RECONNECT_INITIAL_MS = 1_000
 const RECONNECT_MAX_MS = 30_000
 
@@ -20,6 +25,7 @@ export type StreamChunk = {
   seq: number
   text?: string
   reasoning?: string
+  agui?: AgUiEvent
 }
 
 export type StreamEvent = { kind: 'delta'; chunk: StreamChunk } | { kind: 'update' } | { kind: 'done' }
@@ -49,7 +55,11 @@ type RunBuffer = {
 }
 
 function chunkBytes(chunk: StreamChunk): number {
-  return Buffer.byteLength(chunk.text ?? '') + Buffer.byteLength(chunk.reasoning ?? '')
+  return (
+    Buffer.byteLength(chunk.text ?? '') +
+    Buffer.byteLength(chunk.reasoning ?? '') +
+    (chunk.agui ? Buffer.byteLength(JSON.stringify(chunk.agui)) : 0)
+  )
 }
 
 function splitUtf8Slices(str: string, maxBytes: number): string[] {
@@ -183,6 +193,7 @@ export class StreamBus {
         src?: unknown
         tx?: unknown
         rs?: unknown
+        ag?: unknown
       }
       if (ev.src === this.instanceId) return
       if (ev.t === 'wake') {
@@ -205,8 +216,14 @@ export class StreamBus {
         const delta: StreamDelta = {
           ...(typeof ev.tx === 'string' ? { text: ev.tx } : {}),
           ...(typeof ev.rs === 'string' ? { reasoning: ev.rs } : {}),
+          ...(ev.ag && typeof ev.ag === 'object' ? { agui: ev.ag as AgUiEvent } : {}),
         }
         this.pushDeltaLocal(ev.id, delta)
+      } else if (ev.t === 'agui_ref' && typeof ev.id === 'string') {
+        if (typeof ev.pid === 'string') this.associateProject(ev.id, ev.pid)
+        if (ev.ag && typeof ev.ag === 'object') {
+          this.pushDeltaLocal(ev.id, { agui: ev.ag as AgUiEvent })
+        }
       } else if (ev.t === 'runner_revoke' && typeof ev.id === 'string') {
         this.onRunnerRevoke?.(ev.id)
       } else if (ev.t === 'session_revoke' && typeof ev.id === 'string') {
@@ -327,7 +344,8 @@ export class StreamBus {
       typeof delta.reasoning === 'string' && delta.reasoning.length > 0
         ? delta.reasoning.slice(0, MAX_DELTA_CHARS)
         : undefined
-    if (text === undefined && reasoning === undefined) return undefined
+    const agui = delta.agui && typeof delta.agui === 'object' ? delta.agui : undefined
+    if (text === undefined && reasoning === undefined && agui === undefined) return undefined
 
     let buf = this.buffers.get(runId)
     if (!buf) {
@@ -353,6 +371,7 @@ export class StreamBus {
       seq: ++buf.nextSeq,
       ...(text !== undefined ? { text } : {}),
       ...(reasoning !== undefined ? { reasoning } : {}),
+      ...(agui !== undefined ? { agui } : {}),
     }
     const size = chunkBytes(chunk)
     buf.chunks.push(chunk)
@@ -391,7 +410,53 @@ export class StreamBus {
         frames.push({ t: 'delta', id: runId, ...(pid ? { pid } : {}), rs: slice })
       }
     }
+    if (chunk.agui) {
+      const encoded = JSON.stringify(chunk.agui)
+      if (Buffer.byteLength(encoded) <= NOTIFY_SLICE_BYTES) {
+        frames.push({ t: 'delta', id: runId, ...(pid ? { pid } : {}), ag: chunk.agui })
+      }
+    }
     this.broadcastBatch(frames)
+    return chunk
+  }
+
+  /** Persist an oversized AG-UI event (e.g., STATE_SNAPSHOT / ELICITATION_REQUESTED) into
+   * idk_run_events and notify subscribers with a lightweight pointer under the 5,400-byte ceiling. */
+  async pushAgUiEvent(
+    userId: string,
+    runId: string,
+    event: AgUiEvent,
+    projectId?: string,
+  ): Promise<StreamChunk | undefined> {
+    const safeEvent: AgUiEvent =
+      event.type === 'TOOL_CALL_RESULT'
+        ? {
+            ...event,
+            summary: redactSensitive(event.summary, { maxInputLength: 4_000, stripControls: true }),
+          }
+        : event
+    const encoded = JSON.stringify(safeEvent)
+    if (Buffer.byteLength(encoded) <= NOTIFY_SLICE_BYTES) {
+      return this.pushDelta(runId, { agui: safeEvent }, projectId)
+    }
+    const seq = (this.buffers.get(runId)?.nextSeq ?? 0) + 1
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO idk_run_events(run_id, seq, user_id, event_type, payload)
+         VALUES($1, $2, $3, $4, $5::jsonb)
+         ON CONFLICT (run_id, seq) DO UPDATE SET payload = excluded.payload`,
+        [runId, seq, userId, safeEvent.type, encoded],
+      )
+    }
+    const pointerEvent: AgUiEvent =
+      safeEvent.type === 'ELICITATION_REQUESTED'
+        ? { type: 'ELICITATION_REQUESTED', runId, elicitationId: safeEvent.elicitationId, eventSeq: seq }
+        : { type: 'STATE_SNAPSHOT', runId, eventSeq: seq, ref: true }
+    const chunk = this.pushDeltaLocal(runId, { agui: pointerEvent }, projectId)
+    if (chunk && this.pool) {
+      const pid = projectId ?? this.buffers.get(runId)?.projectId ?? this.runProjects.get(runId)
+      this.broadcast({ t: 'agui_ref', id: runId, ...(pid ? { pid } : {}), ag: pointerEvent })
+    }
     return chunk
   }
 

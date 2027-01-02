@@ -5,10 +5,14 @@ import {
   PORTABLE_VERSION,
   ZipValidationError,
   actions,
+  appArtifactSchema,
   assertSafeZip,
   citationSchema,
   constraintSchema,
+  critiqueEntrySchema,
+  critiqueRoundMetaSchema,
   diagramSchema,
+  elicitationFormSchema,
   formats,
   mediaAssetSchema,
   proposalSchema,
@@ -151,6 +155,9 @@ const artifact = z.strictObject({
   media: z.array(z.strictObject(mediaAssetSchema.shape)).max(12).optional(),
   diagram: z.strictObject(diagramSchema.shape).optional(),
   slides: z.array(z.strictObject(slideSchema.shape)).max(60).optional(),
+  app: appArtifactSchema.optional(),
+  critiques: z.array(critiqueEntrySchema).max(24).optional(),
+  elicitation: elicitationFormSchema.optional(),
 })
 const candidate = z.strictObject({
   id,
@@ -204,6 +211,14 @@ const round = z.strictObject({
   parents: z.array(id).max(100),
   candidates: z.array(candidate).min(1).max(6),
   pairReview: pairReview.optional(),
+  critiqueMeta: critiqueRoundMetaSchema.optional(),
+  elicitation: z
+    .strictObject({
+      form: elicitationFormSchema,
+      selections: z.record(z.string().max(80), z.array(z.string().max(80)).max(3)).optional(),
+      skipped: z.boolean().optional(),
+    })
+    .optional(),
   ...conditions,
   blind: z.boolean(),
   review: text(4000).optional(),

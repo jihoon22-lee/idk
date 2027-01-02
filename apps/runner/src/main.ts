@@ -2,8 +2,17 @@ import { WebSocket } from 'ws'
 import { hostname } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
-import { RELEASE, VERSION, jobSchema, redactSensitive, type RunInput, type StreamDelta } from '@idk/contracts'
+import {
+  RELEASE,
+  VERSION,
+  isGenerationPayload,
+  jobSchema,
+  redactSensitive,
+  type RunInput,
+  type StreamDelta,
+} from '@idk/contracts'
 import { createRuntime } from '@idk/engine/node'
+import { listMcpResources, parseMcpSourcesEnv, readMcpResources } from './mcp-client.ts'
 import { z } from 'zod'
 
 function endpoint(address: string) {
@@ -30,6 +39,7 @@ const url = endpoint(process.env.IDK_SERVER || 'http://127.0.0.1:4310')
 // Only the socket needs the pairing credential. Keep it out of child environments.
 delete process.env.IDK_RUNNER_TOKEN
 const runtime = createRuntime(process.env, 'paired')
+const mcpSources = parseMcpSourcesEnv(process.env.IDK_MCP_SOURCES)
 const allowed = new Set(
   (process.env.IDK_RUNNER_ALLOW ?? '')
     .split(',')
@@ -84,6 +94,9 @@ const describe = (i: RunInput) => {
     case 'inspect':
       return '파일 목록 확인 · ' + p.source.ref
     case 'generate':
+    case 'critique':
+    case 'synthesize':
+    case 'elicit':
       return (
         '모델 실행 · ' +
         p.route.provider +
@@ -92,6 +105,13 @@ const describe = (i: RunInput) => {
         (p.search ? ' · 웹 검색' : '') +
         (p.urls.length ? ' · 참고 페이지 ' + p.urls.map((v) => new URL(v).hostname).join(', ') : '') +
         (i.uploads.length ? ' · 첨부 ' + i.uploads.length + '개' : '') +
+        (p.mcpResources?.length
+          ? ' · MCP 읽기 전용 리소스 ' +
+            p.mcpResources.length +
+            '개 (' +
+            p.mcpResources.map((r) => r.uri).join(', ') +
+            ')'
+          : '') +
         (p.projectFiles
           ? ' · ' + p.projectFiles.source.ref + ' · 소스 전송 ' + p.projectFiles.paths.join(', ')
           : '')
@@ -132,9 +152,10 @@ async function consent(
     action !== 'publish' &&
     action !== 'apply' &&
     allowed.has(action) &&
-    !(p?.kind === 'generate' && p.projectFiles && !allowed.has('source')) &&
-    !(p?.kind === 'generate' && p.search && !allowed.has('search')) &&
-    !(p?.kind === 'generate' && p.urls.length > 0 && !allowed.has('urls') && !allowed.has('search')) &&
+    !(p && isGenerationPayload(p) && p.projectFiles && !allowed.has('source')) &&
+    !(p && isGenerationPayload(p) && p.search && !allowed.has('search')) &&
+    !(p && isGenerationPayload(p) && p.urls.length > 0 && !allowed.has('urls') && !allowed.has('search')) &&
+    !(p && isGenerationPayload(p) && (p.mcpResources?.length ?? 0) > 0 && !allowed.has('mcp_read')) &&
     !(p?.kind === 'build' && p.source?.kind === 'local' && !allowed.has('source')) &&
     !(p?.kind === 'build' && p.location === 'cloud' && !allowed.has('cloud'))
   )
@@ -210,7 +231,16 @@ function connect() {
       safeText(process.env.IDK_RUNNER_NAME || hostname())
         .trim()
         .slice(0, 96) || 'idk'
-    send({ type: 'ready', info: { ...runtime.info(), label, release: RELEASE, protocol: VERSION } })
+    send({
+      type: 'ready',
+      info: {
+        ...runtime.info(),
+        label,
+        release: RELEASE,
+        protocol: VERSION,
+        capabilities: { mcpRead: mcpSources.length > 0, agui: true, a2a: true },
+      },
+    })
     console.log('idk v' + RELEASE + ' 개인 실행기가 연결됐습니다. ' + url.origin)
     // Opt-in catalog discovery refresh (5m TTL cache) avoids unsolicited outbound model API requests on startup.
     if (process.env.IDK_CATALOG_DISCOVERY === '1') {
@@ -266,6 +296,16 @@ function connect() {
             error: safeText(err instanceof Error ? err.message : '공급자 상태를 확인하지 못했습니다.'),
           }),
         )
+      return
+    }
+    if (msg.type === 'mcp_list') {
+      void Promise.all(
+        mcpSources
+          .filter((s) => s.transport === 'streamable_http')
+          .map((s) => listMcpResources(s, AbortSignal.timeout(5_000)).catch(() => [])),
+      )
+        .then((groups) => send({ id, type: 'done', result: { resources: groups.flat() } }))
+        .catch(() => send({ id, type: 'failed', error: 'MCP 리소스 목록을 읽지 못했습니다.' }))
       return
     }
     if (msg.type !== 'archive' && msg.type !== 'run') return
@@ -388,6 +428,19 @@ function connect() {
         if (input?.payload.kind !== 'publish') await consent(input, signal, download?.buildId)
         signal.throwIfAborted()
         job.started = true
+        if (input && isGenerationPayload(input.payload) && input.payload.mcpResources?.length) {
+          const needsRead = input.payload.mcpResources.filter((r) => !r.text)
+          if (needsRead.length) {
+            const loaded = await readMcpResources(mcpSources, needsRead, signal)
+            const loadedMap = new Map(loaded.map((item) => [`${item.sourceId}\0${item.uri}`, item]))
+            input.payload = {
+              ...input.payload,
+              mcpResources: input.payload.mcpResources.map(
+                (r) => loadedMap.get(`${r.sourceId}\0${r.uri}`) ?? r,
+              ),
+            }
+          }
+        }
         const result = input
           ? await runtime.run(input, {
               signal,
