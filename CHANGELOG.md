@@ -1,5 +1,35 @@
 # idk 변경 기록
 
+## 0.4.0
+
+에이전트 프로토콜 메시(A2A·AG-UI·A2UI/MCP Apps·읽기 전용 MCP 컨텍스트), 결정론적 구조 AST 코드 조합기와 MAP-Elites 2D 탐색 공간, Fisher 정보량 기반 듀얼링 밴딧과 투명 선호 가설 카드, 옵트인 병렬 Git worktree 에이전트 레이스와 격리 WebContainers 셸, 동기화 액션 리플레이와 다차원 Eval Gates, 오프라인 PR 결정 리포트·서버리스 블라인드 투표·프로젝트 간 상호운용(`idk.clip` v1, `lens.recipe` v1, `idk-mcp`)을 도입했습니다. 서버·실행기 통신 규약은 기존과 호환되는 `protocol 1`을 유지합니다.
+
+### Wave 1 — 에이전트 프로토콜 메시 & `app` 포맷 (PR #73)
+
+- **A2A 공급자 및 상호 비평(CritiqueRound)**: Agent Card 탐색(`/.well-known/agent.json`, SSRF 차단·SHA-256 `digest` 고정), `message/stream` JSON-RPC 2.0 스트리밍, `tasks/cancel` 취소와 후보 A↔B 상호 비평 → 사용자 채택 → 후보 C 합성 흐름을 추가했습니다.
+- **신규 `app` 포맷 (선언형 A2UI + 격리 MCP Apps)**: 허용 목록 기반 React 렌더러(`A2UIRenderer`, 임의 스크립트 실행 금지), 결정론적 `composeApp` 조합기(`AppMixer`), 불투명 이중 iframe 샌드박스(`/api/mcp-app-shell`, `origin === 'null'`)를 추가했습니다.
+- **AG-UI 호환 SSE · 시각 사전 선택 · 읽기 전용 MCP 컨텍스트**: `?protocol=agui-1` 스트리밍(`idk_run_events` 영속화, Migration v13), 2~3장 선택 카드(`ElicitationCards`), `resources/list`·`resources/read` 전용 runner MCP 클라이언트(`tools/call` 차단)를 추가했습니다.
+- **과금 정합성**: `jobs.ts:reserve()` 과금 대상에 `critique`, `synthesize`, `elicit`를 포함했습니다.
+
+### Wave 2 — AST 코드 조합기 · MAP-Elites · Fisher InfoGain · 가설 카드 (PR #74)
+
+- **결정론적 구조 AST 코드 조합기**: `'wasm-unsafe-eval'` CSP 완화 없이 TS/TSX/JS/JSX/CSS/HTML/JSON/Py/Rust 구조 단위를 추출하고 임포트 합집합·충돌 명시(`AstConflictError`)·고정 조건 보존으로 0 LLM 호출 조합을 수행하는 `AstCodeMixer`와 선택적 `mergiraf` 사이드카를 추가했습니다.
+- **MAP-Elites 2D 탐색 공간**: 탐색 지도(DAG) 옆에 자유 축 2D 좌표 그리드(`MapElitesView`)를 추가하고 자동 추정 배지, 수동 드래그 고정, 빈 셀 가설 초안 작성(자동 과금 금지)을 지원합니다.
+- **Fisher 정보량 듀얼링 밴딧 & 투명 선호 가설 카드**: `match.ts` 적응형 페어링을 라플라스 헤시안 기대 정보량 기반으로 고도화하고 95% 신뢰 구간을 제공합니다. AI가 추론한 선호는 `HypothesisCard`로 명시 표시(`[이 회차만 적용]` / `[장기 선호로 승격]` / `[무시]`)하며 `validateIsolation`으로 미승인·무시된 가설의 컨텍스트 유입을 차단합니다(Migration v14).
+
+### Wave 3 — 병렬 Worktree 레이스 · 격리 WebContainers · 액션 리플레이 · Eval Gates (PR #75)
+
+- **옵트인 병렬 Git worktree 에이전트 레이스**: `IDK_ENABLE_WORKTREE_RACE=1` 기본 OFF, `IDK_RUNNER_ALLOW` 우회 불가(항상 `race <id>` 터미널 확인 필수), `--detach` 격리 worktree와 `.env*`·키 파일 diff 제외, 강제 정리 확인, 블라인드 모드 하네스명 마스킹, `jobs.ts:reserve()` 슬롯별 예산 합산 예약을 구현했습니다.
+- **격리 `/api/webcontainer-shell`**: 메인 오리진(OAuth 팝업 보존)은 건드리지 않고 전용 라우트에만 COOP/COEP를 적용하며, `IDK_ENABLE_WEBCONTAINERS=1` 기본 OFF·최대 1개 인스턴스(`WebContainerPreview`)로 제한합니다.
+- **동기화 액션 리플레이 & 다차원 Eval Gates**: 비밀번호·결제 필드를 제외한 조작 녹화/재생(`ActionReplayBar`), 정적 보안 단언·XSS 프로브·Web Vitals·수용 기준 검증(`eval-gates.ts`, `idk_eval_gates` Migration v15)을 추가하고 블라인드 투표 중 검증 점수는 `[검증 근거 보기]` 토글 뒤에 숨깁니다.
+
+### Wave 4 — 오프라인 리포트 · 블라인드 투표 · 상호운용 · `idk-mcp` (PR #76)
+
+- **단일 파일 오프라인 PR 결정 리포트(`.idk.report.html`)**: SHA-256 해시 고정 엄격 CSP, 정적 DAG SVG, 사용자 결정·고정·제외 및 승인된 가설 구분, Bradley-Terry 95% CI·Eval Gate 요약을 담고 비밀값·이메일·로컬 경로·UUID 티켓·대화 기록·미승인 가설을 제거합니다.
+- **서버리스 블라인드 투표(`.idk.ballot.html` → `.idk.votes.json`)**: 모델·경로·티켓을 제거한 시드 셔플 투표지를 생성하고 `ballotDigest` 검증 후 `idk_external_ballots`에 분리 저장해 개인 `pairReview`를 절대 덮어쓰지 않습니다.
+- **프로젝트 간 상호운용 계약**: `ici → idk` 클립 포맷(`idk.clip` v1, 직접 비교 가져오기)과 `idk → lens` 실시간 위젯 레시피(`lens.recipe` v1, 정적 덤프·비밀값 0건)를 확정했습니다.
+- **최소 권한 로컬 MCP 서버(`idk-mcp`)**: 프로젝트 범위 SHA-256 해시 토큰(`idk_mcp_tokens`, Migration v16)으로 인증하며 `idk_submit_candidate`(0 LLM 비용), `idk_get_round_summary`(결정·고정·제외 읽기 전용), `idk_await_human_pick` 3개 도구만 노출합니다.
+
 ## 0.3.0
 
 기능 확장, 품질 게이트, 디자인·접근성, 성능과 안정성 전반을 전면 정비했습니다. 서버·실행기 통신 규약은 기존과 호환되는 `protocol 1`을 유지하며 `.idk.json` v1과 `.idk.zip` v2 파일을 모두 열 수 있습니다.

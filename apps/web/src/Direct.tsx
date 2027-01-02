@@ -15,7 +15,15 @@ import {
   Monitor,
 } from 'lucide-react'
 import { empty, now, uid } from '@idk/engine'
-import type { Artifact, Chart, Format, SlideItem, Workspace } from '@idk/contracts'
+import { normalizeIdkClip } from '@idk/engine/ballot'
+import {
+  idkClipV1Schema,
+  type Artifact,
+  type Chart,
+  type Format,
+  type SlideItem,
+  type Workspace,
+} from '@idk/contracts'
 import { Modal, IconButton, failText, useLeaveWarning, classNames } from './common.tsx'
 import { askConfirm } from './ConfirmDialog.tsx'
 import { useApp } from './state.tsx'
@@ -328,6 +336,38 @@ export default function Direct() {
   }
   async function files(list: File[], source: 'picker' | 'paste' | 'drop') {
     if (!list.length || busy) return
+    // Support harmonized cross-project .idk.clip.json (ici -> idk) straight into Direct Compare
+    if (list.length === 1 && /\.idk\.clip\.json$/i.test(list[0]!.name)) {
+      wait(true)
+      try {
+        const raw = JSON.parse(await list[0]!.text())
+        const parsed = idkClipV1Schema.safeParse(raw)
+        if (!parsed.success) {
+          warning('지원하지 않는 .idk.clip.json 형식입니다.')
+          return
+        }
+        const clip = normalizeIdkClip(parsed.data)
+        name(clip.title)
+        const nextFields: Field[] = clip.items.map((item) => ({
+          id: uid(),
+          name: item.label,
+          value: item.dataUrl,
+        }))
+        while (nextFields.length < 2) nextFields.push(fresh())
+        patch(nextFields, 'image')
+        change('image')
+        app.notify(
+          clip.goal
+            ? `ici 클립을 불러왔습니다: ${clip.goal.slice(0, 80)}`
+            : `ici 클립(${clip.items.length}개 이미지)을 불러왔습니다.`,
+        )
+      } catch (e) {
+        warning(failText(e))
+      } finally {
+        wait(false)
+      }
+      return
+    }
     const section = source === 'picker' ? mode : kind(list[0], mode)
     if (!section || list.some((file) => kind(file, section) !== section))
       return warning(

@@ -6,7 +6,7 @@
 
 ![세 가지 여행 플래너를 같은 조건에서 비교하는 idk 작업 공간](docs/images/compare.png)
 
-[0.3.0 변경 기록](CHANGELOG.md) · [둘러보기](docs/guide.md) · [직접 호스팅](docs/self-host.md) · [모델 연결](docs/providers.md) · [로컬과 클라우드 실행](docs/execution.md) · [개발 및 검증](docs/development.md)
+[0.4.0 변경 기록](CHANGELOG.md) · [둘러보기](docs/guide.md) · [직접 호스팅](docs/self-host.md) · [모델 연결](docs/providers.md) · [로컬과 클라우드 실행](docs/execution.md) · [개발 및 검증](docs/development.md)
 
 ## 한 번 써 보기
 

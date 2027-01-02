@@ -460,6 +460,32 @@ const migrations = [
     FOREIGN KEY (user_id, project_id) REFERENCES idk_projects(user_id, id) ON DELETE CASCADE
   );
   CREATE INDEX IF NOT EXISTS idk_eval_gates_candidate ON idk_eval_gates(project_id, candidate_id, created_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS idk_external_ballots (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    ballot_id text NOT NULL,
+    ballot_digest text NOT NULL,
+    voter_alias text NOT NULL DEFAULT 'anon',
+    answers jsonb NOT NULL,
+    submitted_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (project_id, ballot_id, voter_alias),
+    FOREIGN KEY (user_id, project_id) REFERENCES idk_projects(user_id, id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idk_external_ballots_project ON idk_external_ballots(user_id, project_id, ballot_id);
+  CREATE TABLE IF NOT EXISTS idk_mcp_tokens (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    label text NOT NULL,
+    digest text NOT NULL UNIQUE,
+    scopes text[] NOT NULL CHECK (scopes <@ ARRAY['submit_candidate','read_round_summary','await_pick']),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    last_used_at timestamptz,
+    revoked_at timestamptz,
+    FOREIGN KEY (user_id, project_id) REFERENCES idk_projects(user_id, id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idk_mcp_tokens_project ON idk_mcp_tokens(user_id, project_id) WHERE revoked_at IS NULL;`,
 ]
 
 export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise<T>): Promise<T> {

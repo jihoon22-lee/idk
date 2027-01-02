@@ -128,12 +128,15 @@ export function guard(app: FastifyInstance, cfg: ServerConfig) {
     ) {
       throw new ApiError(403, 'HOST', '서버의 IDK_ORIGIN 설정과 요청 주소가 다릅니다.')
     }
-    // Machine runners use an authenticated upgrade with no web origin. Browser
-    // upgrades always need an allowed origin before the WebSocket handler runs.
+    // Machine runners and bearer-only idk-mcp submit calls have no web origin or cookie.
+    // Browser upgrades and cookie-bearing mutations always enforce CSRF checks.
+    const bearerMcpSubmit = route === '/api/mcp/submit-candidate' && !req.headers.cookie && !origin
     if (
       (origin !== undefined && !cfg.origins.has(origin)) ||
       (upgrade && !origin && req.headers.cookie) ||
-      (mutating && (req.headers['x-idk-request'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site'))
+      (mutating &&
+        !bearerMcpSubmit &&
+        (req.headers['x-idk-request'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site'))
     ) {
       throw new ApiError(403, 'BAD_ORIGIN', '허용되지 않은 요청입니다.')
     }
