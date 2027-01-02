@@ -137,6 +137,18 @@ const describe = (i: RunInput) => {
       )
     case 'apply':
       return '원본 반영 · ' + p.buildId + ' · ' + (p.paths?.join(', ') || '선택한 빌드 전체')
+    case 'race':
+      return (
+        '병렬 워크트리 레이스 · ' +
+        p.source.ref +
+        ' · ' +
+        p.sandbox +
+        ' · 슬롯 ' +
+        p.slots.length +
+        '개 (최대 ' +
+        p.maxIterations +
+        '턴)'
+      )
   }
 }
 
@@ -152,6 +164,7 @@ async function consent(
     !publication &&
     action !== 'publish' &&
     action !== 'apply' &&
+    action !== 'race' &&
     allowed.has(action) &&
     !(p && isGenerationPayload(p) && p.projectFiles && !allowed.has('source')) &&
     !(p && isGenerationPayload(p) && p.search && !allowed.has('search')) &&
@@ -183,7 +196,11 @@ async function consent(
     const line = createInterface({ input: stdin, output: stdout })
     try {
       const description = publication?.summary ?? (i ? describe(i) : '빌드 압축 파일 전송 · ' + archiveId)
-      const code = publication ? 'publish ' + publication.buildId.slice(0, 8) : 'yes'
+      const code = publication
+        ? 'publish ' + publication.buildId.slice(0, 8)
+        : action === 'race' && p
+          ? 'race ' + p.ticket.slice(0, 8)
+          : 'yes'
       const answer = await line.question(safeText(description) + ' · 허용하려면 ' + code + ' 입력 > ', {
         signal,
       })
@@ -244,6 +261,7 @@ function connect() {
           agui: true,
           a2a: true,
           astMerge: Boolean(process.env.IDK_MERGIRAF_BIN?.trim()),
+          worktreeRace: process.env.IDK_ENABLE_WORKTREE_RACE === '1',
         },
       },
     })

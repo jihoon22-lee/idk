@@ -39,6 +39,7 @@ const hello = z.object({
       agui: z.boolean().optional(),
       a2a: z.boolean().optional(),
       astMerge: z.boolean().optional(),
+      worktreeRace: z.boolean().optional(),
     })
     .strict()
     .optional(),

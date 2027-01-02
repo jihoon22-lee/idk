@@ -8,6 +8,8 @@ export type {
   A2UIDocument,
   A2UINode,
   A2UINodeType,
+  AcceptanceCriterion,
+  AcceptanceResult,
   AgentCardSummary,
   AppArtifactData,
   Artifact,
@@ -37,6 +39,7 @@ export type {
   ElementPin,
   ElicitationCardOption,
   ElicitationForm,
+  EvalGateSummary,
   Exchange,
   ExecutionRequest,
   ExplorationPreset,
@@ -67,6 +70,7 @@ export type {
   ProjectMatch,
   ProjectSummary,
   Proposal,
+  ReplayStep,
   Role,
   Round,
   Route,
@@ -82,7 +86,11 @@ export type {
   StreamDelta,
   Usage,
   Via,
+  WebVitalsMetrics,
   Workspace,
+  WorktreeRaceConfig,
+  WorktreeRaceSlot,
+  WorktreeRaceSlotResult,
 } from './index.ts'
 import type { ExecutionRequest, Job, Workspace } from './index.ts'
 
@@ -163,13 +171,16 @@ export const A2UI_NODE_TYPES = [
   'Divider',
 ] as const
 
-export const BILLABLE_JOB_KINDS = ['generate', 'critique', 'synthesize', 'elicit'] as const
+export const GENERATION_JOB_KINDS = ['generate', 'critique', 'synthesize', 'elicit'] as const
+export type GenerationJobKind = (typeof GENERATION_JOB_KINDS)[number]
+export const BILLABLE_JOB_KINDS = ['generate', 'critique', 'synthesize', 'elicit', 'race'] as const
 export type BillableJobKind = (typeof BILLABLE_JOB_KINDS)[number]
 export const isBillableJobKind = (kind: string): kind is BillableJobKind =>
   (BILLABLE_JOB_KINDS as readonly string[]).includes(kind)
 export const isGenerationPayload = (
   payload: import('./index.ts').Payload,
-): payload is import('./index.ts').Generation => isBillableJobKind(payload.kind)
+): payload is import('./index.ts').Generation =>
+  (GENERATION_JOB_KINDS as readonly string[]).includes(payload.kind)
 
 export const ticketOf = (run: Job) => String(run.payload.ticket ?? '')
 export const isActive = (run: Pick<Job, 'status'>) => run.status === 'queued' || run.status === 'running'

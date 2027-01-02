@@ -22,6 +22,27 @@ const instrument = String.raw`<style>html[data-picking] *{cursor:crosshair!impor
 <script>
 (()=>{
  let picking=false,specific=false,hoverRaf=0,hoverTarget=null,lastHoverEl=null;
+ let recording=false,recordStart=0,recordCount=0,recordBytes=0,lastScrollTs=0;
+ const MAX_REPLAY_STEPS=100,MAX_REPLAY_BYTES=51200;
+ function isSensitiveField(el){
+  if(!el||!el.tagName)return false;
+  const tag=el.tagName.toLowerCase();
+  if(tag==='input'){
+   const type=(el.getAttribute('type')||'text').toLowerCase();
+   if(type==='password')return true;
+  }
+  const ac=(el.getAttribute('autocomplete')||'').toLowerCase();
+  if(/^(?:cc-|new-password|current-password|one-time-code)/.test(ac))return true;
+  return false;
+ }
+ function emitReplayStep(step){
+  if(!recording||recordCount>=MAX_REPLAY_STEPS)return;
+  let enc='';
+  try{enc=JSON.stringify(step)}catch{return}
+  if(recordBytes+enc.length>MAX_REPLAY_BYTES)return;
+  recordCount++;recordBytes+=enc.length;
+  parent.postMessage({type:'idk:replay-step',step},'*');
+ }
  function sendError(msg){
   const text=String(msg||'').replace(/\s+/g,' ').trim().slice(0,400);
   if(text)parent.postMessage({type:'idk:error',message:text},'*');
@@ -76,7 +97,58 @@ const instrument = String.raw`<style>html[data-picking] *{cursor:crosshair!impor
    if(!picking)lastHoverEl=null;
    document.documentElement.toggleAttribute('data-picking',picking);
   }
+  if(data.type==='idk:record'){
+   recording=!!data.active;
+   if(recording){recordStart=Date.now();recordCount=0;recordBytes=0;}
+  }
+  if(data.type==='idk:replay'&&Array.isArray(data.steps)){
+   const results=[];
+   for(const step of data.steps.slice(0,MAX_REPLAY_STEPS)){
+    if(!step||typeof step!=='object')continue;
+    try{
+     const target=step.selector?document.querySelector(step.selector):null;
+     if(step.kind==='scroll'){
+      window.scrollTo({top:Number(step.scrollY)||0});
+      results.push({id:step.id,ok:true});
+      continue;
+     }
+     if(!target){results.push({id:step.id,ok:false});continue;}
+     if(step.kind==='click'){target.click();results.push({id:step.id,ok:true});}
+     else if((step.kind==='input'||step.kind==='change')&&!isSensitiveField(target)){
+      target.value=String(step.value||'');
+      target.dispatchEvent(new Event('input',{bubbles:true}));
+      target.dispatchEvent(new Event('change',{bubbles:true}));
+      results.push({id:step.id,ok:true});
+     }else if(step.kind==='key'){
+      target.dispatchEvent(new KeyboardEvent('keydown',{key:String(step.key||''),bubbles:true}));
+      results.push({id:step.id,ok:true});
+     }else{results.push({id:step.id,ok:false});}
+    }catch{results.push({id:step.id,ok:false});}
+   }
+   parent.postMessage({type:'idk:replay-result',results},'*');
+  }
  })
+ document.addEventListener('input',e=>{
+  if(!recording||isSensitiveField(e.target))return;
+  emitReplayStep({id:'r'+Date.now()+'-'+recordCount,atMs:Date.now()-recordStart,kind:'input',selector:selectorFor(e.target),value:String(e.target.value||'').slice(0,1000)});
+ },true)
+ document.addEventListener('change',e=>{
+  if(!recording||isSensitiveField(e.target))return;
+  emitReplayStep({id:'r'+Date.now()+'-'+recordCount,atMs:Date.now()-recordStart,kind:'change',selector:selectorFor(e.target),value:String(e.target.value||'').slice(0,1000)});
+ },true)
+ document.addEventListener('keydown',e=>{
+  if(!recording||isSensitiveField(e.target))return;
+  if(['Enter','Escape','Tab'].includes(e.key)){
+   emitReplayStep({id:'r'+Date.now()+'-'+recordCount,atMs:Date.now()-recordStart,kind:'key',selector:selectorFor(e.target),key:e.key});
+  }
+ },true)
+ document.addEventListener('scroll',()=>{
+  if(!recording)return;
+  const now=Date.now();
+  if(now-lastScrollTs<150)return;
+  lastScrollTs=now;
+  emitReplayStep({id:'r'+now+'-'+recordCount,atMs:now-recordStart,kind:'scroll',scrollY:Math.round(window.scrollY||0)});
+ },true)
  document.addEventListener('mousemove',e=>{
   if(!picking)return;
   hoverTarget=e.target;
@@ -89,6 +161,9 @@ const instrument = String.raw`<style>html[data-picking] *{cursor:crosshair!impor
  },true)
  document.addEventListener('click',e=>{
    if(!picking){
+     if(recording&&e.target?.tagName&&!isSensitiveField(e.target)){
+       emitReplayStep({id:'r'+Date.now()+'-'+recordCount,atMs:Date.now()-recordStart,kind:'click',selector:selectorFor(e.target)});
+     }
      if(e.target.closest?.('a[href]')&&!e.target.closest('a').getAttribute('href').startsWith('#'))e.preventDefault()
      return
    }
@@ -160,8 +235,11 @@ const shell = `<!doctype html><meta charset=utf-8><title>idk preview</title>
    }
    if(data.type==='idk:pick'){picking=!!data.active;specific=!!data.specific;configure()}
    if(data.type==='idk:state'){stage=data.state;configure()}
+   if(data.type==='idk:record'||data.type==='idk:replay'){frame.contentWindow?.postMessage(data,'*')}
   }
   if(source===frame.contentWindow){
+   if(data.type==='idk:replay-step'&&data.step&&typeof data.step==='object'){parent.postMessage({type:'idk:replay-step',step:data.step},'*')}
+   if(data.type==='idk:replay-result'&&Array.isArray(data.results)){parent.postMessage({type:'idk:replay-result',results:data.results.slice(0,100)},'*')}
    if(data.type==='idk:element'&&picking&&typeof data.selector==='string'&&typeof data.html==='string'){
     picking=false
     parent.postMessage({

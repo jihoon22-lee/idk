@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   artifactSchema,
   channelSchema,
+  evalGateSummarySchema,
   isGenerationPayload,
   pinStatusSchema,
   publicationSchema,
@@ -58,6 +59,7 @@ const build = z.object({
   consoleErrors: z.array(safeTextSchema.max(2000)).max(200).optional(),
   brokenImages: z.array(safeTextSchema.max(2048)).max(200).optional(),
   a11yViolations: z.array(a11yViolation).max(200).optional(),
+  evalGate: evalGateSummarySchema.optional(),
 })
 const generateResultSchema = z.object({
   artifact: artifactSchema,
@@ -87,6 +89,35 @@ const schemas = {
   apply: z.object({ applied: z.object({ applied: safePaths, digest: safeTextSchema }) }),
   inspect: z.object({
     inspect: z.object({ paths: safePaths, truncated: z.boolean(), digest: safeTextSchema }),
+  }),
+  race: z.object({
+    race: z.object({
+      raceId: z.uuid(),
+      cleanup: z.enum(['passed', 'unknown']),
+      slots: z
+        .array(
+          z.object({
+            candidateId: z.uuid(),
+            label: safeTextSchema.max(120),
+            status: z.enum(['passed', 'failed', 'cancelled', 'unknown']),
+            diff: safeTextSchema,
+            changedPaths: safePaths,
+            checks: z.array(
+              z.object({
+                name: safeTextSchema,
+                detail: safeTextSchema.optional(),
+                status: z.enum(['passed', 'failed', 'unknown', 'skipped']),
+              }),
+            ),
+            preview: safeTextSchema.optional(),
+            usage: usageSchema.optional(),
+            cleanup: z.enum(['passed', 'unknown']),
+            error: safeTextSchema.optional(),
+          }),
+        )
+        .min(1)
+        .max(4),
+    }),
   }),
 } satisfies Record<Payload['kind'], z.ZodType<Outcome>>
 

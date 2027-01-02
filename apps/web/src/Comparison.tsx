@@ -14,7 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react'
-import { type Candidate, type Artifact } from '@idk/contracts'
+import { type Artifact, type Candidate, type ReplayStep } from '@idk/contracts'
 import { activeRound, contentOf, titleOf, markdownFor, pin } from '@idk/engine'
 import { useApp } from './state.tsx'
 import { Modal, clean, Busy, failText, classNames } from './common.tsx'
@@ -31,6 +31,8 @@ const ImageWipeCompare = lazy(() =>
 const DiagramView = lazy(() => import('./formats/DiagramView.tsx'))
 const SlideView = lazy(() => import('./formats/SlideView.tsx'))
 const AppView = lazy(() => import('./formats/AppView.tsx'))
+const ActionReplayBar = lazy(() => import('./ActionReplayBar.tsx'))
+const WebContainerPreview = lazy(() => import('./WebContainerPreview.tsx'))
 
 type Version = { c: Candidate; a: Artifact; label: string; format: string }
 
@@ -438,6 +440,10 @@ export default function Comparison({
 
   const [syncSlide, setSyncSlide] = useState(0)
   const [wipeOpen, setWipeOpen] = useState(false)
+  const [recording, setRecording] = useState(false)
+  const [replaySteps, setReplaySteps] = useState<ReplayStep[]>([])
+  const [replaySeq, setReplaySeq] = useState(0)
+  const [replayResults, setReplayResults] = useState<Array<{ id: string; ok: boolean }>>([])
 
   const bothSafeImages = useMemo(() => {
     if (!before || !after) return null
@@ -458,12 +464,14 @@ export default function Comparison({
 
   const render = (v: Version, side: string) => {
     const html = v.format !== 'image' ? v.a.files['index.html'] : undefined
+    const hasPkgJson = !html && Boolean(v.a.files['package.json'])
     const hasMedia = Boolean(v.a.media?.length) && (v.format === 'image' || !html)
     const hasDiagram = !html && !hasMedia && Boolean(v.a.diagram?.code.trim())
     const hasSlides = !html && !hasMedia && !hasDiagram && Boolean(v.a.slides?.length)
     const hasApp = !html && !hasMedia && !hasDiagram && !hasSlides && Boolean(v.a.app)
     const onPin = (p: Omit<import('@idk/contracts').Constraint, 'id'>) =>
       app.safe(() => app.update((state) => pin(state, { ...p, candidateId: v.c.id })))
+    const isLeft = side === '기준'
 
     return (
       <section
@@ -475,7 +483,27 @@ export default function Comparison({
           {v.label}
         </strong>
         {view === 'results' && html ? (
-          <PreviewFrame html={html} width={width} state={stage} />
+          <PreviewFrame
+            html={html}
+            width={width}
+            state={stage}
+            recording={isLeft && recording}
+            replaySteps={isLeft ? undefined : replaySteps}
+            replaySeq={isLeft ? 0 : replaySeq}
+            onReplayStep={
+              isLeft
+                ? (step) => setReplaySteps((prev) => (prev.length >= 100 ? prev : [...prev, step]))
+                : undefined
+            }
+            onReplayResult={isLeft ? undefined : setReplayResults}
+          />
+        ) : view === 'results' && hasPkgJson ? (
+          <div className="flex flex-1 min-h-0 flex-col gap-3 overflow-auto p-3">
+            <Suspense fallback={<Busy />}>
+              <WebContainerPreview files={v.a.files} />
+            </Suspense>
+            <DocumentView artifact={v.a} state={s} pin={onPin} />
+          </div>
         ) : view === 'results' && hasMedia ? (
           <Suspense fallback={<Busy />}>
             <ImageView artifact={v.a} state={s} pin={onPin} />
@@ -650,6 +678,33 @@ export default function Comparison({
                 <Merge size={14} />두 결과 조합
               </button>
             </div>
+            {view === 'results' && before.a.files['index.html'] && after.a.files['index.html'] && (
+              <Suspense fallback={null}>
+                <ActionReplayBar
+                  recording={recording}
+                  steps={replaySteps}
+                  results={replayResults}
+                  onToggleRecord={() => {
+                    setRecording((on) => {
+                      if (!on) {
+                        setReplaySteps([])
+                        setReplayResults([])
+                      }
+                      return !on
+                    })
+                  }}
+                  onReplay={() => {
+                    setReplayResults([])
+                    setReplaySeq((n) => n + 1)
+                  }}
+                  onClear={() => {
+                    setRecording(false)
+                    setReplaySteps([])
+                    setReplayResults([])
+                  }}
+                />
+              </Suspense>
+            )}
             {view === 'diff' ? (
               <Changes left={before} right={after} />
             ) : (

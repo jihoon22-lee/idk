@@ -16,6 +16,7 @@ import { ApiError, notFound } from './errors.ts'
 import { Bridge } from './bridge.ts'
 import { registerMcpAppShell } from './mcp-app-shell.ts'
 import { registerPreview } from './preview.ts'
+import { registerWebContainerShell } from './webcontainer-shell.ts'
 
 export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integration {
   const bridge = new Bridge()
@@ -25,6 +26,7 @@ export function makeIntegration(env: NodeJS.ProcessEnv = process.env): Integrati
       await bridge.attach(app, s, streamBus)
       registerPreview(app)
       registerMcpAppShell(app)
+      registerWebContainerShell(app, env)
       app.get('/api/options', async (req) => {
         const { id } = await s.requireUser(req)
         const remote = bridge.connected(id)

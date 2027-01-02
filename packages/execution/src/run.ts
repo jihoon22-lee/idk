@@ -13,7 +13,9 @@ import type { Tree } from './files.ts'
 import type { Box, Output } from './boxes.ts'
 import { CloudBox } from './cloud.ts'
 import { DockerBox } from './docker.ts'
+import type { AcceptanceCriterion } from '@idk/contracts'
 import { browserAudit } from './browser.ts'
+import { runStaticSecurityEval } from './eval-gates.ts'
 import { decodeCapture, toPreview } from './preview.ts'
 import { prepareDependencies } from './dependencies.ts'
 
@@ -65,6 +67,11 @@ export function validateExecution(request: BuildRequest) {
       ))
   )
     throw new Error('Invalid capture states')
+  if (
+    request.acceptance !== undefined &&
+    (!Array.isArray(request.acceptance) || request.acceptance.length > 12)
+  )
+    throw new Error('Invalid acceptance criteria')
 }
 
 function tasks(files: Tree, commands: BuildCommands) {
@@ -150,6 +157,7 @@ async function verify(
   job: BuildResult,
   assertions: BrowserCheck[],
   captureStates: CaptureState[] | undefined,
+  acceptance: AcceptanceCriterion[] | undefined,
   opts: ExecutionOptions,
   cfg: ExecutionConfig,
 ) {
@@ -171,8 +179,16 @@ async function verify(
       ? 'Some assets were unavailable; preview is incomplete'
       : 'Standalone HTML available',
   })
+  const staticSecurity = runStaticSecurityEval({ 'index.html': capture.preview })
   opts.onLog?.('Checking the preview at desktop and mobile widths')
-  const audit = await browserAudit(capture.preview, assertions, opts, cfg.browserBin, captureStates)
+  const audit = await browserAudit(
+    capture.preview,
+    assertions,
+    opts,
+    cfg.browserBin,
+    captureStates,
+    acceptance,
+  )
   job.checks.push(...audit.checks)
   let used = Buffer.byteLength(job.preview)
   if (audit.screenshots) {
@@ -204,6 +220,14 @@ async function verify(
   if (audit.consoleErrors?.length) job.consoleErrors = audit.consoleErrors
   if (audit.brokenImages?.length) job.brokenImages = audit.brokenImages
   if (audit.a11yViolations?.length) job.a11yViolations = audit.a11yViolations
+  const securityChecks = [...staticSecurity, ...(audit.evalGate?.securityChecks ?? [])]
+  job.evalGate = {
+    ...(audit.evalGate?.vitals ? { vitals: audit.evalGate.vitals } : {}),
+    ...(securityChecks.length ? { securityChecks } : {}),
+    ...(audit.evalGate?.acceptanceResults?.length
+      ? { acceptanceResults: audit.evalGate.acceptanceResults }
+      : {}),
+  }
 }
 
 /** No host shell. A static local input can be checked directly in the same
@@ -224,7 +248,16 @@ export async function evaluate(
       { name: 'test', status: 'skipped', detail: 'No test command specified' },
     )
     const local = new Map([...tree].map(([p, b]) => ['/' + p, b]))
-    await verify(local, false, job, request.checks ?? [], request.captureStates, opts, cfg)
+    await verify(
+      local,
+      false,
+      job,
+      request.checks ?? [],
+      request.captureStates,
+      request.acceptance,
+      opts,
+      cfg,
+    )
     return
   }
   if (request.location === 'cloud' && !cfg.cloud) {
@@ -248,5 +281,14 @@ export async function evaluate(
     }
   }
   if (capture)
-    await verify(capture.tree, capture.clipped, job, request.checks ?? [], request.captureStates, opts, cfg)
+    await verify(
+      capture.tree,
+      capture.clipped,
+      job,
+      request.checks ?? [],
+      request.captureStates,
+      request.acceptance,
+      opts,
+      cfg,
+    )
 }

@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { classNames } from './common.tsx'
 import { sanitizeElementHtml } from './lib/sanitize.ts'
-import type { ElementPin } from '@idk/contracts'
+import type { ElementPin, ReplayStep } from '@idk/contracts'
 
 export type HoverInfo = {
   tag: string
@@ -29,10 +29,15 @@ type Props = {
   onScale?: (scale: number) => void
   onError?: (message: string) => void
   onHover?: (info: HoverInfo | null) => void
+  onReplayStep?: (step: ReplayStep) => void
+  onReplayResult?: (results: Array<{ id: string; ok: boolean }>) => void
   width?: number
   state?: string
   pick?: boolean
   specific?: boolean
+  recording?: boolean
+  replaySteps?: ReplayStep[]
+  replaySeq?: number
 }
 
 export function PreviewFrame({
@@ -41,10 +46,15 @@ export function PreviewFrame({
   onScale,
   onError,
   onHover,
+  onReplayStep,
+  onReplayResult,
   width = 0,
   state = 'default',
   pick = false,
   specific = false,
+  recording = false,
+  replaySteps,
+  replaySeq = 0,
 }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
@@ -52,8 +62,8 @@ export function PreviewFrame({
   const [ready, update] = useState(0)
   const lastZoom = useRef(-1)
   const loaded = () => update(1)
-  const callbacksRef = useRef({ onPick, onError, onHover })
-  callbacksRef.current = { onPick, onError, onHover }
+  const callbacksRef = useRef({ onPick, onError, onHover, onReplayStep, onReplayResult })
+  callbacksRef.current = { onPick, onError, onHover, onReplayStep, onReplayResult }
 
   useEffect(() => {
     const el = parent.current!
@@ -114,6 +124,18 @@ export function PreviewFrame({
       if (handleError && e.data?.type === 'idk:error' && typeof e.data.message === 'string') {
         handleError(e.data.message.slice(0, 400))
       }
+      const { onReplayStep: handleStep, onReplayResult: handleReplayResult } = callbacksRef.current
+      if (
+        handleStep &&
+        e.data?.type === 'idk:replay-step' &&
+        e.data.step &&
+        typeof e.data.step === 'object'
+      ) {
+        handleStep(e.data.step as ReplayStep)
+      }
+      if (handleReplayResult && e.data?.type === 'idk:replay-result' && Array.isArray(e.data.results)) {
+        handleReplayResult(e.data.results as Array<{ id: string; ok: boolean }>)
+      }
     }
     window.addEventListener('message', msg)
     return () => window.removeEventListener('message', msg)
@@ -133,6 +155,16 @@ export function PreviewFrame({
     frame.current?.contentWindow?.postMessage({ type: 'idk:pick', active: pick, specific }, '*')
     frame.current?.contentWindow?.postMessage({ type: 'idk:state', state }, '*')
   }, [state, html, pick, specific, ready])
+
+  useEffect(() => {
+    if (!ready) return
+    frame.current?.contentWindow?.postMessage({ type: 'idk:record', active: recording }, '*')
+  }, [recording, ready])
+
+  useEffect(() => {
+    if (!ready || !replaySeq || !replaySteps?.length) return
+    frame.current?.contentWindow?.postMessage({ type: 'idk:replay', steps: replaySteps }, '*')
+  }, [replaySeq, replaySteps, ready])
 
   const viewport = width || size.width
   const scale = Math.min(1, Math.max(0.01, size.width / Math.max(1, viewport)))
