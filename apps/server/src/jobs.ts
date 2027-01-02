@@ -165,8 +165,14 @@ const invalidBudget = (msg: string) => new ApiError(422, 'INVALID_BUDGET', msg)
 async function reserve(db: PoolClient, project: string, payload: Payload) {
   const { limits, budget, kind, explorationId } = payload
   const billable = isBillableJobKind(kind)
-  const tokens = billable ? (limits.maxTokens ?? null) : 0
-  const cost = billable ? (limits.maxCostUsd ?? null) : 0
+  let tokens: number | null = billable ? (limits.maxTokens ?? null) : 0
+  let cost: number | null = billable ? (limits.maxCostUsd ?? null) : 0
+  if (kind === 'race') {
+    const allHaveTokens = payload.slots.every((s) => typeof s.maxTokens === 'number' && s.maxTokens > 0)
+    const allHaveCost = payload.slots.every((s) => typeof s.maxCostUsd === 'number' && s.maxCostUsd > 0)
+    tokens = allHaveTokens ? payload.slots.reduce((sum, s) => sum + (s.maxTokens ?? 0), 0) : null
+    cost = allHaveCost ? payload.slots.reduce((sum, s) => sum + (s.maxCostUsd ?? 0), 0) : null
+  }
   const seconds = limits.timeoutSec
   if (budget) {
     if (budget.scope === 'exploration' && budget.explorationId !== explorationId) {

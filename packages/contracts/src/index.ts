@@ -198,6 +198,7 @@ export type RunnerCapabilities = {
   agui?: boolean
   a2a?: boolean
   astMerge?: boolean
+  worktreeRace?: boolean
 }
 export type AstUnitKind =
   | 'import'
@@ -375,6 +376,70 @@ export type Build = {
   consoleErrors?: string[]
   brokenImages?: string[]
   a11yViolations?: A11yViolationSummary[]
+  evalGate?: EvalGateSummary
+}
+export type ReplayStep = {
+  id: string
+  atMs: number
+  kind: 'click' | 'input' | 'change' | 'key' | 'scroll' | 'a2ui_action'
+  selector?: string
+  appNodeId?: string
+  role?: string
+  label?: string
+  value?: string
+  key?: string
+  scrollY?: number
+}
+export type AcceptanceCriterion = {
+  id: string
+  label: string
+  steps?: ReplayStep[]
+  assertSelector?: string
+  assertText?: string
+}
+export type AcceptanceResult = {
+  id: string
+  label: string
+  status: 'passed' | 'failed' | 'unknown'
+  screenshot?: string
+  detail?: string
+}
+export type WebVitalsMetrics = {
+  lcpMs?: number
+  cls?: number
+  domNodes: number
+  jsBytes: number
+}
+export type EvalGateSummary = {
+  vitals?: WebVitalsMetrics
+  securityChecks?: Check[]
+  acceptanceResults?: AcceptanceResult[]
+  replaySteps?: ReplayStep[]
+}
+export type WorktreeRaceSlot = {
+  candidateId: string
+  route: Route
+  angle: string
+  maxCostUsd?: number
+  maxTokens?: number
+}
+export type WorktreeRaceConfig = {
+  sandbox: 'docker' | 'e2b' | 'daytona'
+  networkMode: 'none' | 'registry_only'
+  maxIterations: number
+  slots: WorktreeRaceSlot[]
+}
+export type WorktreeRaceSlotResult = {
+  candidateId: string
+  label: string
+  status: 'passed' | 'failed' | 'cancelled' | 'unknown'
+  diff: string
+  changedPaths: string[]
+  checks: Check[]
+  preview?: string
+  usage?: Usage
+  cleanup: 'passed' | 'unknown'
+  error?: string
 }
 export type StreamDelta = { text?: string; reasoning?: string; agui?: import('./agui.ts').AgUiEvent }
 export type Outcome = {
@@ -384,6 +449,7 @@ export type Outcome = {
   inspect?: Inspect
   published?: { channel: Channel; buildId: string; seal: string; revision?: string }
   applied?: { applied: string[]; digest: string }
+  race?: { raceId: string; slots: WorktreeRaceSlotResult[]; cleanup: 'passed' | 'unknown' }
   sourceDigest?: string
   warnings?: string[]
   pinStatuses?: PinStatus[]
@@ -833,12 +899,68 @@ export const mcpResourceContextSchema = z.strictObject({
   truncated: z.boolean().optional(),
 })
 
+export const replayStepSchema = z.strictObject({
+  id: safeTextSchema.min(1).max(80),
+  atMs: z.number().nonnegative().max(3_600_000),
+  kind: z.enum(['click', 'input', 'change', 'key', 'scroll', 'a2ui_action']),
+  selector: safeTextSchema.max(500).optional(),
+  appNodeId: safeTextSchema.max(80).optional(),
+  role: safeTextSchema.max(60).optional(),
+  label: safeTextSchema.max(120).optional(),
+  value: safeTextSchema.max(1000).optional(),
+  key: safeTextSchema.max(40).optional(),
+  scrollY: z.number().finite().min(0).max(100_000).optional(),
+})
+
+export const acceptanceCriterionSchema = z.strictObject({
+  id: safeTextSchema.min(1).max(80),
+  label: safeTextSchema.min(1).max(160),
+  steps: z.array(replayStepSchema).max(40).optional(),
+  assertSelector: safeTextSchema.max(500).optional(),
+  assertText: safeTextSchema.max(200).optional(),
+})
+
+export const evalGateSummarySchema = z.strictObject({
+  vitals: z
+    .strictObject({
+      lcpMs: z.number().nonnegative().optional(),
+      cls: z.number().nonnegative().optional(),
+      domNodes: z.number().int().nonnegative(),
+      jsBytes: z.number().int().nonnegative(),
+    })
+    .optional(),
+  securityChecks: z
+    .array(
+      z.strictObject({
+        name: safeTextSchema.max(160),
+        status: z.enum(['passed', 'failed', 'unknown', 'skipped']),
+        detail: safeTextSchema.max(600).optional(),
+      }),
+    )
+    .max(32)
+    .optional(),
+  acceptanceResults: z
+    .array(
+      z.strictObject({
+        id: safeTextSchema.max(80),
+        label: safeTextSchema.max(160),
+        status: z.enum(['passed', 'failed', 'unknown']),
+        screenshot: safeTextSchema.max(400_000).optional(),
+        detail: safeTextSchema.max(600).optional(),
+      }),
+    )
+    .max(12)
+    .optional(),
+  replaySteps: z.array(replayStepSchema).max(100).optional(),
+})
+
 export const runnerCapabilitiesSchema = z
   .object({
     mcpRead: z.boolean().optional(),
     agui: z.boolean().optional(),
     a2a: z.boolean().optional(),
     astMerge: z.boolean().optional(),
+    worktreeRace: z.boolean().optional(),
   })
   .strict()
 
@@ -1051,8 +1173,38 @@ export const jobSchema = z.discriminatedUnion('kind', [
   common.extend({ kind: z.literal('critique'), ...generationFields }),
   common.extend({ kind: z.literal('synthesize'), ...generationFields }),
   common.extend({ kind: z.literal('elicit'), ...generationFields }),
+  common.extend({
+    kind: z.literal('race'),
+    via: z.literal('runner'),
+    binding,
+    source: z.strictObject({ kind: z.literal('local'), ref: z.string().trim().min(1).max(2048) }),
+    sourceDigest: id,
+    sandbox: z.enum(['docker', 'e2b', 'daytona']),
+    networkMode: z.enum(['none', 'registry_only']).default('none'),
+    maxIterations: z.number().int().min(1).max(20).default(6),
+    slots: z
+      .array(
+        z.strictObject({
+          candidateId: z.uuid(),
+          route,
+          angle: z.string().min(1).max(600),
+          maxCostUsd: z.number().positive().optional(),
+          maxTokens: z.number().int().min(1024).max(500_000).optional(),
+        }),
+      )
+      .min(2)
+      .max(4),
+    commands: z.object({
+      build: args.optional(),
+      test: args.optional(),
+    }),
+    checks: z.array(check).max(24).optional(),
+    acceptance: z.array(acceptanceCriterionSchema).max(12).optional(),
+    confirmed: z.literal(true),
+  }),
 ])
 export type Payload = z.infer<typeof jobSchema>
+export type RacePayload = Extract<Payload, { kind: 'race' }>
 export type ExecutionRequest = Extract<Payload, { kind: 'build' | 'apply' }>
 export type Generation = Extract<Payload, { kind: 'generate' | 'critique' | 'synthesize' | 'elicit' }>
 type Identity = 'ticket' | 'route' | 'via' | 'role' | 'angle'

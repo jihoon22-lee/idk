@@ -4,6 +4,8 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { chromium, type Browser, type Frame } from 'playwright-core'
+import type { AcceptanceCriterion, AcceptanceResult, EvalGateSummary, WebVitalsMetrics } from '@idk/contracts'
+import { collectWebVitals, runAcceptanceCriteria, runXssProbe } from './eval-gates.ts'
 import type {
   A11yViolationSummary,
   BrowserAuditResult,
@@ -343,6 +345,7 @@ export async function browserAudit(
   opts: ExecutionOptions,
   preferred?: string,
   captureStates?: CaptureState[],
+  acceptance?: AcceptanceCriterion[],
 ): Promise<BrowserAuditResult> {
   opts.signal.throwIfAborted()
   const file = browserCommand(preferred)
@@ -365,6 +368,9 @@ export async function browserAudit(
   const consoleErrors: string[] = []
   const brokenImages: string[] = []
   const a11yMap = new Map<string, A11yViolationSummary>()
+  let collectedVitals: WebVitalsMetrics | undefined
+  const securityChecks: Check[] = []
+  let acceptanceResults: AcceptanceResult[] | undefined
   const buildOutput = (finalChecks: Check[]): BrowserAuditResult => {
     const a11yViolations = [...a11yMap.values()].sort(
       (a, b) => (IMPACT_ORDER[a.impact] ?? 9) - (IMPACT_ORDER[b.impact] ?? 9) || a.id.localeCompare(b.id),
@@ -375,6 +381,13 @@ export async function browserAudit(
     if (consoleErrors.length) out.consoleErrors = consoleErrors
     if (brokenImages.length) out.brokenImages = brokenImages
     if (a11yViolations.length) out.a11yViolations = a11yViolations
+    if (collectedVitals || securityChecks.length || acceptanceResults?.length) {
+      const gate: EvalGateSummary = {}
+      if (collectedVitals) gate.vitals = collectedVitals
+      if (securityChecks.length) gate.securityChecks = securityChecks
+      if (acceptanceResults?.length) gate.acceptanceResults = acceptanceResults
+      out.evalGate = gate
+    }
     return out
   }
 
@@ -414,6 +427,9 @@ export async function browserAudit(
       consoleErrors: string[]
       brokenImages: string[]
       a11y: A11yViolationSummary[]
+      vitals?: WebVitalsMetrics
+      securityChecks?: Check[]
+      acceptanceResults?: AcceptanceResult[]
     }
     const activeBrowser = browser
     const outcomes: ViewportOutcome[] = await Promise.all(
@@ -435,6 +451,9 @@ export async function browserAudit(
         let screenshot: string | undefined
         const stateShots: Partial<Record<CaptureState, string>> = {}
         const extraChecks: Check[] = []
+        let vpVitals: WebVitalsMetrics | undefined
+        const vpSecurity: Check[] = []
+        let vpAcceptance: AcceptanceResult[] | undefined
         try {
           await context.route('**/*', (route) => route.abort())
           await context.routeWebSocket('**/*', (socket) => socket.close())
@@ -656,6 +675,21 @@ export async function browserAudit(
           for (const v of domViolations) mergeViolation(viewportA11yMap, v)
           const axeViolations = await runOptionalAxe(frame, opts.onLog)
           for (const v of axeViolations) mergeViolation(viewportA11yMap, v)
+          if (vp.key === 'desktop') {
+            vpVitals = await collectWebVitals(frame).catch(() => undefined)
+            const xssCheck = await runXssProbe(frame)
+            vpSecurity.push(xssCheck)
+            if (acceptance?.length) {
+              vpAcceptance = await runAcceptanceCriteria(frame, acceptance, signal)
+              for (const ar of vpAcceptance) {
+                extraChecks.push({
+                  name: `acceptance:${ar.id}`,
+                  status: ar.status,
+                  detail: ar.detail ?? ar.label,
+                })
+              }
+            }
+          }
           const viewportA11y = [...viewportA11yMap.values()].sort(
             (a, b) =>
               (IMPACT_ORDER[a.impact] ?? 9) - (IMPACT_ORDER[b.impact] ?? 9) || a.id.localeCompare(b.id),
@@ -721,6 +755,9 @@ export async function browserAudit(
             consoleErrors: viewportAllErrors,
             brokenImages: viewportBroken,
             a11y: viewportA11y,
+            vitals: vpVitals,
+            securityChecks: vpSecurity.length ? vpSecurity : undefined,
+            acceptanceResults: vpAcceptance,
           }
         } catch {
           if (signal.aborted) throw new Error('Browser interrupted')
@@ -762,6 +799,9 @@ export async function browserAudit(
       for (const err of outcome.consoleErrors) addUnique(consoleErrors, err, MAX_CONSOLE_ERRORS)
       for (const img of outcome.brokenImages) addUnique(brokenImages, img, MAX_BROKEN_IMAGES)
       for (const v of outcome.a11y) mergeViolation(a11yMap, v)
+      if (outcome.vitals) collectedVitals = outcome.vitals
+      if (outcome.securityChecks?.length) securityChecks.push(...outcome.securityChecks)
+      if (outcome.acceptanceResults?.length) acceptanceResults = outcome.acceptanceResults
     }
     return buildOutput(result)
   } catch {

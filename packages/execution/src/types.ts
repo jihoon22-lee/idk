@@ -1,3 +1,4 @@
+import type { AcceptanceCriterion, EvalGateSummary } from '@idk/contracts'
 /** Version 1 of the runner's host-only API. No credentials cross this boundary. */
 export type Source = { kind: 'local' | 'github'; ref: string }
 export type ExecutionOptions = { signal: AbortSignal; onLog?: (line: string) => void }
@@ -24,6 +25,7 @@ export type BuildRequest = {
   deletePaths?: string[]
   checks?: BrowserCheck[]
   captureStates?: CaptureState[]
+  acceptance?: AcceptanceCriterion[]
 }
 export type Check = {
   name: string
@@ -38,6 +40,7 @@ export type BrowserAuditResult = {
   consoleErrors?: string[]
   brokenImages?: string[]
   a11yViolations?: A11yViolationSummary[]
+  evalGate?: EvalGateSummary
 }
 export type Destination = { name: string; seal: string }
 export type Publication = {
@@ -68,6 +71,7 @@ export type BuildResult = {
   consoleErrors?: string[]
   brokenImages?: string[]
   a11yViolations?: A11yViolationSummary[]
+  evalGate?: EvalGateSummary
 }
 export type BuildReference = { owner: string; buildId: string }
 export type ApplyRequest = BuildReference & { paths?: string[] }

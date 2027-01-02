@@ -346,8 +346,21 @@ function PickSession({
   const compact = useNarrow('(max-width:780px)')
   const [width, resize] = useState(0)
   const [stage, mode] = useState('default')
+  const [showEvalEvidence, setShowEvalEvidence] = useState(false)
   const [busy, wait] = useState(false)
   const saveSeq = useRef(0)
+
+  const evalGateByCandidate = useMemo(() => {
+    const map = new Map<string, import('@idk/contracts').EvalGateSummary>()
+    for (const r of s.rounds) {
+      for (const c of r.candidates) {
+        const gate = app.jobs.find((j) => j.id === c.buildTicket)?.result?.build?.evalGate
+        if (gate) map.set(c.id, gate)
+      }
+    }
+    return map
+  }, [s.rounds, app.jobs])
+  const hasAnyEvalEvidence = evalGateByCandidate.size > 0
 
   const persisted = round.pairReview && stillCurrent(round.pairReview, ids) ? round.pairReview : initial
   const review = optimistic ?? persisted
@@ -648,6 +661,22 @@ function PickSession({
             <EyeOff size={14} />
             모델 숨김
           </span>
+          {hasAnyEvalEvidence && (
+            <button
+              type="button"
+              className={classNames(
+                'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors',
+                showEvalEvidence
+                  ? 'border-accent bg-accent-soft text-link'
+                  : 'border-edge bg-panel text-muted hover:text-ink',
+              )}
+              aria-pressed={showEvalEvidence}
+              onClick={() => setShowEvalEvidence((v) => !v)}
+            >
+              <Eye size={11} />
+              {showEvalEvidence ? '검증 근거 숨기기' : '검증 근거 보기'}
+            </button>
+          )}
         </div>
         <div className="inline shrink-0 gap-1 min-[781px]:gap-2">
           {canStartChampions && !isCrossRoundMode && (
@@ -787,6 +816,28 @@ function PickSession({
                       {i + 1}
                     </b>
                     <span className="truncate">{picking === id ? '고정할 요소를 눌러 주세요' : a.title}</span>
+                    {showEvalEvidence &&
+                      evalGateByCandidate.get(id) &&
+                      (() => {
+                        const g = evalGateByCandidate.get(id)!
+                        const secFail = (g.securityChecks ?? []).filter((ch) => ch.status === 'failed').length
+                        const accPass = (g.acceptanceResults ?? []).filter(
+                          (ar) => ar.status === 'passed',
+                        ).length
+                        const accTotal = (g.acceptanceResults ?? []).length
+                        return (
+                          <span
+                            className={classNames(
+                              'rounded-xs px-1.5 py-0.5 text-[10px] font-semibold tabular-nums',
+                              secFail > 0 ? 'bg-error-bg text-error' : 'bg-good-bg text-good',
+                            )}
+                          >
+                            {secFail > 0 ? `보안 ${secFail}건` : '보안 통과'}
+                            {accTotal > 0 ? ` · 기준 ${accPass}/${accTotal}` : ''}
+                            {g.vitals?.domNodes !== undefined ? ` · DOM ${g.vitals.domNodes}` : ''}
+                          </span>
+                        )
+                      })()}
                     {a.files['index.html'] && (
                       <button
                         type="button"

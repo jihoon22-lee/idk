@@ -446,6 +446,20 @@ const migrations = [
     FOREIGN KEY (user_id, project_id) REFERENCES idk_projects(user_id, id) ON DELETE CASCADE
   );
   CREATE INDEX IF NOT EXISTS idk_hypotheses_project ON idk_preference_hypotheses(user_id, project_id, status);`,
+  `CREATE TABLE IF NOT EXISTS idk_eval_gates (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    run_id uuid NOT NULL REFERENCES idk_runs(id) ON DELETE CASCADE,
+    candidate_id text NOT NULL,
+    vitals jsonb,
+    security_checks jsonb,
+    acceptance_results jsonb,
+    replay_steps jsonb,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    FOREIGN KEY (user_id, project_id) REFERENCES idk_projects(user_id, id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idk_eval_gates_candidate ON idk_eval_gates(project_id, candidate_id, created_at DESC);`,
 ]
 
 export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise<T>): Promise<T> {

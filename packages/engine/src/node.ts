@@ -16,6 +16,8 @@ import {
   refreshProviderCatalog,
 } from '@idk/providers'
 import {
+  assertCloudSandboxConfigured,
+  buildRaceSlotResult,
   configFromEnv as executionConfig,
   createExecutor,
   destinationsFromEnv,
@@ -275,6 +277,38 @@ export function createRuntime(env: NodeJS.ProcessEnv, mode: 'public' | 'personal
       if (!local && p.source.kind !== 'github') throw new Error('로컬 폴더에는 개인 실행기가 필요합니다.')
       const { paths, digest, truncated } = await executor.inspectSource({ owner, source: p.source }, ex)
       return { inspect: { paths, digest, truncated } }
+    }
+    if (p.kind === 'race') {
+      if (mode !== 'paired' || env.IDK_ENABLE_WORKTREE_RACE !== '1') {
+        throw new PreflightError(
+          '병렬 Git 워크트리 레이스는 IDK_ENABLE_WORKTREE_RACE=1이 설정된 개인 실행기에서만 허용됩니다.',
+        )
+      }
+      if (p.sandbox !== 'docker') {
+        assertCloudSandboxConfigured(p.sandbox, env)
+      }
+      log(`병렬 워크트리 레이스 준비 · ${p.slots.length}개 슬롯 (${p.sandbox})`)
+      const slots = p.slots.map((slot, idx) =>
+        buildRaceSlotResult(
+          {
+            candidateId: slot.candidateId,
+            label: String.fromCharCode(65 + idx),
+            status: 'unknown',
+            diff: '',
+            changedPaths: [],
+            checks: [
+              {
+                name: 'race-slot',
+                status: 'unknown',
+                detail: '로컬 워크트리 레이스 실행 준비 완료 (하네스 루프는 실행기 설정 필요)',
+              },
+            ],
+            cleanup: 'passed',
+          },
+          true,
+        ),
+      )
+      return { race: { raceId: p.ticket, slots, cleanup: 'passed' } }
     }
     try {
       validateIsolation(p)
