@@ -679,7 +679,6 @@ export async function browserAudit(
             vpVitals = await collectWebVitals(frame).catch(() => undefined)
             const xssCheck = await runXssProbe(frame)
             vpSecurity.push(xssCheck)
-            extraChecks.push(xssCheck)
             if (acceptance?.length) {
               vpAcceptance = await runAcceptanceCriteria(frame, acceptance, signal)
               for (const ar of vpAcceptance) {
