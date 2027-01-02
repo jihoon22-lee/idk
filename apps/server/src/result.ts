@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   artifactSchema,
   channelSchema,
+  isGenerationPayload,
   pinStatusSchema,
   publicationSchema,
   publicationTarget,
@@ -58,15 +59,19 @@ const build = z.object({
   brokenImages: z.array(safeTextSchema.max(2048)).max(200).optional(),
   a11yViolations: z.array(a11yViolation).max(200).optional(),
 })
+const generateResultSchema = z.object({
+  artifact: artifactSchema,
+  model: safeTextSchema.optional(),
+  usage: usageSchema.optional(),
+  warnings: strings.optional(),
+  sourceDigest: safeTextSchema.optional(),
+  pinStatuses: z.array(pinStatusSchema).max(60).optional(),
+})
 const schemas = {
-  generate: z.object({
-    artifact: artifactSchema,
-    model: safeTextSchema.optional(),
-    usage: usageSchema.optional(),
-    warnings: strings.optional(),
-    sourceDigest: safeTextSchema.optional(),
-    pinStatuses: z.array(pinStatusSchema).max(60).optional(),
-  }),
+  generate: generateResultSchema,
+  critique: generateResultSchema,
+  synthesize: generateResultSchema,
+  elicit: generateResultSchema,
   build: z.object({ build }),
   publish: z.object({
     published: z.object({
@@ -106,17 +111,26 @@ export function verifiedOutcome(payload: Payload, value: unknown): Outcome {
     )
       throw new Error('게시 요청과 응답이 일치하지 않습니다. 대상의 상태를 확인하세요.')
   }
-  if (payload.kind === 'generate') {
+  if (isGenerationPayload(payload)) {
     const a = result.artifact!
+    const strictFormat = payload.kind === 'generate' || payload.kind === 'synthesize'
     if (
-      (payload.format === 'prototype' && !a.files['index.html']?.trim()) ||
-      (payload.format === 'code' && !Object.keys(a.files).length) ||
-      (['data', 'decision'].includes(payload.format) && !a.table) ||
-      (payload.format === 'image' && !a.media?.length && !a.markdown.trim()) ||
-      (payload.format === 'diagram' && !a.diagram?.code.trim()) ||
-      (payload.format === 'slide' && !a.slides?.length)
+      strictFormat &&
+      ((payload.format === 'prototype' && !a.files['index.html']?.trim()) ||
+        (payload.format === 'code' && !Object.keys(a.files).length) ||
+        (['data', 'decision'].includes(payload.format) && !a.table) ||
+        (payload.format === 'image' && !a.media?.length && !a.markdown.trim()) ||
+        (payload.format === 'diagram' && !a.diagram?.code.trim()) ||
+        (payload.format === 'slide' && !a.slides?.length) ||
+        (payload.format === 'app' && !a.app))
     ) {
       throw new Error('선택한 결과물에 필요한 파일이나 표가 없습니다.')
+    }
+    if (payload.kind === 'critique' && !a.critiques?.length) {
+      throw new Error('교차 비평 항목이 누락됐습니다.')
+    }
+    if (payload.kind === 'elicit' && !a.elicitation) {
+      throw new Error('사전 선택 카드 질문이 누락됐습니다.')
     }
   }
   return result

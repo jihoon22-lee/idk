@@ -46,6 +46,7 @@ const icons: Record<Format, typeof PanelsTopLeft> = {
   image: ImageIcon,
   diagram: Network,
   slide: Presentation,
+  app: PanelsTopLeft,
 }
 
 const typeTone: Record<Format | 'default', { text: string; box: string }> = {
@@ -60,6 +61,7 @@ const typeTone: Record<Format | 'default', { text: string; box: string }> = {
   image: { text: 'text-rose-800 dark:text-rose-300', box: 'bg-rose-100 dark:bg-rose-950/60' },
   diagram: { text: 'text-teal-800 dark:text-teal-300', box: 'bg-teal-100 dark:bg-teal-950/60' },
   slide: { text: 'text-amber-800 dark:text-amber-300', box: 'bg-amber-100 dark:bg-amber-950/60' },
+  app: { text: 'text-indigo-800 dark:text-indigo-300', box: 'bg-indigo-100 dark:bg-indigo-950/60' },
   default: { text: 'text-link', box: 'bg-accent-soft' },
 }
 

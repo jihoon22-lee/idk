@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { redactSensitive, type AgUiEvent } from '@idk/contracts'
 import type { Pool } from 'pg'
 import type { User, Services, Run } from './ports.ts'
 import type { Jobs } from './jobs.ts'
@@ -31,6 +32,9 @@ async function snapshot(s: Services, user: string, id: string, compact: boolean)
 function compactView(query: unknown) {
   return (query as { view?: string })?.view === 'progress'
 }
+function isAgUiProtocol(query: unknown) {
+  return (query as { protocol?: string })?.protocol === 'agui-1'
+}
 function active(job: Update) {
   return job.status === 'running' || job.status === 'queued'
 }
@@ -42,13 +46,50 @@ function parseLastEventId(header: string | string[] | undefined): number {
   return Number.isSafeInteger(n) && n > 0 ? n : 0
 }
 
-function formatDelta(runId: string, chunk: StreamChunk): string {
+function sanitizeAgUiForSse(event: AgUiEvent): AgUiEvent {
+  if (event.type === 'TOOL_CALL_RESULT') {
+    return {
+      ...event,
+      summary: redactSensitive(event.summary, { maxInputLength: 4_000, stripControls: true }),
+    }
+  }
+  return event
+}
+
+function formatAgUiEvents(runId: string, chunk: StreamChunk): string {
+  const frames: string[] = []
+  if (chunk.agui) {
+    frames.push(`id: ${chunk.seq}\nevent: agui\ndata: ${JSON.stringify(sanitizeAgUiForSse(chunk.agui))}\n\n`)
+  }
+  if (chunk.text !== undefined) {
+    const ev: AgUiEvent = {
+      type: 'TEXT_MESSAGE_CONTENT',
+      runId,
+      messageId: `msg-${runId}`,
+      delta: chunk.text,
+    }
+    frames.push(`id: ${chunk.seq}\nevent: agui\ndata: ${JSON.stringify(ev)}\n\n`)
+  }
+  if (chunk.reasoning !== undefined) {
+    const ev: AgUiEvent = {
+      type: 'REASONING_DELTA',
+      runId,
+      delta: chunk.reasoning,
+    }
+    frames.push(`id: ${chunk.seq}\nevent: agui\ndata: ${JSON.stringify(ev)}\n\n`)
+  }
+  return frames.join('')
+}
+
+function formatDelta(runId: string, chunk: StreamChunk, agui = false): string {
+  if (agui) return formatAgUiEvents(runId, chunk)
   const payload: { id: string; seq: number; text?: string; reasoning?: string } = {
     id: runId,
     seq: chunk.seq,
   }
   if (chunk.text !== undefined) payload.text = chunk.text
   if (chunk.reasoning !== undefined) payload.reasoning = chunk.reasoning
+  if (payload.text === undefined && payload.reasoning === undefined) return ''
   return `id: ${chunk.seq}\nevent: delta\ndata: ${JSON.stringify(payload)}\n\n`
 }
 
@@ -105,6 +146,7 @@ class Streams {
     })
     let last = stamp
     let lastSent = Date.now()
+    const agui = isAgUiProtocol(req.query)
     let lastDeltaSeq = parseLastEventId(req.headers['last-event-id'])
     let paused = false
     let timer: NodeJS.Timeout | undefined
@@ -141,7 +183,8 @@ class Streams {
           scheduleDrainReplay()
           return
         }
-        res.write(formatDelta(first.id, chunk))
+        const formatted = formatDelta(first.id, chunk, agui)
+        if (formatted) res.write(formatted)
         lastDeltaSeq = chunk.seq
         lastSent = Date.now()
       }
@@ -173,7 +216,8 @@ class Streams {
         scheduleDrainReplay()
         return
       }
-      res.write(formatDelta(first.id, chunk))
+      const formatted = formatDelta(first.id, chunk, agui)
+      if (formatted) res.write(formatted)
       lastDeltaSeq = chunk.seq
       lastSent = Date.now()
     }
@@ -280,6 +324,7 @@ class Streams {
       'Referrer-Policy': 'no-referrer',
     })
     const compact = compactView(req.query)
+    const agui = isAgUiProtocol(req.query)
     const stamps = new Map<string, string>()
     const lastDeltaSeqs = new Map<string, number>()
     const dirtyRuns = new Set<string>()
@@ -320,7 +365,8 @@ class Streams {
                 scheduleDrain()
                 return
               }
-              res.write(formatDelta(runId, chunk))
+              const formatted = formatDelta(runId, chunk, agui)
+              if (formatted) res.write(formatted)
               lastDeltaSeqs.set(runId, chunk.seq)
               lastSent = Date.now()
             }
@@ -349,7 +395,8 @@ class Streams {
         scheduleDrain()
         return
       }
-      res.write(formatDelta(runId, chunk))
+      const formatted = formatDelta(runId, chunk, agui)
+      if (formatted) res.write(formatted)
       lastDeltaSeqs.set(runId, chunk.seq)
       lastSent = Date.now()
     }
@@ -565,6 +612,20 @@ export function runRoutes(
       if (!active(run)) streamBus?.finish(run.id, run.projectId)
     }
     return run
+  })
+  app.get('/api/runs/:id/events/:seq', async (req) => {
+    const user = await svc.requireUser(req)
+    const params = req.params as { id?: string; seq?: string }
+    const runId = objectId({ id: params.id ?? '' })
+    const seq = Number(params.seq)
+    if (!Number.isSafeInteger(seq) || seq < 1) throw notFound()
+    const q = await svc.sql.query(
+      `SELECT event_type AS "eventType", payload FROM idk_run_events
+       WHERE user_id=$1 AND run_id=$2 AND seq=$3`,
+      [user.id, runId, seq],
+    )
+    if (!q.rowCount) throw notFound()
+    return q.rows[0]
   })
   app.get('/api/runs/:id/events', async (req, reply) => {
     const user = await svc.requireUser(req)

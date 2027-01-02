@@ -301,7 +301,7 @@ test('private configuration never appears in provider discovery and clients cann
   const list = listProviders(config)
   assert.ok(!JSON.stringify(list).includes(testKey))
   assert.ok(!JSON.stringify(list).includes(process.execPath))
-  assert.equal(list.length, 12)
+  assert.equal(list.length, 13)
   assert.deepEqual(list.find((p) => p.id === 'openai')?.models, ['m', 'second'])
   assert.equal(list.find((p) => p.id === 'openai')?.pricing?.m.output, 5)
   assert.equal(list.find((p) => p.id === 'openai')?.pricing?.second, undefined)

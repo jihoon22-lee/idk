@@ -20,6 +20,7 @@ const names: Record<ProviderId, string> = {
   pi: 'Pi',
   omp: 'OMP',
   acp: 'ACP',
+  a2a: 'A2A',
   openai: 'OpenAI',
   anthropic: 'Anthropic',
   gemini: 'Gemini',
@@ -168,6 +169,70 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ProviderCon
   for (const id of ids) {
     const prefix = 'IDK_' + id.toUpperCase()
     const models = csv(env[prefix + '_MODELS'])
+    if (id === 'a2a') {
+      const rawAgents = env.IDK_A2A_AGENTS?.trim()
+      if (!rawAgents) continue
+      let urls: string[] = []
+      let primaryBase: string | undefined
+      if (rawAgents.startsWith('[')) {
+        try {
+          const parsed: unknown = JSON.parse(rawAgents)
+          if (Array.isArray(parsed)) {
+            urls = parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          }
+        } catch {
+          continue
+        }
+      } else {
+        urls = csv(rawAgents)
+      }
+      if (!urls.length) continue
+      const allowLoopback = env.IDK_A2A_ALLOW_LOOPBACK === '1'
+      const allowHttp = env.IDK_A2A_ALLOW_HTTP === '1'
+      const validUrls: string[] = []
+      let primaryKey: string | undefined
+      let tokenMap: Record<string, string> = {}
+      if (env.IDK_A2A_TOKENS?.trim()) {
+        try {
+          const parsed: unknown = JSON.parse(env.IDK_A2A_TOKENS)
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            tokenMap = parsed as Record<string, string>
+          }
+        } catch {
+          tokenMap = {}
+        }
+      }
+      for (const rawUrl of urls) {
+        let u: URL
+        try {
+          u = new URL(rawUrl)
+        } catch {
+          continue
+        }
+        const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+        const isLoopback = host === '127.0.0.1' || host === '::1' || host === 'localhost'
+        const okProto =
+          u.protocol === 'https:' || (u.protocol === 'http:' && (allowHttp || (isLoopback && allowLoopback)))
+        if (!okProto || u.username || u.password || u.hash) continue
+        const normalized = u.href.replace(/\/+$/, '')
+        validUrls.push(normalized)
+        if (!primaryBase) {
+          primaryBase = normalized
+          primaryKey = Object.hasOwn(tokenMap, normalized) ? tokenMap[normalized] : undefined
+        }
+      }
+      if (!primaryBase || !validUrls.length) continue
+      connections.a2a = {
+        baseURL: primaryBase,
+        models: validUrls,
+        ...(primaryKey ? { apiKey: primaryKey } : {}),
+        env: {
+          ...(allowHttp ? { IDK_A2A_ALLOW_HTTP: '1' } : {}),
+          ...(allowLoopback ? { IDK_A2A_ALLOW_LOOPBACK: '1' } : {}),
+        },
+      }
+      continue
+    }
     if (id in apis) {
       const [keyName, defaultBase, defaultModel] = apis[id as keyof typeof apis]
       const apiKey = env[keyName]?.trim()
@@ -313,6 +378,24 @@ export const DEFAULT_IDLE_TIMEOUT_MS = 45_000
 
 export function capabilitiesFor(id: ProviderId): Capabilities {
   // Capabilities of the adapter, distinct from a specific model's modalities.
+  if (id === 'a2a') {
+    return {
+      images: true,
+      files: false,
+      tools: false,
+      streaming: true,
+      cancel: true,
+      resume: false,
+      usage: false,
+      cost: false,
+      reasoning: false,
+      tokenLimit: false,
+      structuredOutput: false,
+      promptCaching: false,
+      webSearch: false,
+      imageGeneration: false,
+    }
+  }
   return {
     images: true,
     files: false,
@@ -356,7 +439,7 @@ export function listProviders(config: ProviderConfig): ProviderInfo[] {
     return {
       id,
       name: names[id],
-      kind: id in apis ? 'api' : 'harness',
+      kind: id in apis || id === 'a2a' ? 'api' : 'harness',
       available: !!connection,
       models,
       capabilities: caps,

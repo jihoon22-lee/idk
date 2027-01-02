@@ -50,6 +50,7 @@ import type { Request } from './Composer.tsx'
 const ImageView = lazy(() => import('./formats/ImageView.tsx'))
 const DiagramView = lazy(() => import('./formats/DiagramView.tsx'))
 const SlideView = lazy(() => import('./formats/SlideView.tsx'))
+const AppView = lazy(() => import('./formats/AppView.tsx'))
 
 type Entry = {
   c: Candidate
@@ -854,6 +855,16 @@ function PickSession({
                         }
                       />
                     </Suspense>
+                  ) : a.app ? (
+                    <Suspense fallback={<Busy />}>
+                      <AppView
+                        artifact={a}
+                        state={s}
+                        pin={(part) =>
+                          app.safe(() => app.update((state) => pin(state, { ...part, candidateId: c.id })))
+                        }
+                      />
+                    </Suspense>
                   ) : (
                     <DocumentView
                       artifact={a}
@@ -1247,6 +1258,20 @@ function PickSession({
                           <div className="flex h-[260px] flex-col overflow-hidden rounded-md border border-line">
                             <Suspense fallback={<Busy />}>
                               <SlideView
+                                artifact={item.a}
+                                state={s}
+                                pin={(part) =>
+                                  app.safe(() =>
+                                    app.update((state) => pin(state, { ...part, candidateId: item.c.id })),
+                                  )
+                                }
+                              />
+                            </Suspense>
+                          </div>
+                        ) : item.a.app ? (
+                          <div className="flex h-[260px] flex-col overflow-hidden rounded-md border border-line">
+                            <Suspense fallback={<Busy />}>
+                              <AppView
                                 artifact={item.a}
                                 state={s}
                                 pin={(part) =>

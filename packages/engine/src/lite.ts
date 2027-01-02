@@ -44,6 +44,7 @@ export function suggestFormat(prompt: string): Format {
       'image',
       /(?:이미지|사진|그림)\s*(?:생성|만들|그려|제작|시안)|일러스트|포스터|배너|썸네일|로고\s*(?:디자인|만들|시안)|아이콘\s*(?:디자인|만들|생성)|\b(?:illustration|poster|thumbnail)\b|generate\s+(?:an?\s+)?image/i,
     ],
+    ['app', /a2ui|mcp\s*app|인터랙티브\s*앱|선언적\s*(?:앱|위젯|ui)/i],
     [
       'prototype',
       /디자인|프로토타입|랜딩|화면|레이아웃|대시보드|목업|앱\s*만들|\b(?:ui|ux)\b|prototype|design|landing page|dashboard/i,

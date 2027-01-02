@@ -112,6 +112,7 @@ test('a plan proposes the requested format and distinct roles, viewpoints, and m
     image: '포스터 이미지 생성',
     diagram: '시스템 흐름도 다이어그램',
     slide: '투자 발표 슬라이드',
+    app: '선언적 앱 A2UI 위젯',
   }
   for (const k of Object.keys(formats) as Format[]) {
     assert.equal(suggestFormat(requests[k]), k)

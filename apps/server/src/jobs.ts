@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import {
   bindExecution,
+  isBillableJobKind,
   jobSchema,
   type ExecutionRequest,
   type Workspace,
@@ -163,8 +164,9 @@ const invalidBudget = (msg: string) => new ApiError(422, 'INVALID_BUDGET', msg)
 /** A project row lock held by the caller serializes all reservations inside that project. */
 async function reserve(db: PoolClient, project: string, payload: Payload) {
   const { limits, budget, kind, explorationId } = payload
-  const tokens = kind === 'generate' ? (limits.maxTokens ?? null) : 0
-  const cost = kind === 'generate' ? (limits.maxCostUsd ?? null) : 0
+  const billable = isBillableJobKind(kind)
+  const tokens = billable ? (limits.maxTokens ?? null) : 0
+  const cost = billable ? (limits.maxCostUsd ?? null) : 0
   const seconds = limits.timeoutSec
   if (budget) {
     if (budget.scope === 'exploration' && budget.explorationId !== explorationId) {

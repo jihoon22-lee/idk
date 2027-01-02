@@ -1,9 +1,15 @@
 export type { UsageReport } from './usage.ts'
+export type { AgUiEvent, AgUiEventType, AgUiJsonPatchOp } from './agui.ts'
+export { AGUI_INLINE_NOTIFY_MAX_BYTES, isAgUiEventType } from './agui.ts'
 export { applyEdits, editsBetween, allowedKey, type Edit } from './delta.ts'
 export { assertSafeZip, ZipValidationError, type ZipBounds } from './zip.ts'
 export { redactSensitive, type RedactOptions } from './redact.ts'
 export { PreflightError, PostProviderError, UncertainOutcomeError } from './errors.ts'
 export {
+  A2UI_NODE_TYPES,
+  BILLABLE_JOB_KINDS,
+  isBillableJobKind,
+  isGenerationPayload,
   RELEASE,
   VERSION,
   WIRE_VERSION,
@@ -17,11 +23,21 @@ export {
   isActive,
   bindExecution,
   supportsImageModel,
+  type BillableJobKind,
   type Format,
   type Strategy,
   type Action,
 } from './lite.ts'
-import { actions, formats, strategies, VERSION, type Action, type Format, type Strategy } from './lite.ts'
+import {
+  A2UI_NODE_TYPES,
+  actions,
+  formats,
+  strategies,
+  VERSION,
+  type Action,
+  type Format,
+  type Strategy,
+} from './lite.ts'
 import { z } from 'zod'
 
 export const proposalSchema = z
@@ -85,7 +101,103 @@ export interface Options {
 }
 export type Attachment = { id: string; name: string; mimeType: string; size: number }
 export type Citation = { url: string; title: string; quote?: string }
-export type ElementPin = { selector: string; html: string; file: string }
+export type ElementPin = { selector: string; html: string; file: string; appNodeId?: string }
+export type A2UINodeType = (typeof A2UI_NODE_TYPES)[number]
+export type A2UINode = {
+  id: string
+  type: A2UINodeType
+  props?: Record<string, string | number | boolean | null | string[] | number[]>
+  bind?: string
+  action?: { name: string; payload?: Record<string, string | number | boolean> }
+  children?: A2UINode[]
+}
+export type A2UIDocument = {
+  mode: 'a2ui'
+  catalogVersion: '1.0'
+  rootId: string
+  nodes: A2UINode[]
+  dataModel: Record<string, unknown>
+}
+export type McpAppCapability = 'state_sync' | 'theme_tokens' | 'emit_event' | 'read_context'
+export type McpAppManifest = {
+  mode: 'mcp_app'
+  entryHtml: string
+  capabilities: McpAppCapability[]
+  declaredActions: { name: string; label: string; schema: Record<string, unknown> }[]
+  preferredHeight?: number
+  resourceUri?: string
+}
+export type AppArtifactData = A2UIDocument | McpAppManifest
+export type AgentCardSummary = {
+  id: string
+  name: string
+  description: string
+  url: string
+  protocolVersion: string
+  capabilities: {
+    streaming: boolean
+    pushNotifications: boolean
+    stateTransitionHistory: boolean
+  }
+  skills: { id: string; name: string; tags: string[] }[]
+  digest: string
+}
+export type CritiqueEntry = {
+  criticCandidateId: string
+  targetCandidateId: string
+  strengths: string[]
+  weaknesses: string[]
+  concreteFixes: string[]
+  ticket: string
+}
+export type CritiqueRoundMeta = {
+  mode: 'reciprocal' | 'panel'
+  sourceCandidateIds: string[]
+  critiques: CritiqueEntry[]
+  synthesizedCandidateId?: string
+  showReasoningAfterPick: boolean
+}
+export type ElicitationCardOption = {
+  id: string
+  title: string
+  summary: string
+  previewHint?: {
+    layout: 'compact' | 'spacious' | 'split' | 'editorial' | 'data'
+    accentHex?: string
+  }
+  tradeoff?: string
+}
+export type ElicitationForm = {
+  id: string
+  questions: {
+    id: string
+    prompt: string
+    kind: 'single' | 'multi'
+    options: ElicitationCardOption[]
+    allowOther: boolean
+  }[]
+  expiresInSec?: number
+}
+export type McpResourceSummary = {
+  sourceId: string
+  uri: string
+  name: string
+  mimeType?: string
+  size?: number
+}
+export type McpResourceContext = {
+  sourceId: string
+  uri: string
+  name: string
+  mimeType?: string
+  text: string
+  truncated?: boolean
+}
+export type RunnerCapabilities = {
+  mcpRead?: boolean
+  agui?: boolean
+  a2a?: boolean
+}
 export type Constraint = {
   id: string
   label: string
@@ -135,6 +247,9 @@ export type Artifact = {
   media?: MediaAsset[]
   diagram?: DiagramData
   slides?: SlideItem[]
+  app?: AppArtifactData
+  critiques?: CritiqueEntry[]
+  elicitation?: ElicitationForm
 }
 export type Usage = {
   input?: number
@@ -184,7 +299,7 @@ export type Build = {
   brokenImages?: string[]
   a11yViolations?: A11yViolationSummary[]
 }
-export type StreamDelta = { text?: string; reasoning?: string }
+export type StreamDelta = { text?: string; reasoning?: string; agui?: import('./agui.ts').AgUiEvent }
 export type Outcome = {
   usage?: Usage
   artifact?: Artifact
@@ -269,6 +384,8 @@ export type Round = {
   urls: string[]
   search: boolean
   projectFiles?: { source: Source; paths: string[]; digest: string }
+  critiqueMeta?: CritiqueRoundMeta
+  elicitation?: { form: ElicitationForm; selections?: Record<string, string[]>; skipped?: boolean }
 }
 export type Budget = {
   scope: 'project' | 'exploration'
@@ -452,9 +569,199 @@ const element = z.object({
   selector: safeTextSchema.max(1200),
   html: safeTextSchema.max(30000),
   file: safePath,
+  appNodeId: safeTextSchema
+    .min(1)
+    .max(80)
+    .regex(/^[a-zA-Z0-9_-]+$/)
+    .optional(),
 })
 const pin = part.extend({ id, candidateId: id.optional(), element: element.optional() })
 const check = z.object({ selector: safeTextSchema.max(500), text: safeTextSchema.max(200).optional() })
+
+function countA2UINodes(nodes: readonly A2UINode[], depth = 1): { count: number; maxDepth: number } {
+  let count = 0
+  let maxDepth = depth
+  for (const node of nodes) {
+    count++
+    if (node.children?.length) {
+      const child = countA2UINodes(node.children, depth + 1)
+      count += child.count
+      if (child.maxDepth > maxDepth) maxDepth = child.maxDepth
+    }
+  }
+  return { count, maxDepth }
+}
+
+const a2uiScalarProp = z.union([
+  safeTextSchema.max(4000),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+  z.array(safeTextSchema.max(400)).max(100),
+  z.array(z.number().finite()).max(100),
+])
+
+export const a2uiNodeSchema: z.ZodType<A2UINode> = z.lazy(() =>
+  z.strictObject({
+    id: safeTextSchema
+      .min(1)
+      .max(80)
+      .regex(/^[a-zA-Z0-9_-]+$/),
+    type: z.enum(A2UI_NODE_TYPES),
+    props: z.record(z.string().max(40), a2uiScalarProp).optional(),
+    bind: safeTextSchema
+      .regex(/^\/[a-zA-Z0-9_/-]*$/)
+      .max(160)
+      .optional(),
+    action: z
+      .strictObject({
+        name: safeTextSchema.regex(/^[a-zA-Z0-9._-]+$/).max(80),
+        payload: z
+          .record(z.string().max(40), z.union([safeTextSchema.max(400), z.number().finite(), z.boolean()]))
+          .optional(),
+      })
+      .optional(),
+    children: z.array(a2uiNodeSchema).max(60).optional(),
+  }),
+)
+
+export const a2uiDocumentSchema = z
+  .strictObject({
+    mode: z.literal('a2ui'),
+    catalogVersion: z.literal('1.0'),
+    rootId: safeTextSchema
+      .min(1)
+      .max(80)
+      .regex(/^[a-zA-Z0-9_-]+$/),
+    nodes: z.array(a2uiNodeSchema).min(1).max(400),
+    dataModel: z.record(z.string().max(120), z.unknown()).refine((model) => {
+      try {
+        return new TextEncoder().encode(JSON.stringify(model)).byteLength <= 256 * 1024
+      } catch {
+        return false
+      }
+    }),
+  })
+  .refine((doc) => {
+    const { count, maxDepth } = countA2UINodes(doc.nodes)
+    return count <= 400 && maxDepth <= 12
+  })
+
+export const mcpAppManifestSchema = z.strictObject({
+  mode: z.literal('mcp_app'),
+  entryHtml: safePathSchema,
+  capabilities: z.array(z.enum(['state_sync', 'theme_tokens', 'emit_event', 'read_context'])).max(4),
+  declaredActions: z
+    .array(
+      z.strictObject({
+        name: safeTextSchema
+          .min(1)
+          .max(80)
+          .regex(/^[a-zA-Z0-9._-]+$/),
+        label: safeTextSchema.min(1).max(120),
+        schema: z.record(z.string().max(80), z.unknown()),
+      }),
+    )
+    .max(32),
+  preferredHeight: z.number().int().min(120).max(4000).optional(),
+  resourceUri: safeTextSchema
+    .regex(/^ui:\/\/[a-zA-Z0-9._/-]+$/)
+    .max(400)
+    .optional(),
+})
+
+export const appArtifactSchema = z.discriminatedUnion('mode', [a2uiDocumentSchema, mcpAppManifestSchema])
+
+export const a2aCardSchema = z.strictObject({
+  id,
+  name: safeTextSchema.min(1).max(120),
+  description: safeTextSchema.max(1000),
+  url: z.url({ protocol: /^https?$/ }).max(1024),
+  protocolVersion: z.string().min(1).max(32),
+  capabilities: z.object({
+    streaming: z.boolean(),
+    pushNotifications: z.boolean(),
+    stateTransitionHistory: z.boolean(),
+  }),
+  skills: z
+    .array(
+      z.object({
+        id: safeTextSchema.min(1).max(80),
+        name: safeTextSchema.min(1).max(120),
+        tags: z.array(safeTextSchema.max(40)).max(12),
+      }),
+    )
+    .max(32),
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
+})
+
+export const critiqueEntrySchema = z.strictObject({
+  criticCandidateId: id,
+  targetCandidateId: id,
+  strengths: z.array(safeTextSchema.max(600)).max(12),
+  weaknesses: z.array(safeTextSchema.max(600)).max(12),
+  concreteFixes: z.array(safeTextSchema.max(800)).max(12),
+  ticket: id,
+})
+
+export const critiqueRoundMetaSchema = z.strictObject({
+  mode: z.enum(['reciprocal', 'panel']),
+  sourceCandidateIds: z.array(id).min(2).max(6),
+  critiques: z.array(critiqueEntrySchema).max(24),
+  synthesizedCandidateId: id.optional(),
+  showReasoningAfterPick: z.boolean(),
+})
+
+export const elicitationOptionSchema = z.strictObject({
+  id: safeTextSchema.min(1).max(80),
+  title: safeTextSchema.min(1).max(120),
+  summary: safeTextSchema.max(300),
+  previewHint: z
+    .strictObject({
+      layout: z.enum(['compact', 'spacious', 'split', 'editorial', 'data']),
+      accentHex: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/)
+        .optional(),
+    })
+    .optional(),
+  tradeoff: safeTextSchema.max(240).optional(),
+})
+
+export const elicitationFormSchema = z.strictObject({
+  id: safeTextSchema.min(1).max(100),
+  questions: z
+    .array(
+      z.strictObject({
+        id: safeTextSchema.min(1).max(80),
+        prompt: safeTextSchema.min(1).max(300),
+        kind: z.enum(['single', 'multi']),
+        options: z.array(elicitationOptionSchema).min(2).max(3),
+        allowOther: z.boolean(),
+      }),
+    )
+    .min(1)
+    .max(3),
+  expiresInSec: z.number().int().min(30).max(3600).optional(),
+})
+
+export const mcpResourceContextSchema = z.strictObject({
+  sourceId: safeTextSchema.min(1).max(80),
+  uri: safeTextSchema.min(1).max(1024),
+  name: safeTextSchema.min(1).max(240),
+  mimeType: safeTextSchema.max(120).optional(),
+  text: safeTextSchema.max(131_072),
+  truncated: z.boolean().optional(),
+})
+
+export const runnerCapabilitiesSchema = z
+  .object({
+    mcpRead: z.boolean().optional(),
+    agui: z.boolean().optional(),
+    a2a: z.boolean().optional(),
+  })
+  .strict()
+
 export const artifactSchema = z
   .object({
     title: safeTextSchema.max(300),
@@ -470,6 +777,9 @@ export const artifactSchema = z
     media: z.array(mediaAssetSchema).max(12).optional(),
     diagram: diagramSchema.optional(),
     slides: z.array(slideSchema).max(60).optional(),
+    app: appArtifactSchema.optional(),
+    critiques: z.array(critiqueEntrySchema).max(24).optional(),
+    elicitation: elicitationFormSchema.optional(),
   })
   .refine(
     (a) =>
@@ -480,7 +790,10 @@ export const artifactSchema = z
         a.table ||
         a.media?.length ||
         a.diagram?.code.trim() ||
-        a.slides?.length
+        a.slides?.length ||
+        a.app ||
+        a.critiques?.length ||
+        a.elicitation
       ),
   )
 export { files as artifactFilesSchema, pin as constraintSchema, part as partSchema, check as checkSchema }
@@ -514,6 +827,59 @@ const common = z.object({
     .optional(),
 })
 const binding = z.strictObject({ candidateId: z.uuid(), revision: z.number().int().positive() }).optional()
+const generationFields = {
+  route,
+  conversation: z
+    .array(z.object({ question: z.string().max(6000), answer: z.string().max(8000) }))
+    .max(4)
+    .optional(),
+  goal: z.string().max(32000),
+  change: z.string().max(32000),
+  action: z.enum(Object.keys(actions) as [Action, ...Action[]]),
+  format: z.enum(Object.keys(formats) as [Format, ...Format[]]),
+  strategy: z.enum(Object.keys(strategies) as [Strategy, ...Strategy[]]),
+  angle: z.string().min(1).max(1000),
+  role: z.enum(['planner', 'designer', 'developer', 'reviewer']),
+  count: z.number().int().positive().max(6),
+  pins: z.array(pin).max(50),
+  excluded: z.array(z.string().max(4000)).max(80),
+  decisions: z.array(z.string().max(8000)).max(80),
+  context: z.array(z.string().max(3000)).max(100),
+  uploads: z.array(id).max(10),
+  parents: z
+    .array(
+      z.object({
+        id,
+        title: z.string().max(300),
+        summary: z.string().max(12000),
+        markdown: z.string().max(300000),
+        files,
+        table: tableSchema.optional(),
+        sources: z.array(citationSchema).max(60).optional(),
+        media: z.array(mediaAssetSchema).max(12).optional(),
+        diagram: diagramSchema.optional(),
+        slides: z.array(slideSchema).max(60).optional(),
+        app: appArtifactSchema.optional(),
+      }),
+    )
+    .max(6),
+  urls: z.array(z.url({ protocol: /^https$/ }).max(2048)).max(6),
+  search: z.boolean(),
+  imageSize: z
+    .string()
+    .regex(/^\d{2,4}x\d{2,4}$/)
+    .optional(),
+  projectFiles: z.object({ source, paths, digest: id }).optional(),
+  sourceConsent: z.boolean().optional(),
+  a2aCardDigest: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  mcpResources: z.array(mcpResourceContextSchema).max(16).optional(),
+  critiqueTargetId: id.optional(),
+  acceptedCritiques: z.array(critiqueEntrySchema).max(24).optional(),
+}
+
 export const jobSchema = z.discriminatedUnion('kind', [
   common.extend({ kind: z.literal('inspect'), source }),
   common
@@ -549,55 +915,14 @@ export const jobSchema = z.discriminatedUnion('kind', [
       })
       .optional(),
   }),
-  common.extend({
-    kind: z.literal('generate'),
-    route,
-    conversation: z
-      .array(z.object({ question: z.string().max(6000), answer: z.string().max(8000) }))
-      .max(4)
-      .optional(),
-    goal: z.string().max(32000),
-    change: z.string().max(32000),
-    action: z.enum(Object.keys(actions) as [Action, ...Action[]]),
-    format: z.enum(Object.keys(formats) as [Format, ...Format[]]),
-    strategy: z.enum(Object.keys(strategies) as [Strategy, ...Strategy[]]),
-    angle: z.string().min(1).max(1000),
-    role: z.enum(['planner', 'designer', 'developer', 'reviewer']),
-    count: z.number().int().positive().max(6),
-    pins: z.array(pin).max(50),
-    excluded: z.array(z.string().max(4000)).max(80),
-    decisions: z.array(z.string().max(8000)).max(80),
-    context: z.array(z.string().max(3000)).max(100),
-    uploads: z.array(id).max(10),
-    parents: z
-      .array(
-        z.object({
-          id,
-          title: z.string().max(300),
-          summary: z.string().max(12000),
-          markdown: z.string().max(300000),
-          files,
-          table: tableSchema.optional(),
-          sources: z.array(citationSchema).max(60).optional(),
-          media: z.array(mediaAssetSchema).max(12).optional(),
-          diagram: diagramSchema.optional(),
-          slides: z.array(slideSchema).max(60).optional(),
-        }),
-      )
-      .max(6),
-    urls: z.array(z.url({ protocol: /^https$/ }).max(2048)).max(6),
-    search: z.boolean(),
-    imageSize: z
-      .string()
-      .regex(/^\d{2,4}x\d{2,4}$/)
-      .optional(),
-    projectFiles: z.object({ source, paths, digest: id }).optional(),
-    sourceConsent: z.boolean().optional(),
-  }),
+  common.extend({ kind: z.literal('generate'), ...generationFields }),
+  common.extend({ kind: z.literal('critique'), ...generationFields }),
+  common.extend({ kind: z.literal('synthesize'), ...generationFields }),
+  common.extend({ kind: z.literal('elicit'), ...generationFields }),
 ])
 export type Payload = z.infer<typeof jobSchema>
 export type ExecutionRequest = Extract<Payload, { kind: 'build' | 'apply' }>
-export type Generation = Extract<Payload, { kind: 'generate' }>
+export type Generation = Extract<Payload, { kind: 'generate' | 'critique' | 'synthesize' | 'elicit' }>
 type Identity = 'ticket' | 'route' | 'via' | 'role' | 'angle'
 export type Dispatch = {
   request: Omit<Generation, Identity | 'parents'>
@@ -633,4 +958,5 @@ export type RunnerInfo = {
   local: boolean
   cloud: boolean
   search: boolean
+  capabilities?: RunnerCapabilities
 }

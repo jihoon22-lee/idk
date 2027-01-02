@@ -101,7 +101,7 @@ export function guard(app: FastifyInstance, cfg: ServerConfig) {
   app.addHook('onRequest', async (req, reply) => {
     const { origin, host, upgrade } = req.headers
     const route = req.routeOptions.url
-    const frame = req.method === 'GET' && route === '/api/preview-shell'
+    const frame = req.method === 'GET' && (route === '/api/preview-shell' || route === '/api/mcp-app-shell')
     const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(req.method)
     const noTransform =
       route === '/api/session' ||
