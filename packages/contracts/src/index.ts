@@ -197,6 +197,83 @@ export type RunnerCapabilities = {
   mcpRead?: boolean
   agui?: boolean
   a2a?: boolean
+  astMerge?: boolean
+}
+export type AstUnitKind =
+  | 'import'
+  | 'export'
+  | 'function'
+  | 'component'
+  | 'hook'
+  | 'class'
+  | 'type'
+  | 'const'
+  | 'css_rule'
+  | 'css_root_tokens'
+  | 'html_section'
+export type AstLanguage = 'ts' | 'tsx' | 'js' | 'jsx' | 'css' | 'html' | 'json' | 'py' | 'rs'
+export type AstUnit = {
+  id: string
+  candidateId: string
+  path: string
+  language: AstLanguage
+  kind: AstUnitKind
+  name: string
+  startByte: number
+  endByte: number
+  startLine: number
+  endLine: number
+  code: string
+  dependsOn: string[]
+  exported: boolean
+}
+export type AstMixPlan = {
+  title: string
+  baseCandidateId?: string
+  files: {
+    path: string
+    strategy: 'whole_file' | 'unit_pick' | 'mergiraf_3way'
+    sourceCandidateId?: string
+    selectedUnitIds?: string[]
+    conflictResolutions?: Record<string, 'left' | 'right' | 'both' | { custom: string }>
+  }[]
+}
+export type SemanticAxis = {
+  id: string
+  label: string
+  lowLabel: string
+  highLabel: string
+  source: 'manual' | 'heuristic' | 'ai_suggested'
+  min: number
+  max: number
+}
+export type MapElitesCellCoord = { x: number; y: number }
+export type CandidatePlacement = {
+  candidateId: string
+  xValue: number
+  yValue: number
+  origin: 'manual' | 'heuristic' | 'ai_suggested'
+  updatedAt: string
+}
+export type MapElitesSpace = {
+  gridSize: 3 | 4 | 5 | 6
+  xAxis: SemanticAxis
+  yAxis: SemanticAxis
+  placements: Record<string, CandidatePlacement>
+  fitnessMetric: 'pair_rating' | 'checks_passed' | 'manual_only'
+}
+export type PreferenceHypothesisStatus = 'pending' | 'accepted_round' | 'promoted_long_term' | 'dismissed'
+export type PreferenceHypothesis = {
+  id: string
+  statement: string
+  evidence: {
+    pairAnswerIndices: number[]
+    noteQuotes: string[]
+    confidence: 'low' | 'medium' | 'high'
+  }
+  status: PreferenceHypothesisStatus
+  createdAt: string
+  resolvedAt?: string
 }
 export type Constraint = {
   id: string
@@ -425,6 +502,8 @@ export type Workspace = {
   unconfirmed?: Dispatch[]
   completed?: { candidateId: string; at: string }
   evaluations?: { candidateId: string; useful: boolean; unexpected: boolean; note: string; at: string }[]
+  mapElites?: MapElitesSpace
+  hypotheses?: PreferenceHypothesis[]
 }
 export type Bucket = 'active' | 'archive' | 'trash'
 export type ProjectSummary = {
@@ -759,8 +838,60 @@ export const runnerCapabilitiesSchema = z
     mcpRead: z.boolean().optional(),
     agui: z.boolean().optional(),
     a2a: z.boolean().optional(),
+    astMerge: z.boolean().optional(),
   })
   .strict()
+
+export const semanticAxisSchema = z.strictObject({
+  id: safeTextSchema.min(1).max(80),
+  label: safeTextSchema.min(1).max(80),
+  lowLabel: safeTextSchema.min(1).max(60),
+  highLabel: safeTextSchema.min(1).max(60),
+  source: z.enum(['manual', 'heuristic', 'ai_suggested']),
+  min: z.number().finite(),
+  max: z.number().finite(),
+})
+
+export const mapElitesSpaceSchema = z.strictObject({
+  gridSize: z.union([z.literal(3), z.literal(4), z.literal(5), z.literal(6)]),
+  xAxis: semanticAxisSchema,
+  yAxis: semanticAxisSchema,
+  placements: z.record(
+    id,
+    z.strictObject({
+      candidateId: id,
+      xValue: z.number().min(0).max(100),
+      yValue: z.number().min(0).max(100),
+      origin: z.enum(['manual', 'heuristic', 'ai_suggested']),
+      updatedAt: z.iso.datetime({ offset: true }),
+    }),
+  ),
+  fitnessMetric: z.enum(['pair_rating', 'checks_passed', 'manual_only']),
+})
+
+export const preferenceHypothesisStatusSchema = z.enum([
+  'pending',
+  'accepted_round',
+  'promoted_long_term',
+  'dismissed',
+])
+
+export const preferenceHypothesisSchema = z.strictObject({
+  id,
+  statement: safeTextSchema.min(1).max(400),
+  evidence: z.strictObject({
+    pairAnswerIndices: z.array(z.number().int().nonnegative()).max(64),
+    noteQuotes: z.array(safeTextSchema.max(300)).max(12),
+    confidence: z.enum(['low', 'medium', 'high']),
+  }),
+  status: preferenceHypothesisStatusSchema,
+  createdAt: z.iso.datetime({ offset: true }),
+  resolvedAt: z.iso.datetime({ offset: true }).optional(),
+})
+
+export const hypothesisResolveInputSchema = z.strictObject({
+  status: z.enum(['accepted_round', 'promoted_long_term', 'dismissed']),
+})
 
 export const artifactSchema = z
   .object({
@@ -878,6 +1009,7 @@ const generationFields = {
   mcpResources: z.array(mcpResourceContextSchema).max(16).optional(),
   critiqueTargetId: id.optional(),
   acceptedCritiques: z.array(critiqueEntrySchema).max(24).optional(),
+  knownHypotheses: z.array(preferenceHypothesisSchema).max(40).optional(),
 }
 
 export const jobSchema = z.discriminatedUnion('kind', [

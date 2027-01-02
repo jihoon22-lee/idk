@@ -17,6 +17,10 @@ export type PairScore = {
   skips: number
   rating: number
   leading: boolean
+  /** 95% credible interval width on the 0..100 rating scale (hidden during blind voting). */
+  ciWidth?: number
+  /** Expected Shannon information gain against the strongest remaining unplayed opponent. */
+  infoGain?: number
 }
 
 export type ChampionCandidate = {
@@ -158,11 +162,83 @@ export function expectedPairCount(review: PairReview): number {
   return Math.min(full, Math.ceil(n * Math.ceil(Math.log2(n)) * 0.75))
 }
 
-/** Iterative Bradley-Terry MM estimator with a symmetric anchor prior (baseline 50, range 0..100). */
-function bradleyTerryRatings(
+function sigmoid(x: number): number {
+  if (x >= 0) {
+    const z = Math.exp(-x)
+    return 1 / (1 + z)
+  }
+  const z = Math.exp(x)
+  return z / (1 + z)
+}
+
+function binaryEntropy(p: number): number {
+  const clamped = Math.max(1e-9, Math.min(1 - 1e-9, p))
+  return -clamped * Math.log(clamped) - (1 - clamped) * Math.log(1 - clamped)
+}
+
+/** Invert an n×n symmetric positive-definite matrix using Gaussian elimination with partial pivoting. */
+function invertMatrix(matrix: Float64Array[]): Float64Array[] | undefined {
+  const n = matrix.length
+  const aug = Array.from({ length: n }, (_, i) => {
+    const row = new Float64Array(2 * n)
+    for (let j = 0; j < n; j++) row[j] = matrix[i]![j]!
+    row[n + i] = 1
+    return row
+  })
+  for (let col = 0; col < n; col++) {
+    let pivot = col
+    let best = Math.abs(aug[col]![col]!)
+    for (let row = col + 1; row < n; row++) {
+      const val = Math.abs(aug[row]![col]!)
+      if (val > best) {
+        best = val
+        pivot = row
+      }
+    }
+    if (!Number.isFinite(best) || best < 1e-12) return undefined
+    if (pivot !== col) {
+      const tmp = aug[col]!
+      aug[col] = aug[pivot]!
+      aug[pivot] = tmp
+    }
+    const diag = aug[col]![col]!
+    for (let j = col; j < 2 * n; j++) aug[col]![j] = aug[col]![j]! / diag
+    for (let row = 0; row < n; row++) {
+      if (row === col) continue
+      const factor = aug[row]![col]!
+      if (factor === 0) continue
+      for (let j = col; j < 2 * n; j++) {
+        aug[row]![j] = aug[row]![j]! - factor * aug[col]![j]!
+      }
+    }
+  }
+  return aug.map((row) => row.slice(n))
+}
+
+/** Compute expected information gain (BALD / Laplace approximation) for comparing i vs j. */
+export function expectedInfoGain(thetaI: number, thetaJ: number, predictiveVar: number): number {
+  const v = Math.max(1e-6, Number.isFinite(predictiveVar) ? predictiveVar : 1)
+  const diff = thetaI - thetaJ
+  const prob = sigmoid(diff)
+  const margProb = sigmoid(diff / Math.sqrt(1 + (Math.PI / 8) * v))
+  const c = Math.sqrt((Math.PI * Math.log(2)) / 2)
+  const condEntropy = (c * prob * (1 - prob)) / Math.sqrt(Math.max(1e-4, 1 + 0.5 * v))
+  const gain = binaryEntropy(margProb) - Math.min(binaryEntropy(margProb), condEntropy)
+  return Number.isFinite(gain) && gain > 0 ? gain : 0
+}
+
+type RatingPosterior = {
+  ratings: Map<string, number>
+  ciWidths: Map<string, number>
+  theta: Float64Array
+  covariance: Float64Array[] | undefined
+}
+
+/** Iterative Bradley-Terry MM estimator + Laplace Fisher information covariance (n <= 16). */
+function bradleyTerryPosterior(
   ids: string[],
   comparisons: Array<{ left: string; right: string; choice: PairChoice }>,
-): Map<string, number> {
+): RatingPosterior {
   const n = ids.length
   const idx = new Map(ids.map((id, i) => [id, i]))
   const alpha = 0.5
@@ -219,15 +295,44 @@ function bradleyTerryRatings(
     if (maxDelta < 1e-9) break
   }
 
-  const out = new Map<string, number>()
+  const theta = new Float64Array(n)
+  const hessian = Array.from({ length: n }, () => new Float64Array(n))
+  const lambda = 0.5
+  for (let i = 0; i < n; i++) {
+    const si = Math.max(1e-6, strength[i]!)
+    theta[i] = Math.log(si)
+    const pAnchor = sigmoid(theta[i]!)
+    hessian[i]![i] = lambda + anchorGames[i]! * pAnchor * (1 - pAnchor)
+  }
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const gij = games[i]![j]!
+      if (gij <= 0) continue
+      const pij = sigmoid(theta[i]! - theta[j]!)
+      const info = gij * pij * (1 - pij)
+      hessian[i]![i] = hessian[i]![i]! + info
+      hessian[j]![j] = hessian[j]![j]! + info
+      hessian[i]![j] = hessian[i]![j]! - info
+      hessian[j]![i] = hessian[j]![i]! - info
+    }
+  }
+  const covariance = invertMatrix(hessian)
+
+  const ratings = new Map<string, number>()
+  const ciWidths = new Map<string, number>()
   for (let i = 0; i < n; i++) {
     const id = ids[i]!
     const si = strength[i]!
     const score = (100 * si) / (1 + si)
-    const rounded = Math.round(Math.max(0, Math.min(100, score)) * 10) / 10
-    out.set(id, rounded)
+    ratings.set(id, Math.round(Math.max(0, Math.min(100, score)) * 10) / 10)
+    const varI = covariance ? Math.max(0, covariance[i]![i]!) : 1
+    const sd = Math.sqrt(varI)
+    const lo = 100 * sigmoid(theta[i]! - 1.96 * sd)
+    const hi = 100 * sigmoid(theta[i]! + 1.96 * sd)
+    const width = Math.round(Math.max(0, Math.min(100, hi - lo)) * 10) / 10
+    ciWidths.set(id, Number.isFinite(width) ? width : 50)
   }
-  return out
+  return { ratings, ciWidths, theta, covariance }
 }
 
 export function nextPair(review: PairReview): [string, string] | undefined {
@@ -267,17 +372,15 @@ export function nextPair(review: PairReview): [string, string] | undefined {
     return undefined
   }
 
-  const ratings = bradleyTerryRatings(review.ids, comparisons)
+  const posterior = bradleyTerryPosterior(review.ids, comparisons)
+  const { theta, covariance } = posterior
   const balance = (id: string) => leftCounts.get(id)! - rightCounts.get(id)!
 
   let best: [string, string] | undefined
-  let bestScore: [number, number, number, number, number] | undefined
+  let bestScore: [number, number, number, number] | undefined
 
-  const isBetter = (
-    cand: [number, number, number, number, number],
-    curr: [number, number, number, number, number],
-  ) => {
-    for (let k = 0; k < 5; k++) {
+  const isBetter = (cand: [number, number, number, number], curr: [number, number, number, number]) => {
+    for (let k = 0; k < 4; k++) {
       if (cand[k] !== curr[k]) return cand[k]! < curr[k]!
     }
     return false
@@ -306,15 +409,15 @@ export function nextPair(review: PairReview): [string, string] | undefined {
       const nextLeftImbalance = Math.abs(balance(left) + 1)
       const nextRightImbalance = Math.abs(balance(right) - 1)
       const sidePenalty = Math.max(nextLeftImbalance, nextRightImbalance) > 1 ? 1 : 0
-      const ratingDiff = Math.abs((ratings.get(a) ?? 50) - (ratings.get(b) ?? 50))
-      const ratingBucket = Math.floor(ratingDiff / 4)
-      const topBias = -((ratings.get(a) ?? 50) + (ratings.get(b) ?? 50))
-      const tuple: [number, number, number, number, number] = [
+      const vIJ = covariance
+        ? Math.max(1e-6, covariance[i]![i]! + covariance[j]![j]! - 2 * covariance[i]![j]!)
+        : 1
+      const gain = expectedInfoGain(theta[i]!, theta[j]!, vIJ)
+      const tuple: [number, number, number, number] = [
         sidePenalty,
         maxApp,
+        -Math.round(gain * 1_000_000),
         sumApp,
-        ratingBucket,
-        topBias,
       ]
       if (!bestScore || isBetter(tuple, bestScore)) {
         bestScore = tuple
@@ -485,12 +588,34 @@ export function reviewScores(review: PairReview, criterion?: string): PairScore[
     }
   })
 
-  const ratings = bradleyTerryRatings(review.ids, comparisons)
+  const posterior = bradleyTerryPosterior(review.ids, comparisons)
+  const { ratings, ciWidths, theta, covariance } = posterior
+  const idIndex = new Map(review.ids.map((id, i) => [id, i]))
+  const playedSet = new Set<string>()
+  review.answers.forEach((ans, index) => {
+    const pair = resolveAnswerPair(review, ans, index, fallbackPairs)
+    if (pair) playedSet.add(pairKey(pair[0], pair[1]))
+  })
+
   const adaptive = isAdaptiveReview(review)
-  const list = Array.from(rows.values(), (row) => ({
-    ...row,
-    rating: ratings.get(row.id) ?? 50,
-  }))
+  const list = Array.from(rows.values(), (row) => {
+    const i = idIndex.get(row.id) ?? 0
+    let maxGain = 0
+    for (let j = 0; j < review.ids.length; j++) {
+      if (j === i || playedSet.has(pairKey(row.id, review.ids[j]!))) continue
+      const vIJ = covariance
+        ? Math.max(1e-6, covariance[i]![i]! + covariance[j]![j]! - 2 * covariance[i]![j]!)
+        : 1
+      const g = expectedInfoGain(theta[i]!, theta[j]!, vIJ)
+      if (g > maxGain) maxGain = g
+    }
+    return {
+      ...row,
+      rating: ratings.get(row.id) ?? 50,
+      ciWidth: ciWidths.get(row.id) ?? 50,
+      infoGain: Math.round(maxGain * 1000) / 1000,
+    }
+  })
   const bestChosen = Math.max(0, ...list.map((r) => r.chosen))
   const bestRating = Math.max(0, ...list.filter((r) => r.chosen > 0).map((r) => r.rating))
 

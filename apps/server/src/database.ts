@@ -432,6 +432,20 @@ const migrations = [
     PRIMARY KEY (run_id, seq)
   );
   CREATE INDEX IF NOT EXISTS idk_run_events_user ON idk_run_events(user_id, created_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS idk_preference_hypotheses (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    round_id text NOT NULL,
+    statement text NOT NULL,
+    evidence jsonb NOT NULL,
+    status text NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'accepted_round', 'promoted_long_term', 'dismissed')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    resolved_at timestamptz,
+    FOREIGN KEY (user_id, project_id) REFERENCES idk_projects(user_id, id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idk_hypotheses_project ON idk_preference_hypotheses(user_id, project_id, status);`,
 ]
 
 export async function transaction<T>(pool: Pool, fn: (db: PoolClient) => Promise<T>): Promise<T> {

@@ -139,6 +139,17 @@ export function validateIsolation(g: Generation) {
     throw new Error('소스 전송 범위를 먼저 검토하세요.')
   if (g.action !== 'synthesize' && g.acceptedCritiques?.length)
     throw new Error('승인된 비평 항목은 합성 실행에만 포함됩니다.')
+  if (g.knownHypotheses?.length) {
+    const blocked = g.knownHypotheses.filter((h) => h.status === 'pending' || h.status === 'dismissed')
+    const norm = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()
+    const injected = [...g.context, ...g.decisions].map(norm)
+    for (const hyp of blocked) {
+      const target = norm(hyp.statement)
+      if (target && injected.some((entry) => entry === target || entry.includes(target))) {
+        throw new Error('미승인 또는 무시된 선호 가설은 프롬프트에 포함할 수 없습니다.')
+      }
+    }
+  }
 }
 
 export function mergeParentCodeFiles(

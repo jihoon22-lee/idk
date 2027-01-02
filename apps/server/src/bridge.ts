@@ -38,6 +38,7 @@ const hello = z.object({
       mcpRead: z.boolean().optional(),
       agui: z.boolean().optional(),
       a2a: z.boolean().optional(),
+      astMerge: z.boolean().optional(),
     })
     .strict()
     .optional(),

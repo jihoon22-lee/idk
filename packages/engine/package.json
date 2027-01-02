@@ -5,8 +5,10 @@
   "exports": {
     ".": "./src/index.ts",
     "./lite": "./src/lite.ts",
+    "./ast-mix": "./src/ast-mix.ts",
     "./composition": "./src/composition.ts",
     "./critique": "./src/critique.ts",
+    "./map-elites": "./src/map-elites.ts",
     "./match": "./src/match.ts",
     "./notebook": "./src/notebook.ts",
     "./portable": "./src/portable.ts",
